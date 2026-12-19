@@ -105,6 +105,8 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   std::string status_notice;
   bool show_thinking = true;
   bool expand_tools = false;
+  bool auto_follow = true;
+  float scroll_ratio = 1.0f;
   const std::string git_branch = detect_git_branch(agent.config.cwd);
 
   std::string editor_text;
@@ -384,6 +386,8 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     {
       std::lock_guard<std::mutex> lock(ui_mutex);
       transcript.push_back(TranscriptItem{.role = "user", .title = "You", .text = text});
+      auto_follow = true;
+      scroll_ratio = 1.0f;
     }
     screen.PostEvent(ftxui::Event::Custom);
     agent_thread = std::thread([&agent, text, imgs, &screen]() {
@@ -764,7 +768,12 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       items_dom.push_back(render_streaming_block(streaming_text, streaming_thinking, theme, show_thinking));
     }
 
-    auto transcript_view = ftxui::vbox(std::move(items_dom)) | ftxui::yframe | ftxui::vscroll_indicator | ftxui::flex;
+    if (auto_follow) scroll_ratio = 1.0f;
+    auto transcript_view = ftxui::vbox(std::move(items_dom)) |
+                           ftxui::focusPositionRelative(0.0f, scroll_ratio) |
+                           ftxui::yframe |
+                           ftxui::vscroll_indicator |
+                           ftxui::flex;
 
     const auto stats = session_get_stats(agent.session);
     const auto sctx = session_build_context(agent.session);
@@ -865,6 +874,39 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         return handled;
       }
       return true;
+    }
+
+    if (ev == ftxui::Event::PageUp) {
+      auto_follow = false;
+      scroll_ratio = std::max(0.0f, scroll_ratio - 0.25f);
+      return true;
+    }
+    if (ev == ftxui::Event::PageDown) {
+      scroll_ratio = std::min(1.0f, scroll_ratio + 0.25f);
+      if (scroll_ratio >= 0.99f) { scroll_ratio = 1.0f; auto_follow = true; }
+      return true;
+    }
+    if (ev == ftxui::Event::Home && editor_text.empty()) {
+      auto_follow = false;
+      scroll_ratio = 0.0f;
+      return true;
+    }
+    if (ev == ftxui::Event::End && editor_text.empty()) {
+      scroll_ratio = 1.0f;
+      auto_follow = true;
+      return true;
+    }
+    if (ev.is_mouse()) {
+      if (ev.mouse().button == ftxui::Mouse::WheelUp) {
+        auto_follow = false;
+        scroll_ratio = std::max(0.0f, scroll_ratio - 0.08f);
+        return true;
+      }
+      if (ev.mouse().button == ftxui::Mouse::WheelDown) {
+        scroll_ratio = std::min(1.0f, scroll_ratio + 0.08f);
+        if (scroll_ratio >= 0.99f) { scroll_ratio = 1.0f; auto_follow = true; }
+        return true;
+      }
     }
 
     if (ev.input() == "\x04" && editor_text.empty()) { screen.Exit(); return true; } // Ctrl+D
