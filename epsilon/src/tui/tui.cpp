@@ -108,6 +108,14 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   bool auto_follow = true;
   float scroll_ratio = 1.0f;
   const std::string git_branch = detect_git_branch(agent.config.cwd);
+  auto update_terminal_title = [&]() {
+    const std::string label = agent.session.session_name.empty()
+                                  ? format_cwd_tilde(agent.config.cwd)
+                                  : (agent.session.session_name + " - " + format_cwd_tilde(agent.config.cwd));
+    std::fprintf(stdout, "\x1b]0;π - %s\x07", label.c_str());
+    std::fflush(stdout);
+  };
+  update_terminal_title();
 
   std::string editor_text;
   std::vector<ContentBlock> attached_images = opts.initial_images;
@@ -353,6 +361,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         ti.tool_arg = arg_disp;
         ti.tool_range = range_disp;
         ti.pending = true;
+        ti.start_ms = now_ms();
         transcript.push_back(std::move(ti));
       } else if (type == "tool_execution_end") {
         status_notice.clear();
@@ -377,6 +386,9 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           transcript.back().text = out_txt;
           transcript.back().is_error = is_err;
           transcript.back().pending = false;
+          if (transcript.back().start_ms > 0) {
+            transcript.back().duration_ms = now_ms() - transcript.back().start_ms;
+          }
           if (!edit_range.empty()) transcript.back().tool_range = edit_range;
         } else {
           TranscriptItem ti;
@@ -440,6 +452,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       else {
         std::lock_guard<std::mutex> lock(agent.state_mutex);
         agent.session = session_append_session_info(std::move(agent.session), arg);
+        update_terminal_title();
         add_system_msg("Session named: " + arg);
       }
       return false;
@@ -849,10 +862,15 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     const Theme& theme = agent.ext.active_theme;
 
     ftxui::Elements items_dom;
-    items_dom.push_back(render_header(theme, expand_tools, "0.1.0"));
+    HeaderResources hres;
+    hres.skills = agent.ext.skills.size();
+    hres.templates = agent.ext.templates.size();
+    hres.context_files = agent.ext.context_files.size();
+    items_dom.push_back(render_header(theme, expand_tools, "0.1.0", hres));
 
+    const std::int64_t cur_ms = now_ms();
     for (const auto& item : transcript) {
-      items_dom.push_back(render_transcript_item(item, theme, show_thinking, expand_tools));
+      items_dom.push_back(render_transcript_item(item, theme, show_thinking, expand_tools, cur_ms));
       items_dom.push_back(ftxui::text(""));
     }
 

@@ -301,4 +301,19 @@ TEST_CASE("TUI pure renderers match pi layout") {
     CHECK(out.find("  10 │ +new line") != std::string::npos);
     CHECK(out.find("  11 │  ctx") != std::string::npos);
   }
+
+  SUBCASE("Bash tool elapsed timer and expanded header resources") {
+    TranscriptItem pending_bash;
+    pending_bash.role = "tool";
+    pending_bash.tool_name = "bash";
+    pending_bash.tool_arg = "sleep 2";
+    pending_bash.pending = true;
+    pending_bash.start_ms = 1000;
+    const std::string running = render_element_to_string(render_tool_execution(pending_bash, dark, false, 3500), 80, 6);
+    CHECK(running.find("Elapsed 2.5s") != std::string::npos);
+
+    HeaderResources hres{.skills = 2, .templates = 1, .context_files = 3};
+    const std::string hdr = render_element_to_string(render_header(dark, true, "0.1.0", hres), 100, 24);
+    CHECK(hdr.find("Skills: 2 · Templates: 1 · Context files: 3") != std::string::npos);
+  }
 }

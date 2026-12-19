@@ -21,6 +21,14 @@ struct TranscriptItem {
   bool exclude_from_context = false;
   bool is_error = false;
   bool pending = false;
+  std::int64_t start_ms = 0;
+  std::int64_t duration_ms = -1;
+};
+
+struct HeaderResources {
+  std::size_t skills = 0;
+  std::size_t templates = 0;
+  std::size_t context_files = 0;
 };
 
 struct FooterView {
@@ -48,19 +56,25 @@ std::string shorten_path_for_tool(std::string_view raw_path, std::string_view cw
 std::string spinner_glyph(int frame);
 
 // Pure FTXUI element renderers (functional C++23)
+bool supports_pi_logo();
 ftxui::Element render_pi_logo();
+ftxui::Element render_pi_wordmark();
 ftxui::Element render_key_hint(const Theme& theme, std::string_view key, std::string_view desc);
-ftxui::Element render_header(const Theme& theme, bool expanded, std::string_view version = "0.1.0");
+ftxui::Element render_header(
+    const Theme& theme,
+    bool expanded,
+    std::string_view version = "0.1.0",
+    const HeaderResources& resources = {});
 std::string language_from_path(std::string_view path);
 ftxui::Element render_syntax_line(std::string_view line, std::string_view lang, const Theme& theme);
 ftxui::Element render_inline_markdown(std::string_view line, const Theme& theme, std::string_view base_color_token = "text");
 ftxui::Element render_markdown(std::string_view text, const Theme& theme, std::string_view base_color_token = "text");
 ftxui::Element render_user_message(const TranscriptItem& item, const Theme& theme);
 ftxui::Element render_assistant_message(const TranscriptItem& item, const Theme& theme, bool show_thinking);
-ftxui::Element render_tool_execution(const TranscriptItem& item, const Theme& theme, bool expand_tools);
+ftxui::Element render_tool_execution(const TranscriptItem& item, const Theme& theme, bool expand_tools, std::int64_t now_ms_val = 0);
 ftxui::Element render_bash_execution(const TranscriptItem& item, const Theme& theme, bool expand_tools);
 ftxui::Element render_system_message(const TranscriptItem& item, const Theme& theme);
-ftxui::Element render_transcript_item(const TranscriptItem& item, const Theme& theme, bool show_thinking, bool expand_tools);
+ftxui::Element render_transcript_item(const TranscriptItem& item, const Theme& theme, bool show_thinking, bool expand_tools, std::int64_t now_ms_val = 0);
 ftxui::Element render_streaming_block(
     std::string_view streaming_text,
     std::string_view streaming_thinking,
