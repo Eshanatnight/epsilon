@@ -1,0 +1,105 @@
+#pragma once
+
+#include "core/extensibility.hpp"
+#include "core/types.hpp"
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <ftxui/dom/elements.hpp>
+
+struct TranscriptItem {
+  std::string role; // "user", "assistant", "tool", "system", "bash"
+  std::string title;
+  std::string text;
+  std::string thinking;
+  std::string tool_name;
+  std::string tool_arg;
+  std::string tool_range;
+  bool exclude_from_context = false;
+  bool is_error = false;
+  bool pending = false;
+};
+
+struct FooterView {
+  std::string cwd;
+  std::string git_branch;
+  std::string session_name;
+  Usage tokens;
+  double latest_cache_hit_rate = -1.0;
+  std::int64_t estimated_context_tokens = 0;
+  std::int64_t context_window = 0;
+  bool auto_compaction = true;
+  std::string provider;
+  std::string model_id;
+  bool model_reasoning = false;
+  ThinkingLevel thinking_level = ThinkingLevel::Off;
+  std::size_t attached_images = 0;
+};
+
+// Theme & formatting helpers
+ftxui::Color to_ftxui_color(const Theme& theme, std::string_view token);
+std::string thinking_border_token(ThinkingLevel lvl);
+std::string format_tokens_compact(std::int64_t count);
+std::string format_cwd_tilde(std::string_view cwd);
+std::string shorten_path_for_tool(std::string_view raw_path, std::string_view cwd);
+std::string spinner_glyph(int frame);
+
+// Pure FTXUI element renderers (functional C++23)
+ftxui::Element render_pi_logo();
+ftxui::Element render_key_hint(const Theme& theme, std::string_view key, std::string_view desc);
+ftxui::Element render_header(const Theme& theme, bool expanded, std::string_view version = "0.1.0");
+ftxui::Element render_inline_markdown(std::string_view line, const Theme& theme, std::string_view base_color_token = "text");
+ftxui::Element render_markdown(std::string_view text, const Theme& theme, std::string_view base_color_token = "text");
+ftxui::Element render_user_message(const TranscriptItem& item, const Theme& theme);
+ftxui::Element render_assistant_message(const TranscriptItem& item, const Theme& theme, bool show_thinking);
+ftxui::Element render_tool_execution(const TranscriptItem& item, const Theme& theme, bool expand_tools);
+ftxui::Element render_bash_execution(const TranscriptItem& item, const Theme& theme, bool expand_tools);
+ftxui::Element render_system_message(const TranscriptItem& item, const Theme& theme);
+ftxui::Element render_transcript_item(const TranscriptItem& item, const Theme& theme, bool show_thinking, bool expand_tools);
+ftxui::Element render_streaming_block(
+    std::string_view streaming_text,
+    std::string_view streaming_thinking,
+    const Theme& theme,
+    bool show_thinking);
+ftxui::Element render_pending_messages(
+    const std::vector<std::string>& steering,
+    const std::vector<std::string>& follow_up,
+    const Theme& theme);
+ftxui::Element render_editor_box(
+    ftxui::Element editor_el,
+    const Theme& theme,
+    ThinkingLevel thinking_level,
+    bool is_bash_mode,
+    bool is_streaming,
+    int spinner_frame,
+    std::string_view status_notice);
+struct PickerItem {
+  std::string value;
+  std::string primary;
+  std::string secondary; // e.g. "(Sonnet 4.5)"
+  std::string badge;     // e.g. "[anthropic]"
+  bool is_current = false;
+};
+
+struct PickerView {
+  std::string title;
+  std::string hint;
+  std::string empty_text = "No matching items";
+  std::vector<PickerItem> items;
+  int selected = 0;
+  bool show_search = true;
+};
+
+ftxui::Element render_footer(const FooterView& view, const Theme& theme);
+ftxui::Element render_inline_autocomplete(
+    const std::vector<PickerItem>& items,
+    int selected,
+    std::string_view empty_text,
+    const Theme& theme);
+ftxui::Element render_selector_panel(
+    const PickerView& view,
+    ftxui::Element search_el,
+    const Theme& theme);

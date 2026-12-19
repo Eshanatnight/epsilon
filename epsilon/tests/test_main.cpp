@@ -11,6 +11,10 @@
 #include "core/session.hpp"
 #include "core/tools.hpp"
 #include "core/truncate.hpp"
+#include "tui/render.hpp"
+
+#include <ftxui/dom/elements.hpp>
+#include <ftxui/screen/screen.hpp>
 
 #include <filesystem>
 #include <fstream>
@@ -163,4 +167,106 @@ TEST_CASE("Provider payload builders") {
   req.model.id = "gemini-2.5-pro";
   const auto gp = build_google_payload(req);
   CHECK(gp["generationConfig"]["thinkingConfig"]["includeThoughts"] == true);
+}
+
+static std::string strip_ansi_for_test(const std::string& s) {
+  std::string out;
+  out.reserve(s.size());
+  for (std::size_t i = 0; i < s.size(); ++i) {
+    if (s[i] == '\x1b' && i + 1 < s.size() && s[i + 1] == '[') {
+      i += 2;
+      while (i < s.size() && (s[i] < '@' || s[i] > '~')) ++i;
+      continue;
+    }
+    out.push_back(s[i]);
+  }
+  return out;
+}
+
+static std::string render_element_to_string(ftxui::Element el, int width = 100, int height = 20) {
+  auto screen = ftxui::Screen::Create(ftxui::Dimension::Fixed(width), ftxui::Dimension::Fixed(height));
+  ftxui::Render(screen, el);
+  return strip_ansi_for_test(screen.ToString());
+}
+
+TEST_CASE("TUI pure renderers match pi layout") {
+  const Theme dark = theme_builtin_dark();
+
+  SUBCASE("Header compact and expanded") {
+    const std::string compact = render_element_to_string(render_header(dark, false, "0.1.0"), 100, 10);
+    CHECK(compact.find("v0.1.0") != std::string::npos);
+    CHECK(compact.find("esc interrupt") != std::string::npos);
+    CHECK(compact.find("Press ctrl+o to show full startup help.") != std::string::npos);
+
+    const std::string expanded = render_element_to_string(render_header(dark, true, "0.1.0"), 100, 22);
+    CHECK(expanded.find("ctrl+c twice to exit") != std::string::npos);
+    CHECK(expanded.find("shift+tab to cycle thinking level") != std::string::npos);
+  }
+
+  SUBCASE("Tool execution bash tail truncation and read range") {
+    TranscriptItem bash_item;
+    bash_item.role = "tool";
+    bash_item.tool_name = "bash";
+    bash_item.tool_arg = "ls -la";
+    bash_item.text = "l1\nl2\nl3\nl4\nl5\nl6\nl7";
+    const std::string collapsed = render_element_to_string(render_tool_execution(bash_item, dark, false), 80, 12);
+    CHECK(collapsed.find("$ ls -la") != std::string::npos);
+    CHECK(collapsed.find("2 earlier lines") != std::string::npos);
+    CHECK(collapsed.find("l7") != std::string::npos);
+
+    TranscriptItem read_item;
+    read_item.role = "tool";
+    read_item.tool_name = "read";
+    read_item.tool_arg = "src/main.cpp";
+    read_item.tool_range = ":1-50";
+    const std::string read_out = render_element_to_string(render_tool_execution(read_item, dark, false), 80, 6);
+    CHECK(read_out.find("read src/main.cpp:1-50") != std::string::npos);
+  }
+
+  SUBCASE("Editor working spinner in top border and footer") {
+    const std::string ed_working = render_element_to_string(
+        render_editor_box(ftxui::text("hello"), dark, ThinkingLevel::High, false, true, 0, ""),
+        80, 4);
+    CHECK(ed_working.find("⠋ Working... (esc to interrupt)") != std::string::npos);
+
+    FooterView fv;
+    fv.cwd = "/tmp/demo";
+    fv.git_branch = "main";
+    fv.tokens.input = 1500;
+    fv.tokens.output = 250;
+    fv.tokens.cost = 0.012;
+    fv.estimated_context_tokens = 20000;
+    fv.context_window = 200000;
+    fv.provider = "anthropic";
+    fv.model_id = "claude-sonnet-4-5";
+    fv.model_reasoning = true;
+    fv.thinking_level = ThinkingLevel::Medium;
+    const std::string foot = render_element_to_string(render_footer(fv, dark), 100, 3);
+    CHECK(foot.find("/tmp/demo (main)") != std::string::npos);
+    CHECK(foot.find("↑1.5k ↓250") != std::string::npos);
+    CHECK(foot.find("10.0%/200k (auto)") != std::string::npos);
+    CHECK(foot.find("(anthropic) claude-sonnet-4-5 • medium") != std::string::npos);
+  }
+
+  SUBCASE("Model selector panel and inline file autocomplete") {
+    PickerView pv;
+    pv.hint = "Only showing models from configured providers.";
+    pv.items = {
+        PickerItem{.value = "anthropic/claude-sonnet-4-5", .primary = "claude-sonnet-4-5", .secondary = "(Claude Sonnet 4.5)", .badge = "[anthropic]", .is_current = true},
+        PickerItem{.value = "openai/gpt-5", .primary = "gpt-5", .badge = "[openai]", .is_current = false},
+    };
+    pv.selected = 0;
+    const std::string sel_out = render_element_to_string(render_selector_panel(pv, ftxui::text("sonnet"), dark), 100, 14);
+    CHECK(sel_out.find("> sonnet") != std::string::npos);
+    CHECK(sel_out.find("→ ✓ claude-sonnet-4-5 (Claude Sonnet 4.5) [anthropic]") != std::string::npos);
+    CHECK(sel_out.find("Enter to select · Esc to cancel") != std::string::npos);
+
+    const std::vector<PickerItem> files = {
+        PickerItem{.value = "src/main.cpp", .primary = "src/main.cpp"},
+        PickerItem{.value = "src/tui/render.cpp", .primary = "src/tui/render.cpp"},
+    };
+    const std::string ac_out = render_element_to_string(render_inline_autocomplete(files, 1, "No matching files", dark), 80, 5);
+    CHECK(ac_out.find("  src/main.cpp") != std::string::npos);
+    CHECK(ac_out.find("→ src/tui/render.cpp") != std::string::npos);
+  }
 }

@@ -54,6 +54,7 @@ add_library(epsilon_core STATIC
   src/core/extensibility.cpp
   src/core/agent.cpp
   src/modes/modes.cpp
+  src/tui/render.cpp
   src/tui/tui.cpp
 )
 

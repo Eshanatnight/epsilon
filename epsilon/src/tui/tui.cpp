@@ -1,9 +1,11 @@
 #include "tui/tui.hpp"
 #include "core/json_util.hpp"
 #include "core/tools.hpp"
+#include "tui/render.hpp"
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -16,43 +18,6 @@
 #include <ftxui/component/screen_interactive.hpp>
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/screen/color.hpp>
-
-static ftxui::Color to_ftxui_color(const Theme& theme, const std::string& token) {
-  const RgbColor c = theme_color(theme, token);
-  if (c.is_default) return ftxui::Color::Default;
-  return ftxui::Color::RGB(c.r, c.g, c.b);
-}
-
-static std::string thinking_border_token(ThinkingLevel lvl) {
-  switch (lvl) {
-    case ThinkingLevel::Off: return "thinkingOff";
-    case ThinkingLevel::Minimal: return "thinkingMinimal";
-    case ThinkingLevel::Low: return "thinkingLow";
-    case ThinkingLevel::Medium: return "thinkingMedium";
-    case ThinkingLevel::High: return "thinkingHigh";
-    case ThinkingLevel::XHigh: return "thinkingXhigh";
-    case ThinkingLevel::Max: return "thinkingMax";
-  }
-  return "border";
-}
-
-static std::string format_tokens_compact(std::int64_t count) {
-  char buf[32];
-  if (count < 1000) std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(count));
-  else if (count < 10000) std::snprintf(buf, sizeof(buf), "%.1fk", static_cast<double>(count) / 1000.0);
-  else if (count < 1000000) std::snprintf(buf, sizeof(buf), "%lldk", static_cast<long long>(count / 1000));
-  else std::snprintf(buf, sizeof(buf), "%.1fM", static_cast<double>(count) / 1000000.0);
-  return buf;
-}
-
-static std::string format_cwd_tilde(const std::string& cwd) {
-  const std::string home = home_dir().string();
-  if (cwd == home) return "~";
-  if (cwd.size() > home.size() && cwd.starts_with(home + "/")) {
-    return "~" + cwd.substr(home.size());
-  }
-  return cwd;
-}
 
 static std::string detect_git_branch(const std::string& cwd) {
   const std::string cmd = "git -C \"" + cwd + "\" rev-parse --abbrev-ref HEAD 2>/dev/null";
@@ -116,57 +81,16 @@ static std::vector<std::string> collect_workspace_files(const std::string& cwd, 
   return matches;
 }
 
-struct TranscriptItem {
-  std::string role; // "user", "assistant", "tool", "system", "bash"
-  std::string title;
-  std::string text;
-  std::string thinking;
-  bool is_error = false;
-  bool pending = false;
-};
-
-static ftxui::Element render_pi_logo() {
-  const auto coral = ftxui::Color::RGB(228, 138, 122);
-  const auto blue = ftxui::Color::RGB(79, 142, 179);
-  const auto yellow = ftxui::Color::RGB(234, 182, 93);
-  return ftxui::vbox({
-      ftxui::hbox({
-          ftxui::text("▀") | ftxui::color(coral) | ftxui::bgcolor(blue),
-          ftxui::text("▀█ ") | ftxui::color(coral),
-      }),
-      ftxui::hbox({
-          ftxui::text("█▀") | ftxui::color(blue),
-          ftxui::text(" "),
-          ftxui::text("█") | ftxui::color(yellow),
-      }),
-  });
-}
-
-static ftxui::Element render_markdown_lines(const std::string& text, const Theme& theme) {
-  ftxui::Elements lines;
-  std::istringstream iss(text);
-  std::string line;
-  bool in_code_block = false;
-  while (std::getline(iss, line)) {
-    if (!line.empty() && line.back() == '\r') line.pop_back();
-    if (line.starts_with("```")) {
-      in_code_block = !in_code_block;
-      lines.push_back(ftxui::text(line) | ftxui::color(to_ftxui_color(theme, "muted")));
-    } else if (in_code_block) {
-      lines.push_back(ftxui::text("  " + line) | ftxui::color(to_ftxui_color(theme, "mdCodeBlock")));
-    } else if (line.starts_with("#")) {
-      lines.push_back(ftxui::paragraph(line) | ftxui::bold | ftxui::color(to_ftxui_color(theme, "mdHeading")));
-    } else if (line.starts_with("- ") || line.starts_with("* ")) {
-      lines.push_back(ftxui::hbox({
-          ftxui::text("• ") | ftxui::color(to_ftxui_color(theme, "accent")),
-          ftxui::paragraph(line.substr(2)) | ftxui::color(to_ftxui_color(theme, "text")) | ftxui::flex
-      }));
-    } else {
-      lines.push_back(ftxui::paragraph(line) | ftxui::color(to_ftxui_color(theme, "text")));
-    }
-  }
-  if (lines.empty()) lines.push_back(ftxui::text(""));
-  return ftxui::vbox(std::move(lines));
+static std::string format_read_range_from_args(const nlohmann::json& args) {
+  if (!args.is_object()) return "";
+  const bool has_off = args.contains("offset") && args["offset"].is_number_integer();
+  const bool has_lim = args.contains("limit") && args["limit"].is_number_integer();
+  if (!has_off && !has_lim) return "";
+  const std::int64_t start = has_off ? args["offset"].get<std::int64_t>() : 1;
+  if (!has_lim) return ":" + std::to_string(start);
+  const std::int64_t count = args["limit"].get<std::int64_t>();
+  const std::int64_t end = start + count - 1;
+  return ":" + std::to_string(start) + "-" + std::to_string(end);
 }
 
 int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
@@ -189,17 +113,128 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   int history_idx = -1;
   bool ctrl_c_armed = false;
 
-  // Picker modal state
+  // Selector panel state (pi-style bordered panel above footer with live search)
   bool picker_active = false;
   std::string picker_title;
-  std::vector<std::string> picker_labels;
-  std::vector<std::string> picker_values;
+  std::string picker_hint;
+  std::string picker_empty_text = "No matching items";
+  std::string picker_query;
+  std::vector<PickerItem> picker_all_items;
+  std::vector<PickerItem> picker_filtered_items;
   int picker_selected = 0;
+  bool picker_show_search = true;
   std::function<void(const std::string&)> picker_on_select;
+
+  auto filter_picker_items = [&]() {
+    const std::string q = to_lower_str(trim_str(picker_query));
+    picker_filtered_items.clear();
+    for (const auto& it : picker_all_items) {
+      if (q.empty() ||
+          to_lower_str(it.primary).find(q) != std::string::npos ||
+          to_lower_str(it.secondary).find(q) != std::string::npos ||
+          to_lower_str(it.badge).find(q) != std::string::npos ||
+          to_lower_str(it.value).find(q) != std::string::npos) {
+        picker_filtered_items.push_back(it);
+      }
+    }
+    if (picker_filtered_items.empty()) picker_selected = 0;
+    else picker_selected = std::clamp(picker_selected, 0, static_cast<int>(picker_filtered_items.size()) - 1);
+  };
+
+  auto open_picker = [&](std::string title,
+                         std::string hint,
+                         std::vector<PickerItem> items,
+                         std::function<void(const std::string&)> on_select,
+                         bool show_search = true,
+                         int initial_selected = 0) {
+    picker_title = std::move(title);
+    picker_hint = std::move(hint);
+    picker_all_items = std::move(items);
+    picker_query.clear();
+    picker_filtered_items = picker_all_items;
+    picker_selected = initial_selected;
+    picker_show_search = show_search;
+    picker_on_select = std::move(on_select);
+    picker_active = true;
+  };
+
+  // Inline autocomplete state (@file and /command)
+  std::string ac_mode; // "", "file", "cmd"
+  std::size_t ac_token_start = 0;
+  std::vector<PickerItem> ac_items;
+  int ac_selected = 0;
+  bool ac_dismissed = false;
+  std::string ac_last_text;
+
+  auto refresh_autocomplete = [&]() {
+    if (editor_text == ac_last_text) return;
+    ac_last_text = editor_text;
+    ac_dismissed = false;
+    ac_mode.clear();
+    ac_items.clear();
+    ac_selected = 0;
+
+    if (editor_text.empty()) return;
+
+    // Slash command autocomplete when first line starts with '/' and has no space yet
+    if (editor_text[0] == '/' && editor_text.find(' ') == std::string::npos && editor_text.find('\n') == std::string::npos) {
+      std::vector<std::pair<std::string, std::string>> cmds = {
+          {"/new", "Start a new session"},
+          {"/resume", "Resume a saved session"},
+          {"/name", "Set session display name"},
+          {"/fork", "Fork from a previous message"},
+          {"/clone", "Clone current branch"},
+          {"/import", "Import session file"},
+          {"/export", "Export session to HTML or JSONL"},
+          {"/share", "Share session"},
+          {"/tree", "Navigate session tree"},
+          {"/compact", "Compact conversation context"},
+          {"/login", "Save provider API key"},
+          {"/logout", "Remove provider credentials"},
+          {"/model", "Select model"},
+          {"/scoped-models", "Configure scoped models"},
+          {"/thinking", "Select thinking level"},
+          {"/theme", "Select UI theme"},
+          {"/mcp", "Manage MCP servers"},
+          {"/hotkeys", "Show keybindings"},
+          {"/reload", "Reload config, skills, themes, MCP"},
+          {"/help", "Show available commands"},
+          {"/quit", "Exit epsilon"},
+      };
+      for (const auto& s : agent.ext.skills) cmds.push_back({"/skill:" + s.name, s.description});
+      for (const auto& t : agent.ext.templates) cmds.push_back({"/" + t.name, t.description});
+
+      const std::string q = to_lower_str(editor_text);
+      for (const auto& [c, desc] : cmds) {
+        if (to_lower_str(c).starts_with(q)) {
+          ac_items.push_back(PickerItem{.value = c, .primary = c, .secondary = desc});
+        }
+      }
+      if (!ac_items.empty()) {
+        ac_mode = "cmd";
+        ac_token_start = 0;
+      }
+      return;
+    }
+
+    // @file autocomplete when typing @<query> at end of current token
+    const auto at_pos = editor_text.rfind('@');
+    if (at_pos != std::string::npos && (at_pos == 0 || std::isspace(static_cast<unsigned char>(editor_text[at_pos - 1])))) {
+      const std::string after = editor_text.substr(at_pos + 1);
+      if (after.find_first_of(" \t\n\r") == std::string::npos) {
+        const auto files = collect_workspace_files(agent.config.cwd, after, 30);
+        for (const auto& f : files) {
+          ac_items.push_back(PickerItem{.value = f, .primary = f});
+        }
+        ac_mode = "file";
+        ac_token_start = at_pos;
+      }
+    }
+  };
 
   auto add_system_msg = [&](const std::string& msg, bool err = false) {
     std::lock_guard<std::mutex> lock(ui_mutex);
-    transcript.push_back({"system", err ? "Error" : "Info", msg, "", err, false});
+    transcript.push_back(TranscriptItem{.role = "system", .title = err ? "Error" : "Info", .text = msg, .is_error = err});
     screen.PostEvent(ftxui::Event::Custom);
   };
 
@@ -207,20 +242,49 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     const auto ctx = session_build_context(agent.session);
     for (const auto& m : ctx.messages) {
       if (m.role == "user") {
-        transcript.push_back({"user", "You", message_plain_text(m), "", false, false});
+        transcript.push_back(TranscriptItem{.role = "user", .title = "You", .text = message_plain_text(m)});
       } else if (m.role == "assistant") {
         std::string think;
         for (const auto& b : m.content) if (b.type == "thinking") think += b.thinking;
-        transcript.push_back({"assistant", m.model.empty() ? "Assistant" : m.model, message_plain_text(m), think, false, false});
+        transcript.push_back(TranscriptItem{
+            .role = "assistant",
+            .title = m.model.empty() ? "Assistant" : m.model,
+            .text = message_plain_text(m),
+            .thinking = think,
+        });
       } else if (m.role == "toolResult") {
-        transcript.push_back({"tool", m.tool_name, tool_result_plain_text({m.content, m.details, m.is_error}), "", m.is_error, false});
+        TranscriptItem ti;
+        ti.role = "tool";
+        ti.title = m.tool_name;
+        ti.tool_name = m.tool_name;
+        ti.text = tool_result_plain_text({m.content, m.details, m.is_error});
+        ti.is_error = m.is_error;
+        transcript.push_back(std::move(ti));
       } else if (m.role == "bashExecution") {
-        transcript.push_back({"bash", "$ " + m.command, m.output, "", false, false});
+        TranscriptItem ti;
+        ti.role = "bash";
+        ti.title = "$ " + m.command;
+        ti.text = m.output;
+        ti.exclude_from_context = m.exclude_from_context;
+        transcript.push_back(std::move(ti));
       } else if (m.role == "compactionSummary") {
-        transcript.push_back({"system", "Compaction Summary", m.summary, "", false, false});
+        transcript.push_back({"system", "Compaction Summary", m.summary, "", "", "", "", false, false, false});
       }
     }
   }
+
+  std::atomic<int> spinner_frame{0};
+  std::atomic<bool> spinner_stop{false};
+  std::thread spinner_thread([&]() {
+    while (!spinner_stop.load()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(80));
+      if (spinner_stop.load()) break;
+      if (agent.streaming.load() || agent.compacting.load()) {
+        spinner_frame.fetch_add(1);
+        screen.PostEvent(ftxui::Event::Custom);
+      }
+    }
+  });
 
   agent_add_listener(agent, [&](const nlohmann::json& ev) {
     {
@@ -243,20 +307,40 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           if (think.empty()) for (const auto& b : am.content) if (b.type == "thinking") think += b.thinking;
           std::string txt = message_plain_text(am);
           if (txt.empty() && am.error_message) txt = "Error: " + *am.error_message;
-          transcript.push_back({"assistant", am.model, txt, think, am.stop_reason == "error", false});
+          transcript.push_back({"assistant", am.model, txt, think, "", "", "", false, am.stop_reason == "error", false});
           streaming_text.clear();
           streaming_thinking.clear();
         }
       } else if (type == "tool_execution_start") {
         const std::string tname = ev.value("toolName", "");
-        std::string arg_hint;
+        std::string arg_disp;
+        std::string range_disp;
         if (ev.contains("args") && ev["args"].is_object()) {
-          if (ev["args"].contains("path")) arg_hint = " " + ev["args"]["path"].get<std::string>();
-          else if (ev["args"].contains("command")) arg_hint = " " + ev["args"]["command"].get<std::string>();
-          else if (ev["args"].contains("pattern")) arg_hint = " " + ev["args"]["pattern"].get<std::string>();
+          const auto& args = ev["args"];
+          if (tname == "read") {
+            const std::string raw_p = args.value("path", args.value("file_path", ""));
+            arg_disp = shorten_path_for_tool(raw_p, agent.config.cwd);
+            range_disp = format_read_range_from_args(args);
+          } else if (tname == "edit" || tname == "write") {
+            const std::string raw_p = args.value("path", args.value("file_path", ""));
+            arg_disp = shorten_path_for_tool(raw_p, agent.config.cwd);
+          } else if (tname == "bash") {
+            arg_disp = args.value("command", "");
+          } else if (args.contains("path")) {
+            arg_disp = shorten_path_for_tool(args["path"].get<std::string>(), agent.config.cwd);
+          } else if (args.contains("pattern")) {
+            arg_disp = args["pattern"].get<std::string>();
+          }
         }
-        status_notice = tname + arg_hint;
-        transcript.push_back({"tool", tname + arg_hint, "", "", false, true});
+        status_notice = tname + (arg_disp.empty() ? "" : (" " + arg_disp));
+        TranscriptItem ti;
+        ti.role = "tool";
+        ti.title = status_notice;
+        ti.tool_name = tname;
+        ti.tool_arg = arg_disp;
+        ti.tool_range = range_disp;
+        ti.pending = true;
+        transcript.push_back(std::move(ti));
       } else if (type == "tool_execution_end") {
         status_notice.clear();
         const std::string tname = ev.value("toolName", "");
@@ -267,18 +351,28 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
             if (b.value("type", "") == "text") out_txt += b.value("text", "");
           }
         }
+        if (tname == "edit" && !is_err && ev.contains("result") && ev["result"].contains("details") &&
+            ev["result"]["details"].is_object() && ev["result"]["details"].contains("diff")) {
+          out_txt = ev["result"]["details"].value("diff", out_txt);
+        }
         if (!transcript.empty() && transcript.back().role == "tool" && transcript.back().pending) {
           transcript.back().text = out_txt;
           transcript.back().is_error = is_err;
           transcript.back().pending = false;
         } else {
-          transcript.push_back({"tool", tname, out_txt, "", is_err, false});
+          TranscriptItem ti;
+          ti.role = "tool";
+          ti.title = tname;
+          ti.tool_name = tname;
+          ti.text = out_txt;
+          ti.is_error = is_err;
+          transcript.push_back(std::move(ti));
         }
       } else if (type == "compaction_start") {
-        status_notice = "Compacting...";
+        status_notice = "Compacting context...";
       } else if (type == "compaction_end") {
         status_notice.clear();
-        if (ev.contains("result")) transcript.push_back({"system", "Compacted", "Context compacted successfully.", "", false, false});
+        if (ev.contains("result")) transcript.push_back({"system", "Compacted", "Context compacted successfully.", "", "", "", "", false, false, false});
       }
     }
     screen.PostEvent(ftxui::Event::Custom);
@@ -289,7 +383,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     if (agent_thread.joinable()) agent_thread.join();
     {
       std::lock_guard<std::mutex> lock(ui_mutex);
-      transcript.push_back({"user", "You", text, "", false, false});
+      transcript.push_back(TranscriptItem{.role = "user", .title = "You", .text = text});
     }
     screen.PostEvent(ftxui::Event::Custom);
     agent_thread = std::thread([&agent, text, imgs, &screen]() {
@@ -400,21 +494,33 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           add_system_msg("Model set to " + m->model.provider + "/" + m->model.id);
         } else add_system_msg("Model not found: " + arg, true);
       } else {
-        picker_title = "Select Model";
-        picker_labels.clear();
-        picker_values.clear();
-        picker_selected = 0;
-        for (const auto& m : agent.models.models) {
-          picker_labels.push_back(m.provider + "/" + m.id + "  (" + m.name + ")");
-          picker_values.push_back(m.provider + "/" + m.id);
+        std::vector<PickerItem> items;
+        int cur_idx = 0;
+        for (size_t i = 0; i < agent.models.models.size(); ++i) {
+          const auto& m = agent.models.models[i];
+          const bool is_cur = (m.provider == agent.model.provider && m.id == agent.model.id);
+          if (is_cur) cur_idx = static_cast<int>(i);
+          const std::string distinct_name = (m.name != m.id) ? ("(" + m.name + ")") : "";
+          items.push_back(PickerItem{
+              .value = m.provider + "/" + m.id,
+              .primary = m.id,
+              .secondary = distinct_name,
+              .badge = "[" + m.provider + "]",
+              .is_current = is_cur,
+          });
         }
-        picker_on_select = [&](const std::string& val) {
-          if (auto m = models_resolve_pattern(agent.models, val)) {
-            agent_set_model(agent, m->model);
-            add_system_msg("Model set to " + m->model.provider + "/" + m->model.id);
-          }
-        };
-        picker_active = true;
+        open_picker(
+            "Select Model",
+            "Only showing models from configured providers. Use /login to add providers.",
+            std::move(items),
+            [&](const std::string& val) {
+              if (auto m = models_resolve_pattern(agent.models, val)) {
+                agent_set_model(agent, m->model);
+                add_system_msg("Model set to " + m->model.provider + "/" + m->model.id);
+              }
+            },
+            true,
+            cur_idx);
       }
       return false;
     }
@@ -433,21 +539,27 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     }
     if (cmd == "/thinking") {
       if (arg.empty()) {
-        picker_title = "Select Thinking Level";
-        picker_labels.clear();
-        picker_values.clear();
-        picker_selected = 0;
-        for (auto l : available_thinking_levels(agent.model)) {
-          picker_labels.push_back(thinking_to_string(l));
-          picker_values.push_back(thinking_to_string(l));
+        std::vector<PickerItem> items;
+        int cur_idx = 0;
+        const auto levels = available_thinking_levels(agent.model);
+        for (size_t i = 0; i < levels.size(); ++i) {
+          const bool is_cur = (levels[i] == agent.thinking_level);
+          if (is_cur) cur_idx = static_cast<int>(i);
+          const std::string s = thinking_to_string(levels[i]);
+          items.push_back(PickerItem{.value = s, .primary = s, .is_current = is_cur});
         }
-        picker_on_select = [&](const std::string& val) {
-          if (auto lvl = parse_thinking_level(val)) {
-            agent_set_thinking_level(agent, *lvl);
-            add_system_msg("Thinking level: " + thinking_to_string(agent.thinking_level));
-          }
-        };
-        picker_active = true;
+        open_picker(
+            "Select Thinking Level",
+            "",
+            std::move(items),
+            [&](const std::string& val) {
+              if (auto lvl = parse_thinking_level(val)) {
+                agent_set_thinking_level(agent, *lvl);
+                add_system_msg("Thinking level: " + thinking_to_string(agent.thinking_level));
+              }
+            },
+            false,
+            cur_idx);
       } else if (auto lvl = parse_thinking_level(arg)) {
         agent_set_thinking_level(agent, *lvl);
         add_system_msg("Thinking level: " + thinking_to_string(agent.thinking_level));
@@ -458,22 +570,21 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       const auto list = session_list(agent.session, false);
       if (list.empty()) add_system_msg("No saved sessions for this directory.");
       else {
-        picker_title = "Resume Session";
-        picker_labels.clear();
-        picker_values.clear();
-        picker_selected = 0;
+        std::vector<PickerItem> items;
         for (const auto& s : list) {
-          picker_labels.push_back((s.name.empty() ? s.id.substr(0, 8) : s.name) + " - " + s.first_message.substr(0, 48));
-          picker_values.push_back(s.path);
+          items.push_back(PickerItem{
+              .value = s.path,
+              .primary = s.name.empty() ? s.id.substr(0, 8) : s.name,
+              .secondary = s.first_message.substr(0, 48),
+          });
         }
-        picker_on_select = [&](const std::string& path) {
+        open_picker("Resume Session", "", std::move(items), [&](const std::string& path) {
           if (auto loaded = session_load_file(agent.config.agent_dir, path, agent.session.persist)) {
             std::lock_guard<std::mutex> lock(agent.state_mutex);
             agent.session = std::move(*loaded);
             add_system_msg("Resumed session: " + agent.session.header.id);
           }
-        };
-        picker_active = true;
+        });
       }
       return false;
     }
@@ -481,46 +592,40 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       const auto msgs = session_get_fork_messages(agent.session);
       if (msgs.empty()) add_system_msg("No user messages to fork from.");
       else {
-        picker_title = "Fork From Message";
-        picker_labels.clear();
-        picker_values.clear();
-        picker_selected = 0;
+        std::vector<PickerItem> items;
         for (const auto& [eid, txt] : msgs) {
-          picker_labels.push_back(eid + ": " + txt.substr(0, 56));
-          picker_values.push_back(eid);
+          items.push_back(PickerItem{.value = eid, .primary = eid, .secondary = txt.substr(0, 56)});
         }
-        picker_on_select = [&](const std::string& eid) {
+        open_picker("Fork From Message", "", std::move(items), [&](const std::string& eid) {
           std::lock_guard<std::mutex> lock(agent.state_mutex);
           if (auto res = session_fork_from(agent.session, eid)) {
             agent.session = std::move(res->first);
             editor_text = res->second;
             add_system_msg("Forked into new session: " + agent.session.header.id);
           }
-        };
-        picker_active = true;
+        });
       }
       return false;
     }
     if (cmd == "/tree") {
       if (agent.session.entries.empty()) add_system_msg("Session tree is empty.");
       else {
-        picker_title = "Navigate Session Tree";
-        picker_labels.clear();
-        picker_values.clear();
-        picker_selected = 0;
+        std::vector<PickerItem> items;
         for (const auto& e : agent.session.entries) {
-          std::string lbl = e.id + " [" + e.type + "]";
-          if (e.message) lbl += " " + e.message->role + ": " + message_plain_text(*e.message).substr(0, 44);
-          picker_labels.push_back(lbl);
-          picker_values.push_back(e.id);
+          std::string sec;
+          if (e.message) sec = e.message->role + ": " + message_plain_text(*e.message).substr(0, 44);
+          items.push_back(PickerItem{
+              .value = e.id,
+              .primary = e.id + " [" + e.type + "]",
+              .secondary = sec,
+          });
         }
-        picker_on_select = [&](const std::string& eid) {
+        open_picker("Navigate Session Tree", "", std::move(items), [&](const std::string& eid) {
           std::lock_guard<std::mutex> lock(agent.state_mutex);
           auto [next_sess, ok] = session_branch_to(std::move(agent.session), eid);
           agent.session = std::move(next_sess);
           if (ok) add_system_msg("Branched to entry " + eid);
-        };
-        picker_active = true;
+        });
       }
       return false;
     }
@@ -576,8 +681,43 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       add_system_msg("Reloaded keybindings, skills, templates, themes, models, and MCP.");
       return false;
     }
+    if (cmd == "/theme") {
+      if (!arg.empty()) {
+        std::lock_guard<std::mutex> lock(agent.state_mutex);
+        auto [next_ext, ok] = ext_set_active_theme(std::move(agent.ext), arg);
+        agent.ext = std::move(next_ext);
+        add_system_msg(ok ? ("Theme set to " + arg) : ("Theme not found: " + arg), !ok);
+      } else {
+        std::vector<PickerItem> items;
+        int cur_idx = 0;
+        for (size_t i = 0; i < agent.ext.themes.size(); ++i) {
+          const auto& t = agent.ext.themes[i];
+          const bool cur = (t.name == agent.ext.active_theme.name);
+          if (cur) cur_idx = static_cast<int>(i);
+          items.push_back(PickerItem{
+              .value = t.name,
+              .primary = t.name,
+              .badge = "(" + t.appearance + ")",
+              .is_current = cur,
+          });
+        }
+        open_picker(
+            "Select Theme",
+            "",
+            std::move(items),
+            [&](const std::string& val) {
+              std::lock_guard<std::mutex> lock(agent.state_mutex);
+              auto [next_ext, ok] = ext_set_active_theme(std::move(agent.ext), val);
+              agent.ext = std::move(next_ext);
+              if (ok) add_system_msg("Theme set to " + val);
+            },
+            false,
+            cur_idx);
+      }
+      return false;
+    }
     if (cmd == "/help") {
-      add_system_msg("Commands: /new /resume /name /fork /clone /import /export /share /tree /compact /login /logout /model /scoped-models /thinking /mcp /skill:name /hotkeys /reload /quit");
+      add_system_msg("Commands: /new /resume /name /fork /clone /import /export /share /tree /compact /login /logout /model /scoped-models /thinking /theme /mcp /skill:name /hotkeys /reload /quit");
       return false;
     }
 
@@ -598,223 +738,90 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   };
   auto editor_input = ftxui::Input(&editor_text, "", input_opt);
 
-  ftxui::MenuOption menu_opt;
-  auto picker_menu = ftxui::Menu(&picker_labels, &picker_selected, menu_opt);
+  ftxui::InputOption search_opt;
+  search_opt.multiline = false;
+  search_opt.transform = [&](ftxui::InputState state) {
+    state.element |= ftxui::color(to_ftxui_color(agent.ext.active_theme, "text"));
+    return state.element;
+  };
+  auto picker_search_input = ftxui::Input(&picker_query, "Search...", search_opt);
 
-  auto root_container = ftxui::Container::Vertical({editor_input, picker_menu});
+  auto root_container = ftxui::Container::Vertical({editor_input, picker_search_input});
 
   auto renderer = ftxui::Renderer(root_container, [&] {
     std::lock_guard<std::mutex> lock(ui_mutex);
     const Theme& theme = agent.ext.active_theme;
 
     ftxui::Elements items_dom;
-    // Pi header with 2-line pixel logo + version + keybinding hints
-    items_dom.push_back(ftxui::vbox({
-        ftxui::hbox({
-            ftxui::text(" "),
-            render_pi_logo(),
-            ftxui::text("  "),
-            ftxui::vbox({
-                ftxui::hbox({
-                    ftxui::text("epsilon") | ftxui::bold | ftxui::color(to_ftxui_color(theme, "accent")),
-                    ftxui::text(" v0.1.0") | ftxui::color(to_ftxui_color(theme, "muted")),
-                    ftxui::text("  ·  ") | ftxui::color(to_ftxui_color(theme, "dim")),
-                    ftxui::text("esc") | ftxui::color(to_ftxui_color(theme, "dim")),
-                    ftxui::text(" interrupt  ") | ftxui::color(to_ftxui_color(theme, "muted")),
-                    ftxui::text("ctrl+c") | ftxui::color(to_ftxui_color(theme, "dim")),
-                    ftxui::text(" clear  ") | ftxui::color(to_ftxui_color(theme, "muted")),
-                    ftxui::text("ctrl+d") | ftxui::color(to_ftxui_color(theme, "dim")),
-                    ftxui::text(" exit") | ftxui::color(to_ftxui_color(theme, "muted")),
-                }),
-                ftxui::hbox({
-                    ftxui::text("shift+tab") | ftxui::color(to_ftxui_color(theme, "dim")),
-                    ftxui::text(" thinking  ") | ftxui::color(to_ftxui_color(theme, "muted")),
-                    ftxui::text("ctrl+l") | ftxui::color(to_ftxui_color(theme, "dim")),
-                    ftxui::text(" model  ") | ftxui::color(to_ftxui_color(theme, "muted")),
-                    ftxui::text("ctrl+o") | ftxui::color(to_ftxui_color(theme, "dim")),
-                    ftxui::text(" tools  ") | ftxui::color(to_ftxui_color(theme, "muted")),
-                    ftxui::text("ctrl+t") | ftxui::color(to_ftxui_color(theme, "dim")),
-                    ftxui::text(" thoughts  ") | ftxui::color(to_ftxui_color(theme, "muted")),
-                    ftxui::text("/help") | ftxui::color(to_ftxui_color(theme, "dim")),
-                }),
-            }),
-        }),
-        ftxui::text("")
-    }));
+    items_dom.push_back(render_header(theme, expand_tools, "0.1.0"));
 
     for (const auto& item : transcript) {
-      if (item.role == "user") {
-        // Exact pi UserMessageComponent: padded full-width userMessageBg box, no '>' prefix
-        items_dom.push_back(
-            ftxui::vbox({
-                ftxui::text(""),
-                ftxui::hbox({
-                    ftxui::text(" "),
-                    ftxui::paragraph(item.text) | ftxui::color(to_ftxui_color(theme, "userMessageText")) | ftxui::flex,
-                    ftxui::text(" "),
-                }),
-                ftxui::text("")
-            }) | ftxui::bgcolor(to_ftxui_color(theme, "userMessageBg"))
-        );
-      } else if (item.role == "assistant") {
-        ftxui::Elements a_parts;
-        if (show_thinking && !item.thinking.empty()) {
-          a_parts.push_back(ftxui::paragraph(item.thinking) | ftxui::dim | ftxui::color(to_ftxui_color(theme, "thinkingText")));
-          a_parts.push_back(ftxui::text(""));
-        }
-        if (item.is_error) {
-          a_parts.push_back(ftxui::paragraph(item.text) | ftxui::color(to_ftxui_color(theme, "error")));
-        } else {
-          a_parts.push_back(render_markdown_lines(item.text, theme));
-        }
-        items_dom.push_back(ftxui::hbox({
-            ftxui::text(" "),
-            ftxui::vbox(std::move(a_parts)) | ftxui::flex,
-            ftxui::text(" ")
-        }));
-      } else if (item.role == "tool") {
-        const std::string bg_tok = item.pending ? "toolPendingBg" : (item.is_error ? "toolErrorBg" : "toolSuccessBg");
-        ftxui::Elements t_lines;
-        t_lines.push_back(ftxui::hbox({
-            ftxui::text(" "),
-            ftxui::text(item.title) | ftxui::bold | ftxui::color(to_ftxui_color(theme, "toolTitle"))
-        }));
-        if (!item.text.empty()) {
-          std::istringstream iss(item.text);
-          std::string line;
-          int count = 0;
-          int total_lines = 0;
-          while (std::getline(iss, line)) {
-            ++total_lines;
-            if (expand_tools || count < 6) {
-              if (line.starts_with("+") && !line.starts_with("+++")) {
-                t_lines.push_back(ftxui::text(" " + line) | ftxui::color(to_ftxui_color(theme, "toolDiffAdded")));
-              } else if (line.starts_with("-") && !line.starts_with("---")) {
-                t_lines.push_back(ftxui::text(" " + line) | ftxui::color(to_ftxui_color(theme, "toolDiffRemoved")));
-              } else {
-                t_lines.push_back(ftxui::text(" " + line) | ftxui::color(to_ftxui_color(theme, "toolOutput")));
-              }
-              ++count;
-            }
-          }
-          if (!expand_tools && total_lines > 6) {
-            t_lines.push_back(ftxui::text(" ... (" + std::to_string(total_lines - 6) + " more lines, Ctrl+O to expand)") |
-                              ftxui::color(to_ftxui_color(theme, "dim")));
-          }
-        }
-        items_dom.push_back(ftxui::vbox(std::move(t_lines)) | ftxui::bgcolor(to_ftxui_color(theme, bg_tok)));
-      } else if (item.role == "bash") {
-        items_dom.push_back(ftxui::vbox({
-            ftxui::text(" " + item.title) | ftxui::bold | ftxui::color(to_ftxui_color(theme, "bashMode")),
-            ftxui::hbox({ftxui::text(" "), ftxui::paragraph(item.text) | ftxui::color(to_ftxui_color(theme, "toolOutput")) | ftxui::flex})
-        }) | ftxui::bgcolor(to_ftxui_color(theme, "toolPendingBg")));
-      } else {
-        items_dom.push_back(ftxui::hbox({
-            ftxui::text(" "),
-            ftxui::paragraph(item.text) | ftxui::color(to_ftxui_color(theme, item.is_error ? "error" : "muted")) | ftxui::flex
-        }));
-      }
+      items_dom.push_back(render_transcript_item(item, theme, show_thinking, expand_tools));
       items_dom.push_back(ftxui::text(""));
     }
 
     if (agent.streaming.load()) {
-      ftxui::Elements s_parts;
-      if (show_thinking && !streaming_thinking.empty()) {
-        s_parts.push_back(ftxui::paragraph(streaming_thinking) | ftxui::dim | ftxui::color(to_ftxui_color(theme, "thinkingText")));
-      }
-      if (!streaming_text.empty()) {
-        s_parts.push_back(render_markdown_lines(streaming_text, theme));
-      } else {
-        s_parts.push_back(ftxui::text(status_notice.empty() ? "Thinking..." : status_notice) |
-                          ftxui::color(to_ftxui_color(theme, "accent")));
-      }
-      items_dom.push_back(ftxui::hbox({ftxui::text(" "), ftxui::vbox(std::move(s_parts)) | ftxui::flex}));
+      items_dom.push_back(render_streaming_block(streaming_text, streaming_thinking, theme, show_thinking));
     }
 
     auto transcript_view = ftxui::vbox(std::move(items_dom)) | ftxui::yframe | ftxui::vscroll_indicator | ftxui::flex;
 
-    const std::string border_tok = (!editor_text.empty() && editor_text[0] == '!')
-                                       ? "bashMode"
-                                       : thinking_border_token(agent.thinking_level);
-    const auto border_col = to_ftxui_color(theme, border_tok);
-
-    ftxui::Elements editor_status_parts;
-    if (!attached_images.empty()) {
-      editor_status_parts.push_back(ftxui::text("[Images: " + std::to_string(attached_images.size()) + "] ") |
-                                    ftxui::color(to_ftxui_color(theme, "warning")));
-    }
-    const size_t pending = agent_pending_count(agent);
-    if (pending > 0) {
-      editor_status_parts.push_back(ftxui::text("[Queued: " + std::to_string(pending) + " · option+up to edit] ") |
-                                    ftxui::color(to_ftxui_color(theme, "warning")));
-    }
-
-    auto editor_box = ftxui::vbox({
-        ftxui::separatorLight() | ftxui::color(border_col),
-        ftxui::hbox({ftxui::text(" "), editor_input->Render() | ftxui::flex, ftxui::text(" ")}),
-        ftxui::separatorLight() | ftxui::color(border_col)
-    });
-
-    // Exact 2-line pi FooterComponent
     const auto stats = session_get_stats(agent.session);
     const auto sctx = session_build_context(agent.session);
-    const std::int64_t est_ctx = estimate_context_tokens(sctx.messages);
-    const double ctx_pct = agent.model.context_window > 0
-                               ? (100.0 * static_cast<double>(est_ctx) / static_cast<double>(agent.model.context_window))
-                               : 0.0;
+    FooterView fview;
+    fview.cwd = agent.config.cwd;
+    fview.git_branch = git_branch;
+    fview.session_name = agent.session.session_name;
+    fview.tokens = stats.tokens;
+    fview.estimated_context_tokens = estimate_context_tokens(sctx.messages);
+    fview.context_window = agent.model.context_window;
+    fview.auto_compaction = agent.config.auto_compaction;
+    fview.provider = agent.model.provider;
+    fview.model_id = agent.model.id;
+    fview.model_reasoning = agent.model.reasoning;
+    fview.thinking_level = agent.thinking_level;
+    fview.attached_images = attached_images.size();
+    auto footer = render_footer(fview, theme);
 
-    std::string left_loc = format_cwd_tilde(agent.config.cwd);
-    if (!git_branch.empty()) left_loc += " (" + git_branch + ")";
-    if (!agent.session.session_name.empty()) left_loc += " • " + agent.session.session_name;
-
-    std::ostringstream stats_ss;
-    if (stats.tokens.input > 0) stats_ss << "↑" << format_tokens_compact(stats.tokens.input) << " ";
-    if (stats.tokens.output > 0) stats_ss << "↓" << format_tokens_compact(stats.tokens.output) << " ";
-    if (stats.tokens.cache_read > 0) stats_ss << "R" << format_tokens_compact(stats.tokens.cache_read) << " ";
-    if (stats.tokens.cost > 0.0) {
-      char cbuf[32];
-      std::snprintf(cbuf, sizeof(cbuf), "$%.3f ", stats.tokens.cost);
-      stats_ss << cbuf;
-    }
-    char pct_buf[64];
-    std::snprintf(pct_buf, sizeof(pct_buf), "%.1f%%/%s%s", ctx_pct,
-                  format_tokens_compact(agent.model.context_window).c_str(),
-                  agent.config.auto_compaction ? " (auto)" : "");
-
-    const std::string ctx_tok = (ctx_pct > 90.0) ? "error" : ((ctx_pct > 70.0) ? "warning" : "dim");
-    const std::string think_str = (agent.thinking_level == ThinkingLevel::Off)
-                                      ? "thinking off"
-                                      : thinking_to_string(agent.thinking_level);
-    const std::string right_model = "(" + agent.model.provider + ") " + agent.model.id +
-                                    (agent.model.reasoning ? (" • " + think_str) : "");
-
-    auto footer = ftxui::vbox({
-        ftxui::hbox({
-            ftxui::text(" " + left_loc) | ftxui::color(to_ftxui_color(theme, "dim")),
-            ftxui::filler(),
-            ftxui::hbox(std::move(editor_status_parts))
-        }),
-        ftxui::hbox({
-            ftxui::text(" " + stats_ss.str()) | ftxui::color(to_ftxui_color(theme, "dim")),
-            ftxui::text(pct_buf) | ftxui::color(to_ftxui_color(theme, ctx_tok)),
-            ftxui::filler(),
-            ftxui::text(right_model + " ") | ftxui::color(to_ftxui_color(theme, "dim"))
-        })
-    });
-
-    auto main_layout = ftxui::vbox({transcript_view, editor_box, footer});
     if (picker_active) {
-      auto modal = ftxui::vbox({
-                       ftxui::text(" " + picker_title + " ") | ftxui::bold | ftxui::color(to_ftxui_color(theme, "accent")),
-                       ftxui::separator(),
-                       picker_menu->Render() | ftxui::vscroll_indicator | ftxui::frame | ftxui::size(ftxui::HEIGHT, ftxui::LESS_THAN, 14)
-                   }) |
-                   ftxui::border |
-                   ftxui::bgcolor(to_ftxui_color(theme, "toolPendingBg")) |
-                   ftxui::size(ftxui::WIDTH, ftxui::LESS_THAN, 80);
-      return ftxui::dbox({main_layout, modal | ftxui::center});
+      PickerView pv;
+      pv.title = picker_title;
+      pv.hint = picker_hint;
+      pv.empty_text = picker_empty_text;
+      pv.items = picker_filtered_items;
+      pv.selected = picker_selected;
+      pv.show_search = picker_show_search;
+      auto selector_el = render_selector_panel(pv, picker_search_input->Render(), theme);
+      return ftxui::vbox({transcript_view, selector_el, footer});
     }
-    return main_layout;
+
+    std::vector<std::string> steering_msgs;
+    std::vector<std::string> follow_up_msgs;
+    {
+      std::lock_guard<std::mutex> slock(agent.state_mutex);
+      for (const auto& q : agent.steering_queue) steering_msgs.push_back(q.text);
+      for (const auto& q : agent.follow_up_queue) follow_up_msgs.push_back(q.text);
+    }
+
+    const bool is_bash_mode = (!editor_text.empty() && editor_text[0] == '!');
+    auto pending_el = render_pending_messages(steering_msgs, follow_up_msgs, theme);
+    auto editor_box = render_editor_box(
+        editor_input->Render(),
+        theme,
+        agent.thinking_level,
+        is_bash_mode,
+        agent.streaming.load(),
+        spinner_frame.load(),
+        status_notice
+    );
+
+    if (!ac_dismissed && !ac_mode.empty()) {
+      const std::string empty_msg = (ac_mode == "file") ? "No matching files" : "No matching commands";
+      auto ac_el = render_inline_autocomplete(ac_items, ac_selected, empty_msg, theme);
+      return ftxui::vbox({transcript_view, pending_el, editor_box, ac_el, footer});
+    }
+
+    return ftxui::vbox({transcript_view, pending_el, editor_box, footer});
   });
 
   auto app = ftxui::CatchEvent(renderer, [&](ftxui::Event ev) {
@@ -822,14 +829,42 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
 
     if (picker_active) {
       if (ev == ftxui::Event::Escape) { picker_active = false; return true; }
-      if (ev == ftxui::Event::Return && !picker_values.empty()) {
-        const std::string chosen = picker_values[static_cast<size_t>(picker_selected)];
-        auto fn = picker_on_select;
-        picker_active = false;
-        if (fn) fn(chosen);
+      if (ev == ftxui::Event::ArrowUp) {
+        if (!picker_filtered_items.empty()) {
+          picker_selected = (picker_selected > 0) ? (picker_selected - 1) : (static_cast<int>(picker_filtered_items.size()) - 1);
+        }
         return true;
       }
-      return picker_menu->OnEvent(ev);
+      if (ev == ftxui::Event::ArrowDown) {
+        if (!picker_filtered_items.empty()) {
+          picker_selected = (picker_selected + 1) % static_cast<int>(picker_filtered_items.size());
+        }
+        return true;
+      }
+      if (ev == ftxui::Event::PageUp) {
+        picker_selected = std::max(0, picker_selected - 10);
+        return true;
+      }
+      if (ev == ftxui::Event::PageDown && !picker_filtered_items.empty()) {
+        picker_selected = std::min(static_cast<int>(picker_filtered_items.size()) - 1, picker_selected + 10);
+        return true;
+      }
+      if (ev == ftxui::Event::Return) {
+        if (!picker_filtered_items.empty()) {
+          const int idx = std::clamp(picker_selected, 0, static_cast<int>(picker_filtered_items.size()) - 1);
+          const std::string chosen = picker_filtered_items[static_cast<size_t>(idx)].value;
+          auto fn = picker_on_select;
+          picker_active = false;
+          if (fn) fn(chosen);
+        }
+        return true;
+      }
+      if (picker_show_search) {
+        const bool handled = picker_search_input->OnEvent(ev);
+        filter_picker_items();
+        return handled;
+      }
+      return true;
     }
 
     if (ev.input() == "\x04" && editor_text.empty()) { screen.Exit(); return true; } // Ctrl+D
@@ -842,6 +877,10 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     ctrl_c_armed = false;
 
     if (ev == ftxui::Event::Escape) {
+      if (!ac_dismissed && !ac_mode.empty()) {
+        ac_dismissed = true;
+        return true;
+      }
       if (agent.streaming.load()) {
         agent_abort(agent);
         const auto [st, fu] = agent_clear_queue(agent);
@@ -897,37 +936,15 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       return true;
     }
     if (ev == ftxui::Event::Tab) {
-      if (const auto at_pos = editor_text.rfind('@'); at_pos != std::string::npos) {
-        const std::string query = editor_text.substr(at_pos + 1);
-        const auto files = collect_workspace_files(agent.config.cwd, query);
-        if (files.size() == 1) editor_text = editor_text.substr(0, at_pos + 1) + files[0];
-        else if (!files.empty()) {
-          picker_title = "Select File (@" + query + ")";
-          picker_labels = files;
-          picker_values = files;
-          picker_selected = 0;
-          picker_on_select = [&, at_pos](const std::string& chosen) { editor_text = editor_text.substr(0, at_pos + 1) + chosen; };
-          picker_active = true;
+      if (!ac_dismissed && !ac_mode.empty() && !ac_items.empty()) {
+        const int idx = std::clamp(ac_selected, 0, static_cast<int>(ac_items.size()) - 1);
+        const std::string chosen = ac_items[static_cast<size_t>(idx)].value;
+        if (ac_mode == "file") {
+          editor_text = editor_text.substr(0, ac_token_start + 1) + chosen + " ";
+        } else {
+          editor_text = chosen + " ";
         }
-        return true;
-      }
-      if (!editor_text.empty() && editor_text[0] == '/') {
-        std::vector<std::string> cmds = {"/new", "/resume", "/name", "/fork", "/clone", "/import",
-                                         "/export", "/share", "/tree", "/compact", "/login", "/logout",
-                                         "/model", "/scoped-models", "/thinking", "/mcp", "/hotkeys", "/reload", "/help"};
-        for (const auto& s : agent.ext.skills) cmds.push_back("/skill:" + s.name);
-        for (const auto& t : agent.ext.templates) cmds.push_back("/" + t.name);
-        std::vector<std::string> matches;
-        for (const auto& c : cmds) if (c.starts_with(editor_text)) matches.push_back(c);
-        if (matches.size() == 1) editor_text = matches[0] + " ";
-        else if (!matches.empty()) {
-          picker_title = "Commands";
-          picker_labels = matches;
-          picker_values = matches;
-          picker_selected = 0;
-          picker_on_select = [&](const std::string& chosen) { editor_text = chosen + " "; };
-          picker_active = true;
-        }
+        refresh_autocomplete();
         return true;
       }
     }
@@ -947,11 +964,18 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       editor_text.push_back('\n');
       return true;
     }
-    // Enter -> submit / steer / inline shell / slash command
+    // Enter -> autocomplete accept, or submit / steer / inline shell / slash command
     if (ev == ftxui::Event::Return) {
+      if (!ac_dismissed && ac_mode == "file" && !ac_items.empty()) {
+        const int idx = std::clamp(ac_selected, 0, static_cast<int>(ac_items.size()) - 1);
+        editor_text = editor_text.substr(0, ac_token_start + 1) + ac_items[static_cast<size_t>(idx)].value + " ";
+        refresh_autocomplete();
+        return true;
+      }
       const std::string txt = trim_str(editor_text);
       if (txt.empty() && attached_images.empty()) return true;
       editor_text.clear();
+      refresh_autocomplete();
       input_history.push_back(txt);
       history_idx = -1;
 
@@ -967,7 +991,13 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         const char* sh = std::getenv("SHELL");
         const auto r = run_shell_command((sh && *sh) ? sh : "/bin/bash", {"-c"}, scmd, 0.0, tctx);
         std::lock_guard<std::mutex> lock(ui_mutex);
-        transcript.push_back({"bash", "!! " + scmd, r.output, "", r.exit_code != 0, false});
+        TranscriptItem ti;
+        ti.role = "bash";
+        ti.title = "$ " + scmd;
+        ti.text = r.output;
+        ti.exclude_from_context = true;
+        ti.is_error = (r.exit_code != 0);
+        transcript.push_back(std::move(ti));
       } else if (txt.starts_with("!")) {
         const std::string scmd = trim_str(txt.substr(1));
         ToolContext tctx{.cwd = agent.config.cwd};
@@ -982,7 +1012,13 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         bm.timestamp = now_ms();
         { std::lock_guard<std::mutex> lock(agent.state_mutex); agent.session = session_append_message(std::move(agent.session), bm); }
         std::lock_guard<std::mutex> lock(ui_mutex);
-        transcript.push_back({"bash", "! " + scmd, r.output, "", r.exit_code != 0, false});
+        TranscriptItem ti;
+        ti.role = "bash";
+        ti.title = "$ " + scmd;
+        ti.text = r.output;
+        ti.exclude_from_context = false;
+        ti.is_error = (r.exit_code != 0);
+        transcript.push_back(std::move(ti));
       } else if (txt.starts_with("/")) {
         if (handle_slash_command(txt)) screen.Exit();
       } else if (agent.streaming.load()) {
@@ -995,10 +1031,22 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       return true;
     }
 
+    if (!ac_dismissed && !ac_mode.empty() && !ac_items.empty()) {
+      if (ev == ftxui::Event::ArrowUp) {
+        ac_selected = (ac_selected > 0) ? (ac_selected - 1) : (static_cast<int>(ac_items.size()) - 1);
+        return true;
+      }
+      if (ev == ftxui::Event::ArrowDown) {
+        ac_selected = (ac_selected + 1) % static_cast<int>(ac_items.size());
+        return true;
+      }
+    }
+
     if (ev == ftxui::Event::ArrowUp && editor_text.find('\n') == std::string::npos && !input_history.empty()) {
       if (history_idx < 0) history_idx = static_cast<int>(input_history.size()) - 1;
       else if (history_idx > 0) --history_idx;
       editor_text = input_history[static_cast<size_t>(history_idx)];
+      refresh_autocomplete();
       return true;
     }
     if (ev == ftxui::Event::ArrowDown && editor_text.find('\n') == std::string::npos && history_idx >= 0) {
@@ -1009,13 +1057,18 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         history_idx = -1;
         editor_text.clear();
       }
+      refresh_autocomplete();
       return true;
     }
 
-    return editor_input->OnEvent(ev);
+    const bool handled = editor_input->OnEvent(ev);
+    refresh_autocomplete();
+    return handled;
   });
 
   screen.Loop(app);
+  spinner_stop.store(true);
+  if (spinner_thread.joinable()) spinner_thread.join();
   agent_abort(agent);
   if (agent_thread.joinable()) agent_thread.join();
   return 0;
