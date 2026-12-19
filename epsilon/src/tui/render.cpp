@@ -1085,7 +1085,12 @@ ftxui::Element render_inline_autocomplete(
     row.push_back(ftxui::text(is_sel ? "→ " : "  ") | ftxui::color(is_sel ? accent_col : text_col));
     row.push_back(ftxui::text(it.primary) | ftxui::color(is_sel ? accent_col : text_col));
     if (!it.secondary.empty()) {
-      row.push_back(ftxui::text("  " + it.secondary) | ftxui::color(muted_col));
+      std::string sec = it.secondary;
+      for (char& ch : sec) {
+        if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
+      }
+      if (sec.size() > 56) sec = sec.substr(0, 53) + "...";
+      row.push_back(ftxui::text("  " + sec) | ftxui::color(muted_col));
     }
     rows.push_back(ftxui::hbox(std::move(row)));
   }

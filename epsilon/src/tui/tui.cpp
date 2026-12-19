@@ -218,6 +218,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           {"/thinking", "Select thinking level"},
           {"/theme", "Select UI theme"},
           {"/mcp", "Manage MCP servers"},
+          {"/skills", "Pick a skill"},
           {"/hotkeys", "Show keybindings"},
           {"/reload", "Reload config, skills, themes, MCP"},
           {"/help", "Show available commands"},
@@ -817,8 +818,33 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       }
       return false;
     }
+    if (cmd == "/skills" || cmd == "/skill") {
+      if (agent.ext.skills.empty()) {
+        add_system_msg("No skills discovered. Add SKILL.md under ~/.epsilon/agent/skills or .epsilon/skills.");
+      } else {
+        std::vector<PickerItem> items;
+        for (const auto& s : agent.ext.skills) {
+          std::string desc = s.description;
+          for (char& ch : desc) {
+            if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
+          }
+          if (desc.size() > 56) desc = desc.substr(0, 53) + "...";
+          items.push_back(PickerItem{
+              .value = s.name,
+              .primary = s.name,
+              .secondary = desc,
+              .badge = "[" + s.source + "]",
+          });
+        }
+        open_picker("Select Skill", "Enter to insert /skill:<name> · Esc to cancel", std::move(items), [&](const std::string& sname) {
+          editor_text = "/skill:" + sname + " ";
+          refresh_autocomplete();
+        });
+      }
+      return false;
+    }
     if (cmd == "/help") {
-      add_system_msg("Commands: /new /resume /name /fork /clone /import /export /share /tree /compact /login /logout /model /scoped-models /thinking /theme /mcp /skill:name /hotkeys /reload /quit");
+      add_system_msg("Commands: /new /resume /name /fork /clone /import /export /share /tree /compact /login /logout /model /scoped-models /thinking /theme /mcp /skills /skill:name /hotkeys /reload /quit");
       return false;
     }
 
@@ -1190,11 +1216,19 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     }
     // Enter -> autocomplete accept, or submit / steer / inline shell / slash command
     if (ev == ftxui::Event::Return) {
-      if (!ac_dismissed && ac_mode == "file" && !ac_items.empty()) {
+      if (!ac_dismissed && !ac_items.empty()) {
         const int idx = std::clamp(ac_selected, 0, static_cast<int>(ac_items.size()) - 1);
-        editor_text = editor_text.substr(0, ac_token_start + 1) + ac_items[static_cast<size_t>(idx)].value + " ";
-        refresh_autocomplete();
-        return true;
+        const std::string chosen = ac_items[static_cast<size_t>(idx)].value;
+        if (ac_mode == "file") {
+          editor_text = editor_text.substr(0, ac_token_start + 1) + chosen + " ";
+          refresh_autocomplete();
+          return true;
+        }
+        if (ac_mode == "cmd" && editor_text != chosen) {
+          editor_text = chosen + " ";
+          refresh_autocomplete();
+          return true;
+        }
       }
       const std::string txt = trim_str(editor_text);
       if (txt.empty() && attached_images.empty()) return true;

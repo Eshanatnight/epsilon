@@ -320,5 +320,12 @@ TEST_CASE("TUI pure renderers match epsilon layout") {
         render_editor_box(ftxui::text("a\nb\nc"), dark, ThinkingLevel::Low, false, false, 0, "", 3),
         80, 5);
     CHECK(overflow.find("↑ 3 more") != std::string::npos);
+
+    const std::vector<PickerItem> skills = {
+        PickerItem{.value = "/skill:demo", .primary = "/skill:demo", .secondary = "Line one\nLine two with a very long description that should be truncated cleanly"},
+    };
+    const std::string sk_out = render_element_to_string(render_inline_autocomplete(skills, 0, "No matching commands", dark), 100, 3);
+    CHECK(sk_out.find("→ /skill:demo") != std::string::npos);
+    CHECK(sk_out.find("...") != std::string::npos);
   }
 }
