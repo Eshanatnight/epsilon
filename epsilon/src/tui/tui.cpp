@@ -119,6 +119,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   update_terminal_title();
 
   std::string editor_text;
+  int editor_cursor = 0;
   std::vector<ContentBlock> attached_images = opts.initial_images;
   std::vector<std::string> input_history;
   int history_idx = -1;
@@ -848,6 +849,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         }
         open_picker("Select Skill", "Enter to insert /skill:<name> · Esc to cancel", std::move(items), [&](const std::string& sname) {
           editor_text = "/skill:" + sname + " ";
+          editor_cursor = static_cast<int>(editor_text.size());
           refresh_autocomplete();
         });
       }
@@ -869,6 +871,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
 
   ftxui::InputOption input_opt;
   input_opt.multiline = true;
+  input_opt.cursor_position = &editor_cursor;
   input_opt.transform = [&](ftxui::InputState state) {
     state.element |= ftxui::color(to_ftxui_color(agent.ext.active_theme, "text"));
     return state.element;
@@ -1093,7 +1096,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
 
     if (ev.input() == "\x04" && editor_text.empty()) { screen.Exit(); return true; } // Ctrl+D
     if (ev.input() == "\x03") { // Ctrl+C
-      if (!editor_text.empty()) { editor_text.clear(); ctrl_c_armed = false; }
+      if (!editor_text.empty()) { editor_text.clear(); editor_cursor = 0; ctrl_c_armed = false; }
       else if (ctrl_c_armed) { screen.Exit(); }
       else { ctrl_c_armed = true; add_system_msg("Press Ctrl+C again to exit."); }
       return true;
@@ -1111,7 +1114,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         std::string restored;
         for (const auto& s : st) restored += (restored.empty() ? "" : "\n") + s;
         for (const auto& f : fu) restored += (restored.empty() ? "" : "\n") + f;
-        if (!restored.empty()) editor_text = restored;
+        if (!restored.empty()) { editor_text = restored; editor_cursor = static_cast<int>(editor_text.size()); }
       }
       return true;
     }
@@ -1120,7 +1123,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       std::string restored;
       for (const auto& s : st) restored += (restored.empty() ? "" : "\n") + s;
       for (const auto& f : fu) restored += (restored.empty() ? "" : "\n") + f;
-      if (!restored.empty()) editor_text = restored;
+      if (!restored.empty()) { editor_text = restored; editor_cursor = static_cast<int>(editor_text.size()); }
       return true;
     }
     if (ev == ftxui::Event::TabReverse) { // Shift+Tab
@@ -1171,6 +1174,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           add_system_msg("Attached image from clipboard path: " + trimmed);
         } else if (!pasted.empty()) {
           editor_text += pasted;
+          editor_cursor = static_cast<int>(editor_text.size());
           refresh_autocomplete();
         }
       }
@@ -1190,6 +1194,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         oss << ifs.rdbuf();
         editor_text = oss.str();
         if (!editor_text.empty() && editor_text.back() == '\n') editor_text.pop_back();
+        editor_cursor = static_cast<int>(editor_text.size());
       }
       std::error_code ec;
       std::filesystem::remove(tmp, ec);
@@ -1204,6 +1209,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         } else {
           editor_text = chosen + " ";
         }
+        editor_cursor = static_cast<int>(editor_text.size());
         refresh_autocomplete();
         return true;
       }
@@ -1231,11 +1237,13 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         const std::string chosen = ac_items[static_cast<size_t>(idx)].value;
         if (ac_mode == "file") {
           editor_text = editor_text.substr(0, ac_token_start + 1) + chosen + " ";
+          editor_cursor = static_cast<int>(editor_text.size());
           refresh_autocomplete();
           return true;
         }
         if (ac_mode == "cmd" && editor_text != chosen) {
           editor_text = chosen + " ";
+          editor_cursor = static_cast<int>(editor_text.size());
           refresh_autocomplete();
           return true;
         }
@@ -1243,6 +1251,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       const std::string txt = trim_str(editor_text);
       if (txt.empty() && attached_images.empty()) return true;
       editor_text.clear();
+      editor_cursor = 0;
       refresh_autocomplete();
       input_history.push_back(txt);
       history_idx = -1;
@@ -1314,6 +1323,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       if (history_idx < 0) history_idx = static_cast<int>(input_history.size()) - 1;
       else if (history_idx > 0) --history_idx;
       editor_text = input_history[static_cast<size_t>(history_idx)];
+      editor_cursor = static_cast<int>(editor_text.size());
       refresh_autocomplete();
       return true;
     }
@@ -1325,6 +1335,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         history_idx = -1;
         editor_text.clear();
       }
+      editor_cursor = static_cast<int>(editor_text.size());
       refresh_autocomplete();
       return true;
     }
