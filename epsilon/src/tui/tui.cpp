@@ -228,11 +228,21 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       for (const auto& t : agent.ext.templates) cmds.push_back({"/" + t.name, t.description});
 
       const std::string q = to_lower_str(editor_text);
+      const std::string q_body = (q.size() > 1) ? q.substr(1) : "";
+      std::vector<PickerItem> prefix_matches;
+      std::vector<PickerItem> sub_matches;
       for (const auto& [c, desc] : cmds) {
-        if (to_lower_str(c).starts_with(q)) {
-          ac_items.push_back(PickerItem{.value = c, .primary = c, .secondary = desc});
+        const std::string lc = to_lower_str(c);
+        const bool is_skill = lc.starts_with("/skill:");
+        const std::string skill_name = is_skill ? lc.substr(7) : "";
+        if (lc.starts_with(q) || (!q_body.empty() && is_skill && skill_name.starts_with(q_body))) {
+          prefix_matches.push_back(PickerItem{.value = c, .primary = c, .secondary = desc});
+        } else if (!q_body.empty() && lc.find(q_body) != std::string::npos) {
+          sub_matches.push_back(PickerItem{.value = c, .primary = c, .secondary = desc});
         }
       }
+      ac_items = std::move(prefix_matches);
+      ac_items.insert(ac_items.end(), std::make_move_iterator(sub_matches.begin()), std::make_move_iterator(sub_matches.end()));
       if (!ac_items.empty()) {
         ac_mode = "cmd";
         ac_token_start = 0;
