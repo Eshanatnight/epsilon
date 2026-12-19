@@ -1,0 +1,434 @@
+#include "core/agent.hpp"
+#include "core/json_util.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <sstream>
+#include <thread>
+
+std::shared_ptr<AgentContext> agent_create(
+    AgentConfig cfg,
+    AuthState auth,
+    ModelCatalog models,
+    SessionState session,
+    McpState mcp,
+    ExtState ext) {
+  auto ctx = std::make_shared<AgentContext>();
+  ctx->config = std::move(cfg);
+  ctx->auth = std::move(auth);
+  ctx->models = std::move(models);
+  ctx->session = std::move(session);
+  ctx->mcp = std::move(mcp);
+  ctx->ext = std::move(ext);
+  ctx->acp.config = AcpConfig{ctx->config.acp_command, ctx->config.acp_args, ctx->config.cwd, true};
+
+  ctx->model = models_default(ctx->models);
+  if (ctx->config.use_acp) {
+    if (auto acp_m = models_get(ctx->models, "acp", "agy")) ctx->model = *acp_m;
+  }
+  return ctx;
+}
+
+void agent_add_listener(AgentContext& ctx, EventListener listener) {
+  std::lock_guard<std::mutex> lock(ctx.listeners_mutex);
+  ctx.listeners.push_back(std::move(listener));
+}
+
+void agent_emit_event(AgentContext& ctx, const nlohmann::json& ev) {
+  std::vector<EventListener> copy;
+  {
+    std::lock_guard<std::mutex> lock(ctx.listeners_mutex);
+    copy = ctx.listeners;
+  }
+  for (const auto& fn : copy) if (fn) fn(ev);
+}
+
+void agent_set_model(AgentContext& ctx, const Model& m) {
+  std::lock_guard<std::mutex> lock(ctx.state_mutex);
+  ctx.model = m;
+  ctx.thinking_level = clamp_thinking_level(ctx.model, ctx.thinking_level);
+  ctx.session = session_append_model_change(std::move(ctx.session), ctx.model.provider, ctx.model.id);
+}
+
+void agent_set_thinking_level(AgentContext& ctx, ThinkingLevel lvl) {
+  ThinkingLevel clamped;
+  {
+    std::lock_guard<std::mutex> lock(ctx.state_mutex);
+    clamped = clamp_thinking_level(ctx.model, lvl);
+    ctx.thinking_level = clamped;
+    ctx.session = session_append_thinking_level_change(std::move(ctx.session), clamped);
+  }
+  agent_emit_event(ctx, {{"type", "thinking_level_changed"}, {"level", thinking_to_string(clamped)}});
+}
+
+static void emit_queue_update(AgentContext& ctx) {
+  std::vector<std::string> st, fu;
+  {
+    std::lock_guard<std::mutex> lock(ctx.state_mutex);
+    for (const auto& q : ctx.steering_queue) st.push_back(q.text);
+    for (const auto& q : ctx.follow_up_queue) fu.push_back(q.text);
+  }
+  agent_emit_event(ctx, {{"type", "queue_update"}, {"steering", st}, {"followUp", fu}});
+}
+
+void agent_steer(AgentContext& ctx, const std::string& text, const std::vector<ContentBlock>& images) {
+  {
+    std::lock_guard<std::mutex> lock(ctx.state_mutex);
+    ctx.steering_queue.push_back({text, images});
+  }
+  emit_queue_update(ctx);
+}
+
+void agent_follow_up(AgentContext& ctx, const std::string& text, const std::vector<ContentBlock>& images) {
+  {
+    std::lock_guard<std::mutex> lock(ctx.state_mutex);
+    ctx.follow_up_queue.push_back({text, images});
+  }
+  emit_queue_update(ctx);
+}
+
+std::pair<std::vector<std::string>, std::vector<std::string>> agent_clear_queue(AgentContext& ctx) {
+  std::vector<std::string> st, fu;
+  {
+    std::lock_guard<std::mutex> lock(ctx.state_mutex);
+    for (const auto& q : ctx.steering_queue) st.push_back(q.text);
+    for (const auto& q : ctx.follow_up_queue) fu.push_back(q.text);
+    ctx.steering_queue.clear();
+    ctx.follow_up_queue.clear();
+  }
+  emit_queue_update(ctx);
+  return {st, fu};
+}
+
+size_t agent_pending_count(AgentContext& ctx) {
+  std::lock_guard<std::mutex> lock(ctx.state_mutex);
+  return ctx.steering_queue.size() + ctx.follow_up_queue.size();
+}
+
+std::string agent_build_system_prompt(const AgentContext& ctx) {
+  std::ostringstream oss;
+  if (!ctx.config.custom_system_prompt.empty()) {
+    oss << ctx.config.custom_system_prompt;
+  } else {
+    oss << "You are Epsilon, an expert coding assistant operating in a terminal.\n"
+        << "Working directory: " << ctx.config.cwd << "\n"
+        << "Be concise, accurate, and verify changes with tools.\n";
+  }
+  for (const auto& app : ctx.config.append_system_prompts) {
+    if (!app.empty()) oss << "\n\n" << app;
+  }
+  for (const auto& cf : ctx.ext.context_files) {
+    oss << "\n\n" << cf;
+  }
+  bool any_auto_skill = false;
+  for (const auto& s : ctx.ext.skills) {
+    if (!s.disable_model_invocation && !s.description.empty()) {
+      if (!any_auto_skill) {
+        oss << "\n\n<available_skills>\nUse the read tool to load a skill's SKILL.md when relevant:\n";
+        any_auto_skill = true;
+      }
+      oss << "- " << s.name << " (" << s.path << "): " << s.description << "\n";
+    }
+  }
+  if (any_auto_skill) oss << "</available_skills>";
+  return oss.str();
+}
+
+std::vector<RegisteredTool> agent_active_tools(AgentContext& ctx) {
+  std::vector<RegisteredTool> all = create_builtin_tools(ctx.config.enabled_tools);
+  auto mcp_tools = mcp_registered_tools(ctx.mcp_mutex, &ctx.mcp);
+  all.insert(all.end(), mcp_tools.begin(), mcp_tools.end());
+  if (ctx.config.excluded_tools.empty()) return all;
+
+  std::vector<RegisteredTool> filtered;
+  std::copy_if(all.begin(), all.end(), std::back_inserter(filtered), [&](const RegisteredTool& t) {
+    return std::find(ctx.config.excluded_tools.begin(), ctx.config.excluded_tools.end(), t.definition.name) ==
+           ctx.config.excluded_tools.end();
+  });
+  return filtered;
+}
+
+static AgentMessage make_user_message(const std::string& text, const std::vector<ContentBlock>& images) {
+  AgentMessage msg;
+  msg.role = "user";
+  msg.timestamp = now_ms();
+  if (!text.empty()) msg.content.push_back({.type = "text", .text = text});
+  for (const auto& img : images) msg.content.push_back(img);
+  return msg;
+}
+
+static std::vector<AgentMessage> drain_queue(std::deque<QueuedMsg>& q, QueueMode mode) {
+  std::vector<AgentMessage> out;
+  if (q.empty()) return out;
+  if (mode == QueueMode::OneAtATime) {
+    out.push_back(make_user_message(q.front().text, q.front().images));
+    q.pop_front();
+  } else {
+    while (!q.empty()) {
+      out.push_back(make_user_message(q.front().text, q.front().images));
+      q.pop_front();
+    }
+  }
+  return out;
+}
+
+void agent_abort(AgentContext& ctx) {
+  ctx.cancel_flag.store(true);
+  if (ctx.model.api == "acp") acp_cancel_current(ctx.acp);
+}
+
+void agent_wait_idle(const AgentContext& ctx) {
+  while (ctx.streaming.load() || ctx.compacting.load()) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+}
+
+CompactionResult agent_compact(AgentContext& ctx, const std::string& custom_instructions) {
+  ctx.compacting.store(true);
+  agent_emit_event(ctx, {{"type", "compaction_start"}, {"reason", "manual"}});
+
+  Model m;
+  std::string key;
+  SessionState sess;
+  {
+    std::lock_guard<std::mutex> lock(ctx.state_mutex);
+    m = ctx.model;
+    key = auth_resolve_api_key(ctx.auth, m.provider, models_provider_api_key(ctx.models, m.provider)).value_or("");
+    sess = ctx.session;
+  }
+
+  auto [next_sess, res] = compact_session(std::move(sess), m, key, custom_instructions, {}, &ctx.cancel_flag);
+  {
+    std::lock_guard<std::mutex> lock(ctx.state_mutex);
+    ctx.session = std::move(next_sess);
+  }
+  ctx.compacting.store(false);
+
+  nlohmann::json ev = {{"type", "compaction_end"}, {"reason", "manual"}, {"aborted", ctx.cancel_flag.load()}, {"willRetry", false}};
+  if (res.success) {
+    ev["result"] = {
+        {"summary", res.summary},
+        {"firstKeptEntryId", res.first_kept_entry_id},
+        {"tokensBefore", res.tokens_before},
+        {"estimatedTokensAfter", res.estimated_tokens_after},
+        {"details", {{"readFiles", res.read_files}, {"modifiedFiles", res.modified_files}}}
+    };
+  } else {
+    ev["errorMessage"] = res.error;
+  }
+  agent_emit_event(ctx, ev);
+  return res;
+}
+
+void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vector<ContentBlock>& images) {
+  if (ctx.streaming.exchange(true)) return;
+  ctx.cancel_flag.store(false);
+
+  const std::string text = ext_try_expand_input(ctx.ext, raw_text).value_or(raw_text);
+  const AgentMessage initial_user = make_user_message(text, images);
+  {
+    std::lock_guard<std::mutex> lock(ctx.state_mutex);
+    ctx.session = session_append_message(std::move(ctx.session), initial_user);
+  }
+
+  agent_emit_event(ctx, {{"type", "agent_start"}});
+  agent_emit_event(ctx, {{"type", "message_start"}, {"message", agent_message_to_json(initial_user)}});
+  agent_emit_event(ctx, {{"type", "message_end"}, {"message", agent_message_to_json(initial_user)}});
+
+  std::vector<AgentMessage> run_messages;
+  bool aborted = false;
+
+  while (!ctx.cancel_flag.load()) {
+    Model cur_model;
+    ThinkingLevel cur_thinking;
+    SessionContext sctx;
+    std::string api_key;
+    {
+      std::lock_guard<std::mutex> lock(ctx.state_mutex);
+      cur_model = ctx.model;
+      cur_thinking = ctx.thinking_level;
+      sctx = session_build_context(ctx.session);
+      api_key = auth_resolve_api_key(ctx.auth, cur_model.provider, models_provider_api_key(ctx.models, cur_model.provider)).value_or("");
+    }
+
+    if (ctx.config.auto_compaction && cur_model.api != "acp" &&
+        should_compact(estimate_context_tokens(sctx.messages), cur_model.context_window)) {
+      agent_emit_event(ctx, {{"type", "compaction_start"}, {"reason", "threshold"}});
+      SessionState sess_copy;
+      { std::lock_guard<std::mutex> lock(ctx.state_mutex); sess_copy = ctx.session; }
+      auto [next_sess, cres] = compact_session(std::move(sess_copy), cur_model, api_key, "", {}, &ctx.cancel_flag);
+      { std::lock_guard<std::mutex> lock(ctx.state_mutex); ctx.session = std::move(next_sess); sctx = session_build_context(ctx.session); }
+      nlohmann::json cev = {{"type", "compaction_end"}, {"reason", "threshold"}, {"aborted", ctx.cancel_flag.load()}, {"willRetry", false}};
+      if (cres.success) cev["result"] = {{"summary", cres.summary}, {"firstKeptEntryId", cres.first_kept_entry_id}, {"tokensBefore", cres.tokens_before}, {"estimatedTokensAfter", cres.estimated_tokens_after}};
+      agent_emit_event(ctx, cev);
+    }
+
+    agent_emit_event(ctx, {{"type", "turn_start"}});
+
+    AgentMessage placeholder;
+    placeholder.role = "assistant";
+    placeholder.api = cur_model.api;
+    placeholder.provider = cur_model.provider;
+    placeholder.model = cur_model.id;
+    placeholder.timestamp = now_ms();
+
+    StreamCallbacks cb;
+    cb.on_start = [&]() { agent_emit_event(ctx, {{"type", "message_start"}, {"message", agent_message_to_json(placeholder)}}); };
+    cb.on_text_start = [&](int idx) { agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "text_start"}, {"contentIndex", idx}}}}); };
+    cb.on_text_delta = [&](int idx, const std::string& d) { agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "text_delta"}, {"contentIndex", idx}, {"delta", d}}}}); };
+    cb.on_text_end = [&](int idx, const std::string& c) { agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "text_end"}, {"contentIndex", idx}, {"content", c}}}}); };
+    cb.on_thinking_start = [&](int idx) { agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "thinking_start"}, {"contentIndex", idx}}}}); };
+    cb.on_thinking_delta = [&](int idx, const std::string& d) { agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "thinking_delta"}, {"contentIndex", idx}, {"delta", d}}}}); };
+    cb.on_thinking_end = [&](int idx, const std::string& c) { agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "thinking_end"}, {"contentIndex", idx}, {"content", c}}}}); };
+    cb.on_toolcall_start = [&](int idx, const std::string& id, const std::string& name) { agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "toolcall_start"}, {"contentIndex", idx}, {"id", id}, {"toolName", name}}}}); };
+    cb.on_toolcall_delta = [&](int idx, const std::string& d) { agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "toolcall_delta"}, {"contentIndex", idx}, {"delta", d}}}}); };
+    cb.on_toolcall_end = [&](int idx, const ContentBlock& tc) { agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "toolcall_end"}, {"contentIndex", idx}, {"toolCall", content_block_to_json(tc)}}}}); };
+
+    AgentMessage assistant_msg;
+    const auto tools_list = agent_active_tools(ctx);
+
+    if (cur_model.api == "acp") {
+      std::string prompt_txt = text;
+      for (auto it = sctx.messages.rbegin(); it != sctx.messages.rend(); ++it) {
+        if (it->role == "user") { prompt_txt = message_plain_text(*it); break; }
+      }
+      assistant_msg = acp_prompt(ctx.acp, prompt_txt, images, cb, &ctx.cancel_flag);
+    } else if (api_key.empty()) {
+      assistant_msg.role = "assistant";
+      assistant_msg.provider = cur_model.provider;
+      assistant_msg.model = cur_model.id;
+      assistant_msg.stop_reason = "error";
+      assistant_msg.error_message = "Missing API key for provider '" + cur_model.provider + "'. Run /login " + cur_model.provider + " or set the environment variable.";
+      agent_emit_event(ctx, {{"type", "message_start"}, {"message", agent_message_to_json(placeholder)}});
+    } else {
+      CompletionRequest req;
+      req.model = cur_model;
+      req.api_key = api_key;
+      req.system_prompt = agent_build_system_prompt(ctx);
+      req.messages = std::move(sctx.messages);
+      for (const auto& t : tools_list) req.tools.push_back(t.definition);
+      req.thinking_level = cur_thinking;
+      req.session_id = ctx.session.header.id;
+      req.cancel_flag = &ctx.cancel_flag;
+
+      for (int attempt = 0; attempt <= (ctx.config.auto_retry ? ctx.config.max_retries : 0); ++attempt) {
+        assistant_msg = stream_completion(req, cb);
+        if (assistant_msg.stop_reason != "error" || ctx.cancel_flag.load() || !ctx.config.auto_retry || attempt >= ctx.config.max_retries) break;
+        const int delay_ms = 1000 * (1 << attempt);
+        agent_emit_event(ctx, {{"type", "auto_retry_start"}, {"attempt", attempt + 1}, {"maxAttempts", ctx.config.max_retries}, {"delayMs", delay_ms}, {"errorMessage", assistant_msg.error_message.value_or("Error")}});
+        for (int elapsed = 0; elapsed < delay_ms && !ctx.cancel_flag.load(); elapsed += 50) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        agent_emit_event(ctx, {{"type", "auto_retry_end"}, {"success", false}, {"attempt", attempt + 1}});
+      }
+    }
+
+    {
+      std::lock_guard<std::mutex> lock(ctx.state_mutex);
+      ctx.session = session_append_message(std::move(ctx.session), assistant_msg);
+    }
+    run_messages.push_back(assistant_msg);
+    agent_emit_event(ctx, {{"type", "message_end"}, {"message", agent_message_to_json(assistant_msg)}});
+
+    if (ctx.cancel_flag.load() || assistant_msg.stop_reason == "aborted") {
+      aborted = true;
+      agent_emit_event(ctx, {{"type", "turn_end"}, {"message", agent_message_to_json(assistant_msg)}, {"toolResults", nlohmann::json::array()}});
+      break;
+    }
+
+    std::vector<ContentBlock> tool_calls;
+    std::copy_if(assistant_msg.content.begin(), assistant_msg.content.end(), std::back_inserter(tool_calls),
+                 [](const ContentBlock& b) { return b.type == "toolCall"; });
+
+    nlohmann::json turn_tool_results = nlohmann::json::array();
+    bool steered_mid_tools = false;
+
+    for (const auto& tc : tool_calls) {
+      if (ctx.cancel_flag.load()) { aborted = true; break; }
+      agent_emit_event(ctx, {{"type", "tool_execution_start"}, {"toolCallId", tc.id}, {"toolName", tc.name}, {"args", tc.arguments}});
+
+      const auto t0 = std::chrono::steady_clock::now();
+      ToolResult tr;
+      auto it = std::find_if(tools_list.begin(), tools_list.end(), [&](const RegisteredTool& rt) { return rt.definition.name == tc.name; });
+      if (it != tools_list.end()) {
+        ToolContext tctx;
+        tctx.cwd = ctx.config.cwd;
+        tctx.session_id = ctx.session.header.id;
+        tctx.session_file = ctx.session.session_file.string();
+        tctx.provider = cur_model.provider;
+        tctx.model_id = cur_model.id;
+        tctx.thinking_level = thinking_to_string(cur_thinking);
+        tctx.cancel_flag = &ctx.cancel_flag;
+        tctx.on_stream_output = [&](const std::string& delta) {
+          agent_emit_event(ctx, {{"type", "tool_execution_update"}, {"toolCallId", tc.id}, {"toolName", tc.name}, {"args", tc.arguments},
+                                 {"partialResult", {{"content", nlohmann::json::array({{{"type", "text"}, {"text", delta}}})}}}});
+        };
+        tr = it->execute(tc.arguments, tctx);
+      } else {
+        tr = {.content = {{.type = "text", .text = "Unknown tool: " + tc.name}}, .is_error = true};
+      }
+      const auto dur_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+
+      agent_emit_event(ctx, {{"type", "tool_execution_end"}, {"toolCallId", tc.id}, {"toolName", tc.name},
+                             {"result", tool_result_to_json(tr)}, {"isError", tr.is_error}, {"durationMs", dur_ms}});
+
+      AgentMessage tr_msg;
+      tr_msg.role = "toolResult";
+      tr_msg.tool_call_id = tc.id;
+      tr_msg.tool_name = tc.name;
+      tr_msg.content = tr.content;
+      tr_msg.is_error = tr.is_error;
+      tr_msg.details = tr.details;
+      tr_msg.timestamp = now_ms();
+
+      std::vector<AgentMessage> steered;
+      {
+        std::lock_guard<std::mutex> lock(ctx.state_mutex);
+        ctx.session = session_append_message(std::move(ctx.session), tr_msg);
+        steered = drain_queue(ctx.steering_queue, ctx.steering_mode);
+      }
+      run_messages.push_back(tr_msg);
+      turn_tool_results.push_back(agent_message_to_json(tr_msg));
+
+      if (!steered.empty()) {
+        emit_queue_update(ctx);
+        for (const auto& sm : steered) {
+          { std::lock_guard<std::mutex> lock(ctx.state_mutex); ctx.session = session_append_message(std::move(ctx.session), sm); }
+          run_messages.push_back(sm);
+          agent_emit_event(ctx, {{"type", "message_start"}, {"message", agent_message_to_json(sm)}});
+          agent_emit_event(ctx, {{"type", "message_end"}, {"message", agent_message_to_json(sm)}});
+        }
+        steered_mid_tools = true;
+        break;
+      }
+    }
+
+    agent_emit_event(ctx, {{"type", "turn_end"}, {"message", agent_message_to_json(assistant_msg)}, {"toolResults", turn_tool_results}});
+    if (aborted) break;
+    if (steered_mid_tools || !tool_calls.empty()) continue;
+
+    std::vector<AgentMessage> next_msgs;
+    {
+      std::lock_guard<std::mutex> lock(ctx.state_mutex);
+      next_msgs = drain_queue(ctx.steering_queue, ctx.steering_mode);
+      if (next_msgs.empty()) next_msgs = drain_queue(ctx.follow_up_queue, ctx.follow_up_mode);
+    }
+    if (!next_msgs.empty()) {
+      emit_queue_update(ctx);
+      for (const auto& nm : next_msgs) {
+        { std::lock_guard<std::mutex> lock(ctx.state_mutex); ctx.session = session_append_message(std::move(ctx.session), nm); }
+        run_messages.push_back(nm);
+        agent_emit_event(ctx, {{"type", "message_start"}, {"message", agent_message_to_json(nm)}});
+        agent_emit_event(ctx, {{"type", "message_end"}, {"message", agent_message_to_json(nm)}});
+      }
+      continue;
+    }
+    break;
+  }
+
+  nlohmann::json msgs_json = nlohmann::json::array();
+  for (const auto& m : run_messages) msgs_json.push_back(agent_message_to_json(m));
+  agent_emit_event(ctx, {{"type", "agent_end"}, {"messages", msgs_json}, {"willRetry", false}});
+  agent_emit_event(ctx, {{"type", "agent_settled"}, {"aborted", aborted}});
+  ctx.streaming.store(false);
+}

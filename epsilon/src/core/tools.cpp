@@ -1,0 +1,775 @@
+#include "core/tools.hpp"
+#include "core/json_util.hpp"
+#include "core/truncate.hpp"
+
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <cstdlib>
+#include <fcntl.h>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <poll.h>
+#include <regex>
+#include <sstream>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static std::mutex& file_mutex_for(const std::string& canonical_path) {
+  static std::mutex map_mtx;
+  static std::map<std::string, std::shared_ptr<std::mutex>> mutexes;
+  std::lock_guard<std::mutex> lock(map_mtx);
+  auto& ptr = mutexes[canonical_path];
+  if (!ptr) ptr = std::make_shared<std::mutex>();
+  return *ptr;
+}
+
+template <typename Fn>
+static auto with_file_mutation_lock(const std::string& canonical_path, Fn&& fn) {
+  std::lock_guard<std::mutex> lock(file_mutex_for(canonical_path));
+  return fn();
+}
+
+static ToolResult make_tool_error(const std::string& msg) {
+  return {.content = {{.type = "text", .text = msg}}, .details = nullptr, .is_error = true};
+}
+
+static ToolResult make_tool_text(const std::string& msg, nlohmann::json details = nullptr) {
+  return {.content = {{.type = "text", .text = msg}}, .details = std::move(details), .is_error = false};
+}
+
+static std::string resolve_tool_path(const std::string& raw, const std::string& cwd) {
+  std::filesystem::path p(expand_tilde(raw));
+  if (p.is_relative()) {
+    p = std::filesystem::path(cwd.empty() ? std::filesystem::current_path().string() : cwd) / p;
+  }
+  return p.lexically_normal().string();
+}
+
+static std::string detect_image_mime(const std::filesystem::path& p) {
+  const std::string ext = to_lower_str(p.extension().string());
+  if (ext == ".jpg" || ext == ".jpeg") return "image/jpeg";
+  if (ext == ".png") return "image/png";
+  if (ext == ".gif") return "image/gif";
+  if (ext == ".webp") return "image/webp";
+  if (ext == ".bmp") return "image/bmp";
+  return "";
+}
+
+static std::string read_file_bytes(const std::filesystem::path& p, std::error_code& ec) {
+  std::ifstream ifs(p, std::ios::binary | std::ios::ate);
+  if (!ifs) {
+    ec = std::make_error_code(std::errc::io_error);
+    return {};
+  }
+  const auto size = ifs.tellg();
+  if (size < 0) return {};
+  std::string buf(static_cast<size_t>(size), '\0');
+  ifs.seekg(0);
+  if (!ifs.read(buf.data(), size)) {
+    ec = std::make_error_code(std::errc::io_error);
+    return {};
+  }
+  return buf;
+}
+
+static bool glob_match(std::string_view pattern, std::string_view text) {
+  size_t pi = 0, ti = 0, star = std::string_view::npos, match = 0;
+  while (ti < text.size()) {
+    if (pi < pattern.size() && (pattern[pi] == '?' || pattern[pi] == text[ti])) {
+      ++pi;
+      ++ti;
+    } else if (pi < pattern.size() && pattern[pi] == '*') {
+      star = pi++;
+      match = ti;
+    } else if (star != std::string_view::npos) {
+      pi = star + 1;
+      ti = ++match;
+    } else {
+      return false;
+    }
+  }
+  while (pi < pattern.size() && pattern[pi] == '*') ++pi;
+  return pi == pattern.size();
+}
+
+static bool command_exists(const std::string& name) {
+  const char* path_env = std::getenv("PATH");
+  if (!path_env) return false;
+  std::stringstream ss(path_env);
+  std::string dir;
+  while (std::getline(ss, dir, ':')) {
+    if (dir.empty()) continue;
+    if (::access((std::filesystem::path(dir) / name).c_str(), X_OK) == 0) return true;
+  }
+  return false;
+}
+
+static std::string build_simple_diff(const std::string& old_text, const std::string& new_text, const std::string& file_path) {
+  auto split = [](const std::string& s) {
+    std::vector<std::string> v;
+    std::istringstream iss(s);
+    std::string line;
+    while (std::getline(iss, line)) v.push_back(line);
+    return v;
+  };
+  const auto old_lines = split(old_text);
+  const auto new_lines = split(new_text);
+
+  size_t prefix = 0;
+  while (prefix < old_lines.size() && prefix < new_lines.size() && old_lines[prefix] == new_lines[prefix]) ++prefix;
+  size_t suffix = 0;
+  while (suffix + prefix < old_lines.size() && suffix + prefix < new_lines.size() &&
+         old_lines[old_lines.size() - 1 - suffix] == new_lines[new_lines.size() - 1 - suffix]) {
+    ++suffix;
+  }
+  std::ostringstream oss;
+  oss << "--- " << file_path << "\n+++ " << file_path << "\n";
+  const size_t ctx_start = prefix > 2 ? prefix - 2 : 0;
+  const size_t old_end = old_lines.size() - suffix;
+  const size_t new_end = new_lines.size() - suffix;
+  oss << "@@ -" << (ctx_start + 1) << "," << (old_end - ctx_start)
+      << " +" << (ctx_start + 1) << "," << (new_end - ctx_start) << " @@\n";
+  for (size_t i = ctx_start; i < prefix; ++i) oss << " " << old_lines[i] << "\n";
+  for (size_t i = prefix; i < old_end; ++i) oss << "-" << old_lines[i] << "\n";
+  for (size_t i = prefix; i < new_end; ++i) oss << "+" << new_lines[i] << "\n";
+  return oss.str();
+}
+
+static std::string normalize_lf(const std::string& s) {
+  std::string out;
+  out.reserve(s.size());
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] == '\r' && i + 1 < s.size() && s[i + 1] == '\n') continue;
+    out.push_back(s[i]);
+  }
+  return out;
+}
+
+static std::string restore_crlf(const std::string& s) {
+  std::string out;
+  out.reserve(s.size() + s.size() / 16);
+  for (char c : s) {
+    if (c == '\n') out.push_back('\r');
+    out.push_back(c);
+  }
+  return out;
+}
+
+std::vector<std::string> all_builtin_tool_names() {
+  return {"read", "bash", "powershell", "edit", "write", "grep", "find", "ls"};
+}
+
+std::vector<std::string> coding_tool_names() {
+  return {"read", "bash", "edit", "write"};
+}
+
+std::vector<std::string> readonly_tool_names() {
+  return {"read", "grep", "find", "ls"};
+}
+
+ToolResult tool_read(const nlohmann::json& args, ToolContext& ctx) {
+  if (!args.contains("path") || !args["path"].is_string()) {
+    return make_tool_error("Missing required parameter: path");
+  }
+  const std::string path_str = resolve_tool_path(args["path"].get<std::string>(), ctx.cwd);
+  const std::filesystem::path p(path_str);
+  std::error_code ec;
+  if (!std::filesystem::exists(p, ec)) return make_tool_error("File not found: " + path_str);
+  if (std::filesystem::is_directory(p, ec)) return make_tool_error("Path is a directory, not a file: " + path_str);
+
+  const std::string mime = detect_image_mime(p);
+  if (!mime.empty()) {
+    const std::string bytes = read_file_bytes(p, ec);
+    if (ec) return make_tool_error("Failed to read image file: " + path_str);
+    return {
+        .content = {
+            {.type = "text", .text = "Read image file [" + mime + "]"},
+            {.type = "image", .data = base64_encode(bytes), .mime_type = mime}
+        },
+        .is_error = false
+    };
+  }
+
+  const std::string bytes = read_file_bytes(p, ec);
+  if (ec) return make_tool_error("Failed to read file: " + path_str);
+
+  std::vector<std::string_view> all_lines;
+  {
+    std::string_view sv(bytes);
+    size_t start = 0;
+    while (start <= sv.size()) {
+      size_t pos = sv.find('\n', start);
+      if (pos == std::string_view::npos) {
+        all_lines.push_back(sv.substr(start));
+        break;
+      }
+      all_lines.push_back(sv.substr(start, pos - start));
+      start = pos + 1;
+      if (start == sv.size()) {
+        all_lines.push_back("");
+        break;
+      }
+    }
+  }
+
+  const size_t total_file_lines = all_lines.size();
+  size_t start_line = 1;
+  if (args.contains("offset") && args["offset"].is_number_integer()) {
+    const auto off = args["offset"].get<std::int64_t>();
+    if (off < 1) return make_tool_error("offset must be >= 1");
+    start_line = static_cast<size_t>(off);
+  }
+  if (start_line > total_file_lines) {
+    return make_tool_error("Offset " + std::to_string(start_line) + " is beyond end of file (" +
+                           std::to_string(total_file_lines) + " lines total)");
+  }
+
+  size_t end_line = total_file_lines;
+  bool has_limit = false;
+  if (args.contains("limit") && args["limit"].is_number_integer()) {
+    const auto lim = args["limit"].get<std::int64_t>();
+    if (lim < 0) return make_tool_error("limit must be >= 0");
+    has_limit = true;
+    end_line = std::min(total_file_lines, start_line - 1 + static_cast<size_t>(lim));
+  }
+
+  std::string slice;
+  for (size_t i = start_line - 1; i < end_line; ++i) {
+    if (i > start_line - 1) slice.push_back('\n');
+    slice.append(all_lines[i]);
+  }
+
+  const auto trunc = truncate_head(slice);
+  if (trunc.first_line_exceeds_limit) {
+    const size_t line_bytes = all_lines[start_line - 1].size();
+    return make_tool_text("[Line " + std::to_string(start_line) + " is " + format_size(line_bytes) +
+                          ", exceeds 50.0KB limit. Use bash: sed -n '" + std::to_string(start_line) +
+                          "p' " + path_str + " | head -c 50.0KB]");
+  }
+
+  std::string out = trunc.content;
+  const size_t shown_end = start_line + trunc.output_lines - (trunc.output_lines > 0 ? 1 : 0);
+  if (trunc.truncated) {
+    const std::string limit_note = (trunc.truncated_by && *trunc.truncated_by == "bytes") ? " (50.0KB limit)" : "";
+    out += "\n\n[Showing lines " + std::to_string(start_line) + "-" + std::to_string(shown_end) +
+           " of " + std::to_string(total_file_lines) + limit_note +
+           ". Use offset=" + std::to_string(shown_end + 1) + " to continue.]";
+  } else if (has_limit && end_line < total_file_lines) {
+    const size_t remaining = total_file_lines - end_line;
+    out += "\n\n[" + std::to_string(remaining) + " more lines in file. Use offset=" +
+           std::to_string(end_line + 1) + " to continue.]";
+  }
+  return make_tool_text(out);
+}
+
+ToolResult tool_write(const nlohmann::json& args, ToolContext& ctx) {
+  if (!args.contains("path") || !args["path"].is_string()) return make_tool_error("Missing required parameter: path");
+  if (!args.contains("content") || !args["content"].is_string()) return make_tool_error("Missing required parameter: content");
+  const std::string raw_path = args["path"].get<std::string>();
+  const std::string path_str = resolve_tool_path(raw_path, ctx.cwd);
+  const std::string content = args["content"].get<std::string>();
+
+  return with_file_mutation_lock(path_str, [&]() -> ToolResult {
+    const std::filesystem::path p(path_str);
+    std::error_code ec;
+    if (p.has_parent_path()) {
+      std::filesystem::create_directories(p.parent_path(), ec);
+      if (ec) return make_tool_error("Failed to create parent directories: " + ec.message());
+    }
+    std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+    if (!ofs) return make_tool_error("Failed to open file for writing: " + path_str);
+    ofs.write(content.data(), static_cast<std::streamsize>(content.size()));
+    if (!ofs) return make_tool_error("Failed to write file: " + path_str);
+    return make_tool_text("Successfully wrote to " + raw_path);
+  });
+}
+
+ToolResult tool_edit(const nlohmann::json& args, ToolContext& ctx) {
+  if (!args.contains("path") || !args["path"].is_string()) return make_tool_error("Missing required parameter: path");
+  const std::string raw_path = args["path"].get<std::string>();
+  const std::string path_str = resolve_tool_path(raw_path, ctx.cwd);
+
+  struct EditOp { std::string old_text; std::string new_text; };
+  std::vector<EditOp> edits;
+
+  if (args.contains("edits")) {
+    nlohmann::json edits_json = args["edits"];
+    if (edits_json.is_string()) {
+      try { edits_json = nlohmann::json::parse(edits_json.get<std::string>()); }
+      catch (...) { return make_tool_error("Invalid JSON in edits parameter"); }
+    }
+    if (edits_json.is_object()) {
+      edits.push_back({edits_json.value("oldText", ""), edits_json.value("newText", "")});
+    } else if (edits_json.is_array()) {
+      for (const auto& item : edits_json) {
+        if (!item.is_object() || !item.contains("oldText") || !item.contains("newText")) {
+          return make_tool_error("Each edit must have oldText and newText strings");
+        }
+        edits.push_back({item["oldText"].get<std::string>(), item["newText"].get<std::string>()});
+      }
+    } else {
+      return make_tool_error("edits must be an array of {oldText, newText}");
+    }
+  } else if (args.contains("oldText") && args.contains("newText")) {
+    edits.push_back({args["oldText"].get<std::string>(), args["newText"].get<std::string>()});
+  } else {
+    return make_tool_error("Missing required parameter: edits");
+  }
+  if (edits.empty()) return make_tool_error("edits array must not be empty");
+
+  return with_file_mutation_lock(path_str, [&]() -> ToolResult {
+    const std::filesystem::path p(path_str);
+    std::error_code ec;
+    if (!std::filesystem::exists(p, ec)) return make_tool_error("File not found: " + raw_path);
+    const std::string raw = read_file_bytes(p, ec);
+    if (ec) return make_tool_error("Failed to read file: " + raw_path);
+
+    const bool has_bom = raw.size() >= 3 &&
+                         static_cast<unsigned char>(raw[0]) == 0xEF &&
+                         static_cast<unsigned char>(raw[1]) == 0xBB &&
+                         static_cast<unsigned char>(raw[2]) == 0xBF;
+    const std::string body = has_bom ? raw.substr(3) : raw;
+    const bool uses_crlf = body.find("\r\n") != std::string::npos;
+    const std::string norm = normalize_lf(body);
+
+    struct MatchSpan { size_t start; size_t len; std::string replacement; };
+    std::vector<MatchSpan> spans;
+    spans.reserve(edits.size());
+
+    for (size_t i = 0; i < edits.size(); ++i) {
+      const std::string needle = normalize_lf(edits[i].old_text);
+      if (needle.empty()) return make_tool_error("edits[" + std::to_string(i) + "].oldText must not be empty");
+      const size_t first = norm.find(needle);
+      if (first == std::string::npos) {
+        return make_tool_error("Could not find exact match for edits[" + std::to_string(i) + "].oldText in " + raw_path);
+      }
+      if (norm.find(needle, first + 1) != std::string::npos) {
+        return make_tool_error("Found multiple matches for edits[" + std::to_string(i) + "].oldText in " + raw_path +
+                               ". Provide more surrounding context to make it unique.");
+      }
+      spans.push_back({first, needle.size(), normalize_lf(edits[i].new_text)});
+    }
+
+    std::sort(spans.begin(), spans.end(), [](const MatchSpan& a, const MatchSpan& b) { return a.start < b.start; });
+    for (size_t i = 1; i < spans.size(); ++i) {
+      if (spans[i].start < spans[i - 1].start + spans[i - 1].len) return make_tool_error("Edits overlap in " + raw_path);
+    }
+
+    std::string updated;
+    updated.reserve(norm.size());
+    size_t cursor = 0;
+    const size_t first_changed_line = 1 + static_cast<size_t>(std::count(norm.begin(), norm.begin() + spans[0].start, '\n'));
+    for (const auto& sp : spans) {
+      updated.append(norm.data() + cursor, sp.start - cursor);
+      updated.append(sp.replacement);
+      cursor = sp.start + sp.len;
+    }
+    updated.append(norm.data() + cursor, norm.size() - cursor);
+
+    const std::string diff = build_simple_diff(norm, updated, raw_path);
+    std::string final_bytes;
+    if (has_bom) final_bytes.append("\xEF\xBB\xBF");
+    final_bytes.append(uses_crlf ? restore_crlf(updated) : updated);
+
+    std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+    if (!ofs) return make_tool_error("Failed to open file for writing: " + raw_path);
+    ofs.write(final_bytes.data(), static_cast<std::streamsize>(final_bytes.size()));
+    if (!ofs) return make_tool_error("Failed to write file: " + raw_path);
+
+    return make_tool_text("Successfully replaced " + std::to_string(edits.size()) + " block(s) in " + raw_path + ".",
+                          {{"diff", diff}, {"firstChangedLine", first_changed_line}});
+  });
+}
+
+ShellRunResult run_shell_command(
+    const std::string& shell_bin,
+    const std::vector<std::string>& shell_args,
+    const std::string& command,
+    double timeout_seconds,
+    ToolContext& ctx,
+    const std::string& log_prefix) {
+  ShellRunResult res;
+  int pipefd[2];
+  if (::pipe(pipefd) != 0) {
+    res.exit_code = 1;
+    res.output = "Failed to create pipe";
+    return res;
+  }
+
+  pid_t pid = ::fork();
+  if (pid < 0) {
+    ::close(pipefd[0]);
+    ::close(pipefd[1]);
+    res.exit_code = 1;
+    res.output = "Failed to fork";
+    return res;
+  }
+
+  if (pid == 0) {
+    ::setpgid(0, 0);
+    ::close(pipefd[0]);
+    ::dup2(pipefd[1], STDOUT_FILENO);
+    ::dup2(pipefd[1], STDERR_FILENO);
+    ::close(pipefd[1]);
+
+    if (!ctx.cwd.empty()) ::chdir(ctx.cwd.c_str());
+
+    if (ctx.expose_session_env) {
+      if (!ctx.session_id.empty()) ::setenv("PI_SESSION_ID", ctx.session_id.c_str(), 1);
+      if (!ctx.session_file.empty()) ::setenv("PI_SESSION_FILE", ctx.session_file.c_str(), 1);
+      if (!ctx.provider.empty()) ::setenv("PI_PROVIDER", ctx.provider.c_str(), 1);
+      if (!ctx.model_id.empty()) ::setenv("PI_MODEL", ctx.model_id.c_str(), 1);
+      if (!ctx.thinking_level.empty()) ::setenv("PI_REASONING_LEVEL", ctx.thinking_level.c_str(), 1);
+    }
+
+    std::vector<char*> argv;
+    argv.push_back(const_cast<char*>(shell_bin.c_str()));
+    for (const auto& a : shell_args) argv.push_back(const_cast<char*>(a.c_str()));
+    argv.push_back(const_cast<char*>(command.c_str()));
+    argv.push_back(nullptr);
+
+    ::execvp(shell_bin.c_str(), argv.data());
+    _exit(127);
+  }
+
+  ::close(pipefd[1]);
+  ::fcntl(pipefd[0], F_SETFL, ::fcntl(pipefd[0], F_GETFL, 0) | O_NONBLOCK);
+
+  std::string raw_output;
+  const auto start_time = std::chrono::steady_clock::now();
+  bool eof = false;
+  char buf[8192];
+
+  while (!eof) {
+    if (ctx.cancel_flag && ctx.cancel_flag->load()) {
+      res.cancelled = true;
+      ::kill(-pid, SIGKILL);
+      break;
+    }
+    if (timeout_seconds > 0.0) {
+      const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start_time).count();
+      if (elapsed >= timeout_seconds) {
+        res.timed_out = true;
+        ::kill(-pid, SIGKILL);
+        break;
+      }
+    }
+
+    struct pollfd pfd{pipefd[0], POLLIN, 0};
+    if (::poll(&pfd, 1, 50) > 0) {
+      const ssize_t n = ::read(pipefd[0], buf, sizeof(buf));
+      if (n > 0) {
+        raw_output.append(buf, static_cast<size_t>(n));
+        if (ctx.on_stream_output) ctx.on_stream_output(std::string(buf, static_cast<size_t>(n)));
+      } else if (n == 0) {
+        eof = true;
+      } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
+        eof = true;
+      }
+    }
+  }
+  ::close(pipefd[0]);
+
+  int status = 0;
+  ::waitpid(pid, &status, 0);
+  if (WIFEXITED(status)) res.exit_code = WEXITSTATUS(status);
+  else if (WIFSIGNALED(status)) res.exit_code = 128 + WTERMSIG(status);
+
+  const auto trunc = truncate_tail(raw_output);
+  res.truncated = trunc.truncated;
+  if (trunc.truncated) {
+    const std::filesystem::path tmp_path = std::filesystem::temp_directory_path() / (log_prefix + generate_short_id() + ".log");
+    std::ofstream ofs(tmp_path, std::ios::binary | std::ios::trunc);
+    if (ofs) {
+      ofs.write(raw_output.data(), static_cast<std::streamsize>(raw_output.size()));
+      res.full_output_path = tmp_path.string();
+    }
+    std::string out = trunc.content;
+    const size_t start_line = trunc.total_lines - trunc.output_lines + 1;
+    const std::string limit_note = (trunc.truncated_by && *trunc.truncated_by == "bytes") ? " (50.0KB limit)" : "";
+    out += "\n\n[Showing lines " + std::to_string(start_line) + "-" + std::to_string(trunc.total_lines) +
+           " of " + std::to_string(trunc.total_lines) + limit_note + "]";
+    if (res.full_output_path) out += ". Full output: " + *res.full_output_path;
+    res.output = std::move(out);
+  } else {
+    res.output = raw_output.empty() ? "(no output)" : raw_output;
+  }
+  return res;
+}
+
+ToolResult tool_bash(const nlohmann::json& args, ToolContext& ctx) {
+  if (!args.contains("command") || !args["command"].is_string()) return make_tool_error("Missing required parameter: command");
+  const std::string cmd = args["command"].get<std::string>();
+  double timeout = 0.0;
+  if (args.contains("timeout") && args["timeout"].is_number()) {
+    timeout = args["timeout"].get<double>();
+    if (timeout <= 0.0) return make_tool_error("timeout must be > 0");
+  }
+
+  const char* shell = std::getenv("SHELL");
+  const std::string shell_bin = (shell && *shell) ? shell : "/bin/bash";
+  const auto run = run_shell_command(shell_bin, {"-c"}, cmd, timeout, ctx, "epsilon-bash-");
+
+  if (run.cancelled) return make_tool_error(run.output + "\n\nCommand aborted");
+  if (run.timed_out) return make_tool_error(run.output + "\n\nCommand timed out after " + std::to_string(timeout) + " seconds");
+
+  nlohmann::json details = {{"exitCode", run.exit_code}, {"truncated", run.truncated}};
+  if (run.full_output_path) details["fullOutputPath"] = *run.full_output_path;
+  if (run.exit_code != 0) {
+    ToolResult r = make_tool_error(run.output + "\n\nCommand exited with code " + std::to_string(run.exit_code));
+    r.details = std::move(details);
+    return r;
+  }
+  return make_tool_text(run.output, std::move(details));
+}
+
+ToolResult tool_powershell(const nlohmann::json& args, ToolContext& ctx) {
+  if (!args.contains("command") || !args["command"].is_string()) return make_tool_error("Missing required parameter: command");
+  if (!command_exists("pwsh")) return make_tool_error("PowerShell (pwsh) is not installed on this system.");
+  const std::string cmd = args["command"].get<std::string>();
+  double timeout = 0.0;
+  if (args.contains("timeout") && args["timeout"].is_number()) timeout = args["timeout"].get<double>();
+
+  const auto run = run_shell_command("pwsh", {"-NoLogo", "-NoProfile", "-Command"}, cmd, timeout, ctx, "epsilon-powershell-");
+  if (run.cancelled) return make_tool_error(run.output + "\n\nCommand aborted");
+  if (run.timed_out) return make_tool_error(run.output + "\n\nCommand timed out");
+  if (run.exit_code != 0) return make_tool_error(run.output + "\n\nCommand exited with code " + std::to_string(run.exit_code));
+  return make_tool_text(run.output);
+}
+
+ToolResult tool_grep(const nlohmann::json& args, ToolContext& ctx) {
+  if (!args.contains("pattern") || !args["pattern"].is_string()) return make_tool_error("Missing required parameter: pattern");
+  const std::string pattern = args["pattern"].get<std::string>();
+  const std::string search_path = resolve_tool_path(args.value("path", "."), ctx.cwd);
+  const std::string glob_pat = args.value("glob", "");
+  const bool ignore_case = args.value("ignoreCase", false);
+  const bool literal = args.value("literal", false);
+  const int context_lines = std::max(0, args.value("context", 0));
+  const int limit = std::max(1, args.value("limit", 100));
+
+  std::error_code ec;
+  if (!std::filesystem::exists(search_path, ec)) return make_tool_error("Path not found: " + search_path);
+
+  std::vector<std::string> out_lines;
+  int match_count = 0;
+  bool any_line_truncated = false;
+  bool hit_limit = false;
+
+  if (command_exists("rg")) {
+    auto sq_escape = [](std::string_view s) {
+      std::string out = "'";
+      for (char c : s) out += (c == '\'') ? "'\\''" : std::string(1, c);
+      out += "'";
+      return out;
+    };
+    std::ostringstream cmd;
+    cmd << "rg --no-config --line-number --color=never --hidden --no-heading --with-filename";
+    if (ignore_case) cmd << " -i";
+    if (literal) cmd << " -F";
+    if (context_lines > 0) cmd << " -C " << context_lines;
+    if (!glob_pat.empty()) cmd << " --glob " << sq_escape(glob_pat);
+    cmd << " -e " << sq_escape(pattern) << " " << sq_escape(search_path);
+
+    ToolContext sub_ctx = ctx;
+    sub_ctx.expose_session_env = false;
+    const auto res = run_shell_command("/bin/sh", {"-c"}, cmd.str(), 30.0, sub_ctx);
+    if (res.output != "(no output)") {
+      std::istringstream iss(res.output);
+      std::string line;
+      while (std::getline(iss, line)) {
+        if (line == "--") continue;
+        const auto [tline, was_trunc] = truncate_line(line, GREP_MAX_LINE_LENGTH);
+        if (was_trunc) any_line_truncated = true;
+        out_lines.push_back(tline);
+        if (++match_count >= limit) { hit_limit = true; break; }
+      }
+    }
+  } else {
+    std::regex::flag_type flags = std::regex::ECMAScript;
+    if (ignore_case) flags |= std::regex::icase;
+    std::regex re;
+    if (!literal) {
+      try { re = std::regex(pattern, flags); }
+      catch (const std::regex_error& e) { return make_tool_error(std::string("Invalid regex: ") + e.what()); }
+    }
+    auto process_file = [&](const std::filesystem::path& fp) {
+      if (hit_limit) return;
+      if (!glob_pat.empty() && !glob_match(glob_pat, fp.filename().string())) return;
+      std::ifstream ifs(fp);
+      if (!ifs) return;
+      std::string line;
+      size_t ln = 0;
+      std::string rel = std::filesystem::relative(fp, search_path, ec).string();
+      if (rel.empty() || rel == ".") rel = fp.filename().string();
+      while (std::getline(ifs, line)) {
+        ++ln;
+        const bool matched = literal
+                                 ? (ignore_case ? to_lower_str(line).find(to_lower_str(pattern)) != std::string::npos
+                                                : line.find(pattern) != std::string::npos)
+                                 : std::regex_search(line, re);
+        if (matched) {
+          const auto [tline, was_trunc] = truncate_line(rel + ":" + std::to_string(ln) + ": " + line, GREP_MAX_LINE_LENGTH);
+          if (was_trunc) any_line_truncated = true;
+          out_lines.push_back(tline);
+          if (++match_count >= limit) { hit_limit = true; break; }
+        }
+      }
+    };
+    if (std::filesystem::is_regular_file(search_path, ec)) {
+      process_file(search_path);
+    } else {
+      for (auto it = std::filesystem::recursive_directory_iterator(
+               search_path, std::filesystem::directory_options::skip_permission_denied, ec);
+           it != std::filesystem::recursive_directory_iterator() && !hit_limit; ++it) {
+        if (it->path().filename() == ".git") { it.disable_recursion_pending(); continue; }
+        if (it->is_regular_file(ec)) process_file(it->path());
+      }
+    }
+  }
+
+  if (out_lines.empty()) return make_tool_text("No matches found");
+
+  std::string joined;
+  for (size_t i = 0; i < out_lines.size(); ++i) {
+    if (i > 0) joined.push_back('\n');
+    joined.append(out_lines[i]);
+  }
+  const auto trunc = truncate_head(joined, {.max_lines = SIZE_MAX, .max_bytes = DEFAULT_MAX_BYTES});
+  std::string result = trunc.content;
+  std::vector<std::string> notices;
+  if (hit_limit) notices.push_back(std::to_string(limit) + " matches limit reached. Use limit=" + std::to_string(limit * 2) + " for more, or refine pattern");
+  if (trunc.truncated) notices.push_back("50.0KB limit reached");
+  if (any_line_truncated) notices.push_back("Some lines truncated to 500 chars. Use read tool to see full lines");
+  if (!notices.empty()) {
+    result += "\n\n[";
+    for (size_t i = 0; i < notices.size(); ++i) {
+      if (i > 0) result += ". ";
+      result += notices[i];
+    }
+    result += "]";
+  }
+  return make_tool_text(result);
+}
+
+ToolResult tool_find(const nlohmann::json& args, ToolContext& ctx) {
+  if (!args.contains("pattern") || !args["pattern"].is_string()) return make_tool_error("Missing required parameter: pattern");
+  const std::string pattern = args["pattern"].get<std::string>();
+  const std::string search_path = resolve_tool_path(args.value("path", "."), ctx.cwd);
+  const int limit = std::max(1, args.value("limit", 1000));
+
+  std::error_code ec;
+  if (!std::filesystem::exists(search_path, ec)) return make_tool_error("Path not found: " + search_path);
+
+  std::vector<std::string> results;
+  bool hit_limit = false;
+  for (auto it = std::filesystem::recursive_directory_iterator(
+           search_path, std::filesystem::directory_options::skip_permission_denied, ec);
+       it != std::filesystem::recursive_directory_iterator(); ++it) {
+    const std::string fname = it->path().filename().string();
+    if (fname == ".git" || fname == "node_modules") { it.disable_recursion_pending(); continue; }
+    std::string rel = std::filesystem::relative(it->path(), search_path, ec).generic_string();
+    const std::string target = (pattern.find('/') != std::string::npos) ? rel : fname;
+    if (glob_match(pattern, target)) {
+      if (it->is_directory(ec)) rel += "/";
+      results.push_back(rel);
+      if (static_cast<int>(results.size()) >= limit) { hit_limit = true; break; }
+    }
+  }
+  if (results.empty()) return make_tool_text("No files found matching pattern");
+  std::sort(results.begin(), results.end());
+
+  std::string joined;
+  for (size_t i = 0; i < results.size(); ++i) {
+    if (i > 0) joined.push_back('\n');
+    joined.append(results[i]);
+  }
+  const auto trunc = truncate_head(joined, {.max_lines = SIZE_MAX, .max_bytes = DEFAULT_MAX_BYTES});
+  std::string out = trunc.content;
+  if (hit_limit || trunc.truncated) {
+    out += "\n\n[";
+    if (hit_limit) out += std::to_string(limit) + " results limit reached. Use limit=" + std::to_string(limit * 2) + " for more";
+    if (hit_limit && trunc.truncated) out += ". ";
+    if (trunc.truncated) out += "50.0KB limit reached";
+    out += "]";
+  }
+  return make_tool_text(out);
+}
+
+ToolResult tool_ls(const nlohmann::json& args, ToolContext& ctx) {
+  const std::string dir_path = resolve_tool_path(args.value("path", "."), ctx.cwd);
+  const int limit = std::max(1, args.value("limit", 500));
+  std::error_code ec;
+  if (!std::filesystem::exists(dir_path, ec)) return make_tool_error("Path not found: " + dir_path);
+  if (!std::filesystem::is_directory(dir_path, ec)) return make_tool_error("Not a directory: " + dir_path);
+
+  std::vector<std::string> entries;
+  for (const auto& entry : std::filesystem::directory_iterator(dir_path, ec)) {
+    std::string name = entry.path().filename().string();
+    if (entry.is_directory(ec)) name += "/";
+    entries.push_back(std::move(name));
+  }
+  if (entries.empty()) return make_tool_text("(empty directory)");
+  std::sort(entries.begin(), entries.end(), [](const std::string& a, const std::string& b) {
+    return to_lower_str(a) < to_lower_str(b);
+  });
+
+  bool hit_limit = false;
+  if (static_cast<int>(entries.size()) > limit) {
+    entries.resize(static_cast<size_t>(limit));
+    hit_limit = true;
+  }
+  std::string joined;
+  for (size_t i = 0; i < entries.size(); ++i) {
+    if (i > 0) joined.push_back('\n');
+    joined.append(entries[i]);
+  }
+  const auto trunc = truncate_head(joined, {.max_lines = SIZE_MAX, .max_bytes = DEFAULT_MAX_BYTES});
+  std::string out = trunc.content;
+  if (hit_limit || trunc.truncated) {
+    out += "\n\n[";
+    if (hit_limit) out += std::to_string(limit) + " entries limit reached";
+    if (hit_limit && trunc.truncated) out += ". ";
+    if (trunc.truncated) out += "50.0KB limit reached";
+    out += "]";
+  }
+  return make_tool_text(out);
+}
+
+std::vector<RegisteredTool> create_builtin_tools(const std::vector<std::string>& enabled_names) {
+  const std::vector<RegisteredTool> all = {
+      {{"read", "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Output is truncated to 2000 lines or 50KB.",
+        {{"type", "object"}, {"properties", {{"path", {{"type", "string"}}}, {"offset", {{"type", "number"}}}, {"limit", {{"type", "number"}}}}}, {"required", {"path"}}}},
+       tool_read},
+      {{"write", "Write content to a file. Creates parent directories if needed and overwrites existing files.",
+        {{"type", "object"}, {"properties", {{"path", {{"type", "string"}}}, {"content", {{"type", "string"}}}}}, {"required", {"path", "content"}}}},
+       tool_write},
+      {{"edit", "Edit a file by replacing exact text blocks. Each edits[].oldText must match uniquely in the original file.",
+        {{"type", "object"}, {"properties", {{"path", {{"type", "string"}}}, {"edits", {{"type", "array"}, {"items", {{"type", "object"}, {"properties", {{"oldText", {{"type", "string"}}}, {"newText", {{"type", "string"}}}}}, {"required", {"oldText", "newText"}}}}}}}}, {"required", {"path", "edits"}}}},
+       tool_edit},
+      {{"bash", "Execute a bash command in the current working directory. Output is truncated to last 2000 lines or 50KB.",
+        {{"type", "object"}, {"properties", {{"command", {{"type", "string"}}}, {"timeout", {{"type", "number"}}}}}, {"required", {"command"}}}},
+       tool_bash},
+      {{"powershell", "Execute a PowerShell command in the current working directory.",
+        {{"type", "object"}, {"properties", {{"command", {{"type", "string"}}}, {"timeout", {{"type", "number"}}}}}, {"required", {"command"}}}},
+       tool_powershell},
+      {{"grep", "Search file contents for a pattern. Respects .gitignore.",
+        {{"type", "object"}, {"properties", {{"pattern", {{"type", "string"}}}, {"path", {{"type", "string"}}}, {"glob", {{"type", "string"}}}, {"ignoreCase", {{"type", "boolean"}}}, {"literal", {{"type", "boolean"}}}, {"context", {{"type", "number"}}}, {"limit", {{"type", "number"}}}}}, {"required", {"pattern"}}}},
+       tool_grep},
+      {{"find", "Search for files by glob pattern. Respects .gitignore.",
+        {{"type", "object"}, {"properties", {{"pattern", {{"type", "string"}}}, {"path", {{"type", "string"}}}, {"limit", {{"type", "number"}}}}}, {"required", {"pattern"}}}},
+       tool_find},
+      {{"ls", "List directory contents including dotfiles.",
+        {{"type", "object"}, {"properties", {{"path", {{"type", "string"}}}, {"limit", {{"type", "number"}}}}}}},
+       tool_ls}
+  };
+  std::vector<RegisteredTool> selected;
+  std::copy_if(all.begin(), all.end(), std::back_inserter(selected), [&](const RegisteredTool& t) {
+    return std::find(enabled_names.begin(), enabled_names.end(), t.definition.name) != enabled_names.end();
+  });
+  return selected;
+}
