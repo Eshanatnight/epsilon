@@ -961,29 +961,36 @@ ftxui::Element render_editor_box(
     bool is_bash_mode,
     bool is_streaming,
     int spinner_frame,
-    std::string_view status_notice) {
+    std::string_view status_notice,
+    int hidden_lines) {
   const std::string border_tok = is_bash_mode ? "bashMode" : thinking_border_token(thinking_level);
   const auto border_col = to_ftxui_color(theme, border_tok);
 
-  ftxui::Element top_border;
+  ftxui::Elements top_parts;
   if (is_streaming || !status_notice.empty()) {
     const std::string msg = status_notice.empty()
                                 ? "Working... (esc to interrupt)"
                                 : (std::string(status_notice) + " (esc to interrupt)");
-    top_border = ftxui::hbox({
-        ftxui::text("── ") | ftxui::color(border_col),
-        ftxui::text(spinner_glyph(spinner_frame) + " ") | ftxui::color(to_ftxui_color(theme, "accent")),
-        ftxui::text(msg) | ftxui::color(to_ftxui_color(theme, "muted")),
-        ftxui::text(" ") | ftxui::color(border_col),
-        ftxui::separatorLight() | ftxui::color(border_col) | ftxui::flex,
-    });
-  } else {
-    top_border = ftxui::separatorLight() | ftxui::color(border_col);
+    top_parts.push_back(ftxui::text("── ") | ftxui::color(border_col));
+    top_parts.push_back(ftxui::text(spinner_glyph(spinner_frame) + " ") | ftxui::color(to_ftxui_color(theme, "accent")));
+    top_parts.push_back(ftxui::text(msg) | ftxui::color(to_ftxui_color(theme, "muted")));
+    top_parts.push_back(ftxui::text(" ") | ftxui::color(border_col));
+  }
+  top_parts.push_back(ftxui::separatorLight() | ftxui::color(border_col) | ftxui::flex);
+  if (hidden_lines > 0) {
+    top_parts.push_back(ftxui::text(" ↑ " + std::to_string(hidden_lines) + " more ") | ftxui::color(to_ftxui_color(theme, "dim")));
+    top_parts.push_back(ftxui::text("──") | ftxui::color(border_col));
+  }
+  auto top_border = ftxui::hbox(std::move(top_parts));
+
+  auto body = std::move(editor_el) | ftxui::flex;
+  if (hidden_lines > 0) {
+    body = std::move(body) | ftxui::yframe | ftxui::size(ftxui::HEIGHT, ftxui::LESS_THAN, 7);
   }
 
   return ftxui::vbox({
       top_border,
-      ftxui::hbox({ftxui::text(" "), std::move(editor_el) | ftxui::flex, ftxui::text(" ")}),
+      ftxui::hbox({ftxui::text(" "), std::move(body), ftxui::text(" ")}),
       ftxui::separatorLight() | ftxui::color(border_col),
   });
 }

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -938,6 +939,8 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     }
 
     const bool is_bash_mode = (!editor_text.empty() && editor_text[0] == '!');
+    const int editor_lines = 1 + static_cast<int>(std::count(editor_text.begin(), editor_text.end(), '\n'));
+    const int hidden_editor_lines = std::max(0, editor_lines - 6);
     auto pending_el = render_pending_messages(steering_msgs, follow_up_msgs, theme);
     auto editor_box = render_editor_box(
         editor_input->Render(),
@@ -946,7 +949,8 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         is_bash_mode,
         agent.streaming.load(),
         spinner_frame.load(),
-        status_notice
+        status_notice,
+        hidden_editor_lines
     );
 
     if (!ac_dismissed && !ac_mode.empty()) {
@@ -1101,6 +1105,42 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     }
     if (ev.input() == "\x0f") { expand_tools = !expand_tools; return true; } // Ctrl+O
     if (ev.input() == "\x14") { show_thinking = !show_thinking; return true; } // Ctrl+T
+    if (ev.input() == "\x1a") { // Ctrl+Z suspend
+      screen.WithRestoredIO([&]() { ::raise(SIGTSTP); })();
+      return true;
+    }
+    if (ev.input() == "\x16") { // Ctrl+V clipboard image/path/text paste
+#ifdef EPSILON_MACOS
+      const std::filesystem::path clip_png = std::filesystem::temp_directory_path() / ("epsilon-clip-" + generate_short_id() + ".png");
+      const std::string osa_img = "osascript -e 'try' -e 'set d to the clipboard as «class PNGf»' -e 'set f to open for access POSIX file \"" +
+                                  clip_png.string() + "\" with write permission' -e 'write d to f' -e 'close access f' -e 'end try' 2>/dev/null";
+      std::system(osa_img.c_str());
+      if (auto img = try_load_image_file(clip_png.string(), agent.config.cwd)) {
+        attached_images.push_back(*img);
+        std::error_code ec;
+        std::filesystem::remove(clip_png, ec);
+        add_system_msg("Pasted image from clipboard.");
+        return true;
+      }
+      std::error_code ec;
+      std::filesystem::remove(clip_png, ec);
+      if (FILE* pipe = ::popen("pbpaste 2>/dev/null", "r")) {
+        std::string pasted;
+        char buf[512];
+        while (std::fgets(buf, sizeof(buf), pipe) != nullptr) pasted.append(buf);
+        ::pclose(pipe);
+        const std::string trimmed = trim_str(pasted);
+        if (auto img = try_load_image_file(trimmed, agent.config.cwd)) {
+          attached_images.push_back(*img);
+          add_system_msg("Attached image from clipboard path: " + trimmed);
+        } else if (!pasted.empty()) {
+          editor_text += pasted;
+          refresh_autocomplete();
+        }
+      }
+#endif
+      return true;
+    }
     if (ev.input() == "\x07") { // Ctrl+G
       const std::filesystem::path tmp = std::filesystem::temp_directory_path() / ("epsilon-edit-" + generate_short_id() + ".md");
       { std::ofstream ofs(tmp, std::ios::trunc); ofs << editor_text; }

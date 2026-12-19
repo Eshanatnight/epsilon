@@ -91,7 +91,8 @@ ftxui::Element render_editor_box(
     bool is_bash_mode,
     bool is_streaming,
     int spinner_frame,
-    std::string_view status_notice);
+    std::string_view status_notice,
+    int hidden_lines = 0);
 struct PickerItem {
   std::string value;
   std::string primary;

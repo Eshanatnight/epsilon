@@ -315,5 +315,10 @@ TEST_CASE("TUI pure renderers match pi layout") {
     HeaderResources hres{.skills = 2, .templates = 1, .context_files = 3};
     const std::string hdr = render_element_to_string(render_header(dark, true, "0.1.0", hres), 100, 24);
     CHECK(hdr.find("Skills: 2 · Templates: 1 · Context files: 3") != std::string::npos);
+
+    const std::string overflow = render_element_to_string(
+        render_editor_box(ftxui::text("a\nb\nc"), dark, ThinkingLevel::Low, false, false, 0, "", 3),
+        80, 5);
+    CHECK(overflow.find("↑ 3 more") != std::string::npos);
   }
 }
