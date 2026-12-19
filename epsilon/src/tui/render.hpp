@@ -51,6 +51,8 @@ std::string spinner_glyph(int frame);
 ftxui::Element render_pi_logo();
 ftxui::Element render_key_hint(const Theme& theme, std::string_view key, std::string_view desc);
 ftxui::Element render_header(const Theme& theme, bool expanded, std::string_view version = "0.1.0");
+std::string language_from_path(std::string_view path);
+ftxui::Element render_syntax_line(std::string_view line, std::string_view lang, const Theme& theme);
 ftxui::Element render_inline_markdown(std::string_view line, const Theme& theme, std::string_view base_color_token = "text");
 ftxui::Element render_markdown(std::string_view text, const Theme& theme, std::string_view base_color_token = "text");
 ftxui::Element render_user_message(const TranscriptItem& item, const Theme& theme);

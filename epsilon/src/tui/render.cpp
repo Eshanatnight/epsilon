@@ -98,7 +98,7 @@ ftxui::Element render_tool_title_line(const TranscriptItem& item, const Theme& t
   return ftxui::text(item.title) | ftxui::bold | ftxui::color(title_col);
 }
 
-ftxui::Element render_tool_output_line(std::string_view line, std::string_view tool_name, const Theme& theme) {
+ftxui::Element render_tool_output_line(std::string_view line, std::string_view tool_name, std::string_view tool_arg, const Theme& theme) {
   if (tool_name == "edit") {
     if (line.starts_with("+") && !line.starts_with("+++")) {
       return ftxui::text(std::string(line)) | ftxui::color(to_ftxui_color(theme, "toolDiffAdded"));
@@ -110,10 +110,114 @@ ftxui::Element render_tool_output_line(std::string_view line, std::string_view t
       return ftxui::text(std::string(line)) | ftxui::color(to_ftxui_color(theme, "toolDiffContext"));
     }
   }
+  if (tool_name == "write" || tool_name == "read") {
+    const std::string lang = language_from_path(tool_arg);
+    if (!lang.empty()) {
+      return render_syntax_line(line, lang, theme);
+    }
+  }
   return ftxui::text(std::string(line)) | ftxui::color(to_ftxui_color(theme, "toolOutput"));
 }
 
+bool is_syntax_keyword(std::string_view word) {
+  static constexpr std::array<std::string_view, 52> kKeywords = {
+      "auto", "await", "async", "bool", "break", "case", "catch", "char", "class",
+      "const", "constexpr", "continue", "default", "def", "defer", "do", "double",
+      "elif", "else", "enum", "export", "false", "finally", "float", "fn", "for",
+      "from", "func", "function", "if", "impl", "import", "in", "int", "interface",
+      "let", "match", "mut", "namespace", "nil", "none", "None", "null", "nullptr",
+      "pub", "return", "struct", "switch", "true", "try", "type", "void",
+  };
+  return std::find(kKeywords.begin(), kKeywords.end(), word) != kKeywords.end();
+}
+
 } // namespace
+
+std::string language_from_path(std::string_view path) {
+  const auto dot = path.rfind('.');
+  if (dot == std::string_view::npos) return "";
+  const std::string ext = to_lower_str(std::string(path.substr(dot)));
+  if (ext == ".cpp" || ext == ".cc" || ext == ".cxx" || ext == ".hpp" || ext == ".h" || ext == ".c") return "cpp";
+  if (ext == ".ts" || ext == ".tsx") return "ts";
+  if (ext == ".js" || ext == ".jsx" || ext == ".mjs") return "js";
+  if (ext == ".py") return "py";
+  if (ext == ".rs") return "rs";
+  if (ext == ".go") return "go";
+  if (ext == ".sh" || ext == ".bash" || ext == ".zsh") return "sh";
+  if (ext == ".json") return "json";
+  if (ext == ".yaml" || ext == ".yml") return "yaml";
+  if (ext == ".md") return "md";
+  return "";
+}
+
+ftxui::Element render_syntax_line(std::string_view line, std::string_view lang, const Theme& theme) {
+  if (line.empty()) return ftxui::text("");
+  if (lang.empty()) {
+    return ftxui::text(std::string(line)) | ftxui::color(to_ftxui_color(theme, "mdCodeBlock"));
+  }
+
+  const auto text_col = to_ftxui_color(theme, "text");
+  const auto kw_col = to_ftxui_color(theme, "syntaxKeyword");
+  const auto fn_col = to_ftxui_color(theme, "syntaxFunction");
+  const auto str_col = to_ftxui_color(theme, "syntaxString");
+  const auto num_col = to_ftxui_color(theme, "syntaxNumber");
+  const auto type_col = to_ftxui_color(theme, "syntaxType");
+  const auto cmt_col = to_ftxui_color(theme, "syntaxComment");
+  const auto op_col = to_ftxui_color(theme, "syntaxOperator");
+
+  const bool hash_comment = (lang == "py" || lang == "sh" || lang == "bash" || lang == "zsh" || lang == "yaml");
+  ftxui::Elements tokens;
+  std::size_t i = 0;
+
+  while (i < line.size()) {
+    if ((i + 1 < line.size() && line[i] == '/' && line[i + 1] == '/') || (hash_comment && line[i] == '#')) {
+      tokens.push_back(ftxui::text(std::string(line.substr(i))) | ftxui::color(cmt_col));
+      break;
+    }
+    if (line[i] == '"' || line[i] == '\'' || line[i] == '`') {
+      const char quote = line[i];
+      std::size_t j = i + 1;
+      while (j < line.size()) {
+        if (line[j] == '\\' && j + 1 < line.size()) { j += 2; continue; }
+        if (line[j] == quote) { ++j; break; }
+        ++j;
+      }
+      tokens.push_back(ftxui::text(std::string(line.substr(i, j - i))) | ftxui::color(str_col));
+      i = j;
+      continue;
+    }
+    if (std::isdigit(static_cast<unsigned char>(line[i]))) {
+      std::size_t j = i;
+      while (j < line.size() && (std::isalnum(static_cast<unsigned char>(line[j])) || line[j] == '.' || line[j] == '_')) ++j;
+      tokens.push_back(ftxui::text(std::string(line.substr(i, j - i))) | ftxui::color(num_col));
+      i = j;
+      continue;
+    }
+    if (std::isalpha(static_cast<unsigned char>(line[i])) || line[i] == '_') {
+      std::size_t j = i;
+      while (j < line.size() && (std::isalnum(static_cast<unsigned char>(line[j])) || line[j] == '_')) ++j;
+      const std::string_view word = line.substr(i, j - i);
+      ftxui::Color col = text_col;
+      if (is_syntax_keyword(word)) col = kw_col;
+      else if (j < line.size() && line[j] == '(') col = fn_col;
+      else if (std::isupper(static_cast<unsigned char>(word.front())) || word.ends_with("_t")) col = type_col;
+      tokens.push_back(ftxui::text(std::string(word)) | ftxui::color(col));
+      i = j;
+      continue;
+    }
+    if (std::isspace(static_cast<unsigned char>(line[i]))) {
+      std::size_t j = i;
+      while (j < line.size() && std::isspace(static_cast<unsigned char>(line[j]))) ++j;
+      tokens.push_back(ftxui::text(std::string(line.substr(i, j - i))));
+      i = j;
+      continue;
+    }
+    tokens.push_back(ftxui::text(std::string(1, line[i])) | ftxui::color(op_col));
+    ++i;
+  }
+
+  return (tokens.size() == 1) ? std::move(tokens.front()) : ftxui::hbox(std::move(tokens));
+}
 
 ftxui::Color to_ftxui_color(const Theme& theme, std::string_view token) {
   const RgbColor c = theme_color(theme, std::string(token));
@@ -349,16 +453,19 @@ ftxui::Element render_markdown(std::string_view text, const Theme& theme, std::s
   const auto lines = split_lines(text);
   ftxui::Elements out;
   bool in_code_block = false;
+  std::string code_lang;
 
   for (const auto& line : lines) {
     const std::string_view sv(line);
     if (sv.starts_with("```")) {
       in_code_block = !in_code_block;
+      if (in_code_block) code_lang = trim_str(std::string(sv.substr(3)));
+      else code_lang.clear();
       out.push_back(ftxui::text(line) | ftxui::color(to_ftxui_color(theme, "mdCodeBlockBorder")));
       continue;
     }
     if (in_code_block) {
-      out.push_back(ftxui::text("  " + line) | ftxui::color(to_ftxui_color(theme, "mdCodeBlock")));
+      out.push_back(ftxui::hbox({ftxui::text("  "), render_syntax_line(sv, code_lang, theme)}));
       continue;
     }
     if (const std::size_t h = count_heading_hashes(sv); h > 0) {
@@ -455,7 +562,7 @@ ftxui::Element render_tool_execution(const TranscriptItem& item, const Theme& th
     content.push_back(ftxui::text(""));
     if (expand_tools || lines.size() <= preview_limit) {
       for (const auto& l : lines) {
-        content.push_back(render_tool_output_line(l, item.tool_name, theme));
+        content.push_back(render_tool_output_line(l, item.tool_name, item.tool_arg, theme));
       }
     } else if (is_bash) {
       const std::size_t hidden = lines.size() - preview_limit;
@@ -465,11 +572,11 @@ ftxui::Element render_tool_execution(const TranscriptItem& item, const Theme& th
           ftxui::text(")") | ftxui::color(to_ftxui_color(theme, "muted")),
       }));
       for (std::size_t i = hidden; i < lines.size(); ++i) {
-        content.push_back(render_tool_output_line(lines[i], item.tool_name, theme));
+        content.push_back(render_tool_output_line(lines[i], item.tool_name, item.tool_arg, theme));
       }
     } else {
       for (std::size_t i = 0; i < preview_limit; ++i) {
-        content.push_back(render_tool_output_line(lines[i], item.tool_name, theme));
+        content.push_back(render_tool_output_line(lines[i], item.tool_name, item.tool_arg, theme));
       }
       const std::size_t remaining = lines.size() - preview_limit;
       content.push_back(ftxui::hbox({

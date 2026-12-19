@@ -269,4 +269,12 @@ TEST_CASE("TUI pure renderers match pi layout") {
     CHECK(ac_out.find("  src/main.cpp") != std::string::npos);
     CHECK(ac_out.find("→ src/tui/render.cpp") != std::string::npos);
   }
+
+  SUBCASE("Code block syntax highlighting") {
+    CHECK(language_from_path("src/main.cpp") == "cpp");
+    CHECK(language_from_path("app.ts") == "ts");
+    const std::string md = "```cpp\nint foo() { return 42; } // ok\n```";
+    const std::string out = render_element_to_string(render_markdown(md, dark), 80, 5);
+    CHECK(out.find("int foo() { return 42; } // ok") != std::string::npos);
+  }
 }
