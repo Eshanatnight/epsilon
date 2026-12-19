@@ -125,7 +125,14 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   std::vector<PickerItem> picker_filtered_items;
   int picker_selected = 0;
   bool picker_show_search = true;
+  bool picker_keep_open = false;
   std::function<void(const std::string&)> picker_on_select;
+  std::function<void()> picker_on_tab;
+
+  // Interactive /login masked API key state
+  bool login_active = false;
+  std::string login_provider;
+  std::string login_key;
 
   auto filter_picker_items = [&]() {
     const std::string q = to_lower_str(trim_str(picker_query));
@@ -148,7 +155,9 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
                          std::vector<PickerItem> items,
                          std::function<void(const std::string&)> on_select,
                          bool show_search = true,
-                         int initial_selected = 0) {
+                         int initial_selected = 0,
+                         bool keep_open = false,
+                         std::function<void()> on_tab = nullptr) {
     picker_title = std::move(title);
     picker_hint = std::move(hint);
     picker_all_items = std::move(items);
@@ -156,7 +165,9 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     picker_filtered_items = picker_all_items;
     picker_selected = initial_selected;
     picker_show_search = show_search;
+    picker_keep_open = keep_open;
     picker_on_select = std::move(on_select);
+    picker_on_tab = std::move(on_tab);
     picker_active = true;
   };
 
@@ -476,14 +487,27 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       return false;
     }
     if (cmd == "/login") {
-      const size_t sp2 = arg.find(' ');
-      const std::string prov = (sp2 == std::string::npos) ? arg : arg.substr(0, sp2);
-      const std::string key = (sp2 == std::string::npos) ? "" : trim_str(arg.substr(sp2 + 1));
-      if (prov.empty() || key.empty()) add_system_msg("Usage: /login <provider> <api_key> (openai, anthropic, google)");
-      else {
-        std::lock_guard<std::mutex> lock(agent.state_mutex);
-        agent.auth = auth_set_api_key(std::move(agent.auth), prov, key);
-        add_system_msg("Saved API key for " + prov);
+      if (arg.empty()) {
+        std::vector<PickerItem> items;
+        for (const std::string& p : {"anthropic", "openai", "google", "openrouter", "groq", "xai", "mistral"}) {
+          const bool has_key = auth_resolve_api_key(agent.auth, p).has_value();
+          items.push_back(PickerItem{.value = p, .primary = p, .badge = has_key ? "[configured]" : "", .is_current = has_key});
+        }
+        open_picker("Login Provider", "Select a provider to enter an API key:", std::move(items), [&](const std::string& prov) {
+          login_provider = prov;
+          login_key.clear();
+          login_active = true;
+        }, false);
+      } else {
+        const size_t sp2 = arg.find(' ');
+        const std::string prov = (sp2 == std::string::npos) ? arg : arg.substr(0, sp2);
+        const std::string key = (sp2 == std::string::npos) ? "" : trim_str(arg.substr(sp2 + 1));
+        if (prov.empty() || key.empty()) add_system_msg("Usage: /login <provider> <api_key>");
+        else {
+          std::lock_guard<std::mutex> lock(agent.state_mutex);
+          agent.auth = auth_set_api_key(std::move(agent.auth), prov, key);
+          add_system_msg("Saved API key for " + prov);
+        }
       }
       return false;
     }
@@ -505,24 +529,38 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           add_system_msg("Model set to " + m->model.provider + "/" + m->model.id);
         } else add_system_msg("Model not found: " + arg, true);
       } else {
-        std::vector<PickerItem> items;
-        int cur_idx = 0;
-        for (size_t i = 0; i < agent.models.models.size(); ++i) {
-          const auto& m = agent.models.models[i];
-          const bool is_cur = (m.provider == agent.model.provider && m.id == agent.model.id);
-          if (is_cur) cur_idx = static_cast<int>(i);
-          const std::string distinct_name = (m.name != m.id) ? ("(" + m.name + ")") : "";
-          items.push_back(PickerItem{
-              .value = m.provider + "/" + m.id,
-              .primary = m.id,
-              .secondary = distinct_name,
-              .badge = "[" + m.provider + "]",
-              .is_current = is_cur,
-          });
-        }
+        auto build_model_items = [&](bool scoped_only) {
+          std::vector<PickerItem> items;
+          int cur_idx = 0;
+          for (const auto& m : agent.models.models) {
+            const std::string key = m.provider + "/" + m.id;
+            if (scoped_only && !agent.models.scoped_patterns.empty()) {
+              const bool in_scope = std::any_of(agent.models.scoped_patterns.begin(), agent.models.scoped_patterns.end(),
+                                                [&](const std::string& p) { return key.find(p) != std::string::npos || m.id.find(p) != std::string::npos; });
+              if (!in_scope) continue;
+            }
+            const bool is_cur = (m.provider == agent.model.provider && m.id == agent.model.id);
+            if (is_cur) cur_idx = static_cast<int>(items.size());
+            const std::string distinct_name = (m.name != m.id) ? ("(" + m.name + ")") : "";
+            items.push_back(PickerItem{
+                .value = key,
+                .primary = m.id,
+                .secondary = distinct_name,
+                .badge = "[" + m.provider + "]",
+                .is_current = is_cur,
+            });
+          }
+          return std::pair{std::move(items), cur_idx};
+        };
+
+        auto scope_flag = std::make_shared<bool>(!agent.models.scoped_patterns.empty());
+        auto [items, cur_idx] = build_model_items(*scope_flag);
+        const std::string hint = agent.models.scoped_patterns.empty()
+                                     ? "Only showing models from configured providers. Use /login to add providers."
+                                     : "Scope: scoped (Tab to toggle all/scoped)";
         open_picker(
             "Select Model",
-            "Only showing models from configured providers. Use /login to add providers.",
+            hint,
             std::move(items),
             [&](const std::string& val) {
               if (auto m = models_resolve_pattern(agent.models, val)) {
@@ -531,15 +569,53 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
               }
             },
             true,
-            cur_idx);
+            cur_idx,
+            false,
+            [&, scope_flag, build_model_items]() {
+              if (agent.models.scoped_patterns.empty()) return;
+              *scope_flag = !*scope_flag;
+              auto [next_items, next_cur] = build_model_items(*scope_flag);
+              picker_all_items = std::move(next_items);
+              picker_hint = *scope_flag ? "Scope: scoped (Tab to toggle all/scoped)" : "Scope: all (Tab to toggle all/scoped)";
+              picker_selected = next_cur;
+              filter_picker_items();
+            });
       }
       return false;
     }
     if (cmd == "/scoped-models") {
       if (arg.empty()) {
-        std::string cur;
-        for (const auto& p : agent.models.scoped_patterns) cur += p + " ";
-        add_system_msg("Scoped models: " + (cur.empty() ? "(all)" : cur) + "\nUsage: /scoped-models <pat1> <pat2> ...");
+        auto build_scoped_items = [&]() {
+          std::vector<PickerItem> items;
+          for (const auto& m : agent.models.models) {
+            const std::string key = m.provider + "/" + m.id;
+            const bool in_scope = std::find(agent.models.scoped_patterns.begin(), agent.models.scoped_patterns.end(), key) != agent.models.scoped_patterns.end();
+            items.push_back(PickerItem{
+                .value = key,
+                .primary = m.id,
+                .badge = "[" + m.provider + "]",
+                .is_current = in_scope,
+            });
+          }
+          return items;
+        };
+        open_picker(
+            "Scoped Models",
+            "Enter to toggle model in scope · Esc to close",
+            build_scoped_items(),
+            [&, build_scoped_items](const std::string& val) {
+              std::lock_guard<std::mutex> lock(agent.state_mutex);
+              auto pats = agent.models.scoped_patterns;
+              auto it = std::find(pats.begin(), pats.end(), val);
+              if (it != pats.end()) pats.erase(it);
+              else pats.push_back(val);
+              agent.models = models_set_scoped(std::move(agent.models), pats);
+              picker_all_items = build_scoped_items();
+              filter_picker_items();
+            },
+            true,
+            0,
+            true);
       } else {
         auto pats = split_shell_args(arg);
         std::lock_guard<std::mutex> lock(agent.state_mutex);
@@ -757,7 +833,16 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   };
   auto picker_search_input = ftxui::Input(&picker_query, "Search...", search_opt);
 
-  auto root_container = ftxui::Container::Vertical({editor_input, picker_search_input});
+  ftxui::InputOption login_opt;
+  login_opt.multiline = false;
+  login_opt.password = true;
+  login_opt.transform = [&](ftxui::InputState state) {
+    state.element |= ftxui::color(to_ftxui_color(agent.ext.active_theme, "text"));
+    return state.element;
+  };
+  auto login_key_input = ftxui::Input(&login_key, "API key...", login_opt);
+
+  auto root_container = ftxui::Container::Vertical({editor_input, picker_search_input, login_key_input});
 
   auto renderer = ftxui::Renderer(root_container, [&] {
     std::lock_guard<std::mutex> lock(ui_mutex);
@@ -798,6 +883,21 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     fview.thinking_level = agent.thinking_level;
     fview.attached_images = attached_images.size();
     auto footer = render_footer(fview, theme);
+
+    if (login_active) {
+      const auto border_col = to_ftxui_color(theme, "border");
+      auto login_el = ftxui::vbox({
+          ftxui::separatorLight() | ftxui::color(border_col),
+          ftxui::text(""),
+          ftxui::text(" Enter API key for " + login_provider) | ftxui::bold | ftxui::color(to_ftxui_color(theme, "accent")),
+          ftxui::text(""),
+          ftxui::hbox({ftxui::text(" > ") | ftxui::color(to_ftxui_color(theme, "accent")), login_key_input->Render() | ftxui::flex}),
+          ftxui::text(""),
+          ftxui::text("  Enter to save · Esc to cancel") | ftxui::color(to_ftxui_color(theme, "dim")),
+          ftxui::separatorLight() | ftxui::color(border_col),
+      });
+      return ftxui::vbox({transcript_view, login_el, footer});
+    }
 
     if (picker_active) {
       PickerView pv;
@@ -843,8 +943,25 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   auto app = ftxui::CatchEvent(renderer, [&](ftxui::Event ev) {
     if (ev == ftxui::Event::Custom) return true;
 
+    if (login_active) {
+      if (ev == ftxui::Event::Escape) { login_active = false; login_key.clear(); return true; }
+      if (ev == ftxui::Event::Return) {
+        const std::string k = trim_str(login_key);
+        login_active = false;
+        login_key.clear();
+        if (!k.empty()) {
+          std::lock_guard<std::mutex> lock(agent.state_mutex);
+          agent.auth = auth_set_api_key(std::move(agent.auth), login_provider, k);
+          add_system_msg("Saved API key for " + login_provider);
+        }
+        return true;
+      }
+      return login_key_input->OnEvent(ev);
+    }
+
     if (picker_active) {
       if (ev == ftxui::Event::Escape) { picker_active = false; return true; }
+      if (ev == ftxui::Event::Tab && picker_on_tab) { picker_on_tab(); return true; }
       if (ev == ftxui::Event::ArrowUp) {
         if (!picker_filtered_items.empty()) {
           picker_selected = (picker_selected > 0) ? (picker_selected - 1) : (static_cast<int>(picker_filtered_items.size()) - 1);
@@ -870,7 +987,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           const int idx = std::clamp(picker_selected, 0, static_cast<int>(picker_filtered_items.size()) - 1);
           const std::string chosen = picker_filtered_items[static_cast<size_t>(idx)].value;
           auto fn = picker_on_select;
-          picker_active = false;
+          if (!picker_keep_open) picker_active = false;
           if (fn) fn(chosen);
         }
         return true;
