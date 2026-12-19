@@ -282,15 +282,19 @@ ftxui::Element render_pi_logo() {
   const auto coral = ftxui::Color::RGB(228, 138, 122);
   const auto blue = ftxui::Color::RGB(79, 142, 179);
   const auto yellow = ftxui::Color::RGB(234, 182, 93);
+  // 4x4 half-block lowercase 'e':
+  //   . C C .
+  //   B . . C
+  //   B B B B
+  //   . Y Y Y
   return ftxui::vbox({
       ftxui::hbox({
-          ftxui::text("▀") | ftxui::color(coral) | ftxui::bgcolor(blue),
-          ftxui::text("▀█ ") | ftxui::color(coral),
+          ftxui::text("▄") | ftxui::color(blue),
+          ftxui::text("▀▀▄") | ftxui::color(coral),
       }),
       ftxui::hbox({
-          ftxui::text("█▀") | ftxui::color(blue),
-          ftxui::text(" "),
-          ftxui::text("█") | ftxui::color(yellow),
+          ftxui::text("▀") | ftxui::color(blue),
+          ftxui::text("▀▀▀") | ftxui::color(blue) | ftxui::bgcolor(yellow),
       }),
   });
 }
@@ -304,8 +308,8 @@ ftxui::Element render_pi_wordmark() {
   const auto coral = ftxui::Color::RGB(228, 138, 122);
   const auto yellow = ftxui::Color::RGB(234, 182, 93);
   return ftxui::hbox({
-      ftxui::text("P") | ftxui::color(coral),
-      ftxui::text("i") | ftxui::color(yellow),
+      ftxui::text("e") | ftxui::bold | ftxui::color(coral),
+      ftxui::text("p") | ftxui::bold | ftxui::color(yellow),
   });
 }
 
