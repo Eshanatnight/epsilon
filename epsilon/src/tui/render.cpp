@@ -84,6 +84,9 @@ ftxui::Element render_tool_title_line(const TranscriptItem& item, const Theme& t
     if (!item.tool_arg.empty()) {
       parts.push_back(ftxui::text(" " + item.tool_arg) | ftxui::color(title_col));
     }
+    if (item.tool_name == "edit" && !item.tool_range.empty()) {
+      parts.push_back(ftxui::text(item.tool_range) | ftxui::color(warn_col));
+    }
     return ftxui::hbox(std::move(parts));
   }
   if (!item.tool_name.empty()) {
@@ -665,6 +668,60 @@ ftxui::Element render_assistant_message(const TranscriptItem& item, const Theme&
   });
 }
 
+ftxui::Elements render_diff_lines(const std::vector<std::string>& lines, const Theme& theme) {
+  const auto add_col = to_ftxui_color(theme, "toolDiffAdded");
+  const auto rem_col = to_ftxui_color(theme, "toolDiffRemoved");
+  const auto ctx_col = to_ftxui_color(theme, "toolDiffContext");
+  const auto dim_col = to_ftxui_color(theme, "dim");
+
+  int old_ln = 1;
+  int new_ln = 1;
+  ftxui::Elements out;
+
+  auto fmt_ln = [](int n) {
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%4d │ ", n);
+    return std::string(buf);
+  };
+
+  for (const auto& line : lines) {
+    if (line.starts_with("@@")) {
+      int o = 1, n = 1;
+      if (std::sscanf(line.c_str(), "@@ -%d", &o) == 1) old_ln = o;
+      if (const auto plus = line.find('+'); plus != std::string::npos) {
+        if (std::sscanf(line.c_str() + plus, "+%d", &n) == 1) new_ln = n;
+      }
+      out.push_back(ftxui::text(line) | ftxui::color(ctx_col));
+      continue;
+    }
+    if (line.starts_with("+++") || line.starts_with("---")) {
+      out.push_back(ftxui::text(line) | ftxui::color(ctx_col));
+      continue;
+    }
+    if (line.starts_with("+")) {
+      out.push_back(ftxui::hbox({
+          ftxui::text(fmt_ln(new_ln++)) | ftxui::color(dim_col),
+          ftxui::text(line) | ftxui::color(add_col),
+      }));
+      continue;
+    }
+    if (line.starts_with("-")) {
+      out.push_back(ftxui::hbox({
+          ftxui::text(fmt_ln(old_ln++)) | ftxui::color(dim_col),
+          ftxui::text(line) | ftxui::color(rem_col),
+      }));
+      continue;
+    }
+    out.push_back(ftxui::hbox({
+        ftxui::text(fmt_ln(new_ln)) | ftxui::color(dim_col),
+        ftxui::text(line) | ftxui::color(ctx_col),
+    }));
+    ++old_ln;
+    ++new_ln;
+  }
+  return out;
+}
+
 ftxui::Element render_tool_execution(const TranscriptItem& item, const Theme& theme, bool expand_tools) {
   const std::string_view bg_tok = item.pending ? "toolPendingBg" : (item.is_error ? "toolErrorBg" : "toolSuccessBg");
 
@@ -677,7 +734,19 @@ ftxui::Element render_tool_execution(const TranscriptItem& item, const Theme& th
     const std::size_t preview_limit = is_bash ? 5 : 10;
 
     content.push_back(ftxui::text(""));
-    if (expand_tools || lines.size() <= preview_limit) {
+    if (item.tool_name == "edit" && !item.is_error) {
+      const std::size_t limit = expand_tools ? lines.size() : std::min(lines.size(), preview_limit);
+      std::vector<std::string> slice(lines.begin(), lines.begin() + static_cast<std::ptrdiff_t>(limit));
+      for (auto& el : render_diff_lines(slice, theme)) content.push_back(std::move(el));
+      if (!expand_tools && lines.size() > preview_limit) {
+        const std::size_t remaining = lines.size() - preview_limit;
+        content.push_back(ftxui::hbox({
+            ftxui::text("... (" + std::to_string(remaining) + " more lines, ") | ftxui::color(to_ftxui_color(theme, "muted")),
+            render_key_hint(theme, "ctrl+o", "to expand"),
+            ftxui::text(")") | ftxui::color(to_ftxui_color(theme, "muted")),
+        }));
+      }
+    } else if (expand_tools || lines.size() <= preview_limit) {
       for (const auto& l : lines) {
         content.push_back(render_tool_output_line(l, item.tool_name, item.tool_arg, theme));
       }

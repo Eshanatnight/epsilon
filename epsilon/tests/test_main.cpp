@@ -287,4 +287,18 @@ TEST_CASE("TUI pure renderers match pi layout") {
     CHECK(out.find("• top") != std::string::npos);
     CHECK(out.find("  ◦ nested") != std::string::npos);
   }
+
+  SUBCASE("Edit diff with line-number gutters and firstChangedLine") {
+    TranscriptItem edit_item;
+    edit_item.role = "tool";
+    edit_item.tool_name = "edit";
+    edit_item.tool_arg = "src/main.cpp";
+    edit_item.tool_range = ":10";
+    edit_item.text = "@@ -10,2 +10,2 @@\n-old line\n+new line\n ctx";
+    const std::string out = render_element_to_string(render_tool_execution(edit_item, dark, false), 80, 10);
+    CHECK(out.find("edit src/main.cpp:10") != std::string::npos);
+    CHECK(out.find("  10 │ -old line") != std::string::npos);
+    CHECK(out.find("  10 │ +new line") != std::string::npos);
+    CHECK(out.find("  11 │  ctx") != std::string::npos);
+  }
 }

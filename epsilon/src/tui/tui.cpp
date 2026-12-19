@@ -353,19 +353,26 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
             if (b.value("type", "") == "text") out_txt += b.value("text", "");
           }
         }
+        std::string edit_range;
         if (tname == "edit" && !is_err && ev.contains("result") && ev["result"].contains("details") &&
-            ev["result"]["details"].is_object() && ev["result"]["details"].contains("diff")) {
-          out_txt = ev["result"]["details"].value("diff", out_txt);
+            ev["result"]["details"].is_object()) {
+          const auto& det = ev["result"]["details"];
+          if (det.contains("diff")) out_txt = det.value("diff", out_txt);
+          if (det.contains("firstChangedLine") && det["firstChangedLine"].is_number_integer()) {
+            edit_range = ":" + std::to_string(det["firstChangedLine"].get<int>());
+          }
         }
         if (!transcript.empty() && transcript.back().role == "tool" && transcript.back().pending) {
           transcript.back().text = out_txt;
           transcript.back().is_error = is_err;
           transcript.back().pending = false;
+          if (!edit_range.empty()) transcript.back().tool_range = edit_range;
         } else {
           TranscriptItem ti;
           ti.role = "tool";
           ti.title = tname;
           ti.tool_name = tname;
+          ti.tool_range = edit_range;
           ti.text = out_txt;
           ti.is_error = is_err;
           transcript.push_back(std::move(ti));
