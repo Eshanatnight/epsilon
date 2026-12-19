@@ -106,7 +106,7 @@ McpState mcp_load(const std::filesystem::path& agent_dir, const std::string& cwd
   };
 
   load_file(agent_dir / "mcp.json");
-  load_file(std::filesystem::path(cwd) / ".pi" / "mcp.json");
+  load_file(std::filesystem::path(cwd) / ".epsilon" / "mcp.json");
   return st;
 }
 

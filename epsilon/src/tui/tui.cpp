@@ -113,7 +113,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     const std::string label = agent.session.session_name.empty()
                                   ? format_cwd_tilde(agent.config.cwd)
                                   : (agent.session.session_name + " - " + format_cwd_tilde(agent.config.cwd));
-    std::fprintf(stdout, "\x1b]0;π - %s\x07", label.c_str());
+    std::fprintf(stdout, "\x1b]0;epsilon - %s\x07", label.c_str());
     std::fflush(stdout);
   };
   update_terminal_title();
@@ -124,7 +124,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   int history_idx = -1;
   bool ctrl_c_armed = false;
 
-  // Selector panel state (pi-style bordered panel above footer with live search)
+  // Selector panel state (epsilon-style bordered panel above footer with live search)
   bool picker_active = false;
   std::string picker_title;
   std::string picker_hint;
@@ -746,7 +746,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         agent.mcp = mcp_set_enabled(std::move(agent.mcp), sname, false);
         add_system_msg("Disabled MCP server: " + sname);
       } else if (agent.mcp.servers.empty()) {
-        add_system_msg("No MCP servers configured. Add to ~/.pi/agent/mcp.json or .pi/mcp.json.");
+        add_system_msg("No MCP servers configured. Add to ~/.epsilon/agent/mcp.json or .epsilon/mcp.json.");
       } else {
         std::ostringstream oss;
         for (const auto& [_, s] : agent.mcp.servers) {

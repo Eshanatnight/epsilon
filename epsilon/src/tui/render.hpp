@@ -56,9 +56,9 @@ std::string shorten_path_for_tool(std::string_view raw_path, std::string_view cw
 std::string spinner_glyph(int frame);
 
 // Pure FTXUI element renderers (functional C++23)
-bool supports_pi_logo();
-ftxui::Element render_pi_logo();
-ftxui::Element render_pi_wordmark();
+bool supports_epsilon_logo();
+ftxui::Element render_epsilon_logo();
+ftxui::Element render_epsilon_wordmark();
 ftxui::Element render_key_hint(const Theme& theme, std::string_view key, std::string_view desc);
 ftxui::Element render_header(
     const Theme& theme,

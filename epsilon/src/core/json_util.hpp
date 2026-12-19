@@ -89,7 +89,7 @@ inline std::filesystem::path default_agent_dir() {
   if (const char* d = std::getenv("PI_CODING_AGENT_DIR"); d && *d) {
     return std::filesystem::path(d);
   }
-  return home_dir() / ".pi" / "agent";
+  return home_dir() / ".epsilon" / "agent";
 }
 
 inline std::string expand_tilde(const std::string& p) {

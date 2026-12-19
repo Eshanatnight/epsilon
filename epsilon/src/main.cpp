@@ -39,7 +39,7 @@ Options:
   --session-id <id>           Explicit session ID for new session
   --fork <path|id>            Fork an existing session
   --session-dir <dir>         Override session directory
-  --agent-dir <dir>           Override ~/.pi/agent
+  --agent-dir <dir>           Override ~/.epsilon/agent
   --no-session                Do not persist session to disk
   -n, --name <name>           Set session display name
 

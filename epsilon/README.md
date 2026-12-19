@@ -1,6 +1,6 @@
 # Epsilon
 
-Epsilon is a C++23 terminal coding agent ported from Pi for macOS and Linux, built with CMake and FTXUI.
+Epsilon is a C++23 terminal coding agent for macOS and Linux, built with CMake and FTXUI.
 
 ## Requirements
 
@@ -72,6 +72,6 @@ ctest --test-dir epsilon/build --output-on-failure
 ### Providers, MCP, ACP & Extensibility
 
 - **Providers**: Anthropic Messages, OpenAI Chat Completions, OpenAI Responses, Google Gemini (`auth.json`, `models.json`, `--api-key`, or `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY`)
-- **MCP**: Stdio and Streamable HTTP servers configured in `~/.pi/agent/mcp.json` and `.pi/mcp.json`
+- **MCP**: Stdio and Streamable HTTP servers configured in `~/.epsilon/agent/mcp.json` and `.epsilon/mcp.json`
 - **ACP**: Spawns `agy acp --stdio` via `--acp`
 - **Extensibility**: `SKILL.md` skills, `.md` prompt templates (`$1`, `$@`, `${1:-default}`, `${@:N:L}`), JSON themes (`dark`, `light`, `system`, and custom themes), and `keybindings.json`

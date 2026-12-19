@@ -278,7 +278,7 @@ std::string spinner_glyph(int frame) {
   return std::string(kSpinnerFrames[idx]);
 }
 
-ftxui::Element render_pi_logo() {
+ftxui::Element render_epsilon_logo() {
   const auto coral = ftxui::Color::RGB(228, 138, 122);
   const auto blue = ftxui::Color::RGB(79, 142, 179);
   const auto yellow = ftxui::Color::RGB(234, 182, 93);
@@ -299,12 +299,12 @@ ftxui::Element render_pi_logo() {
   });
 }
 
-bool supports_pi_logo() {
+bool supports_epsilon_logo() {
   const char* term_prog = std::getenv("TERM_PROGRAM");
   return !(term_prog && std::string_view(term_prog) == "Apple_Terminal");
 }
 
-ftxui::Element render_pi_wordmark() {
+ftxui::Element render_epsilon_wordmark() {
   const auto coral = ftxui::Color::RGB(228, 138, 122);
   const auto yellow = ftxui::Color::RGB(234, 182, 93);
   return ftxui::hbox({
@@ -328,13 +328,13 @@ ftxui::Element render_header(
   const auto dim_col = to_ftxui_color(theme, "dim");
   const auto muted_col = to_ftxui_color(theme, "muted");
   const auto sep = [&] { return ftxui::text(" · ") | ftxui::color(muted_col); };
-  const bool use_logo = supports_pi_logo();
+  const bool use_logo = supports_epsilon_logo();
 
   if (!expanded) {
     ftxui::Element top_block = use_logo
         ? ftxui::hbox({
               ftxui::text(" "),
-              render_pi_logo(),
+              render_epsilon_logo(),
               ftxui::text(" "),
               ftxui::vbox({
                   ftxui::text("v" + std::string(version)) | ftxui::color(dim_col),
@@ -352,7 +352,7 @@ ftxui::Element render_header(
               }),
           })
         : ftxui::vbox({
-              ftxui::hbox({ftxui::text(" "), render_pi_wordmark(), ftxui::text(" v" + std::string(version)) | ftxui::color(dim_col)}),
+              ftxui::hbox({ftxui::text(" "), render_epsilon_wordmark(), ftxui::text(" v" + std::string(version)) | ftxui::color(dim_col)}),
               ftxui::hbox({
                   ftxui::text(" "),
                   render_key_hint(theme, "esc", "interrupt"),
@@ -400,7 +400,7 @@ ftxui::Element render_header(
       use_logo
           ? ftxui::hbox({
                 ftxui::text(" "),
-                render_pi_logo(),
+                render_epsilon_logo(),
                 ftxui::text(" "),
                 ftxui::vbox({
                     ftxui::text("v" + std::string(version)) | ftxui::color(dim_col),
@@ -408,7 +408,7 @@ ftxui::Element render_header(
                 }),
             })
           : ftxui::vbox({
-                ftxui::hbox({ftxui::text(" "), render_pi_wordmark(), ftxui::text(" v" + std::string(version)) | ftxui::color(dim_col)}),
+                ftxui::hbox({ftxui::text(" "), render_epsilon_wordmark(), ftxui::text(" v" + std::string(version)) | ftxui::color(dim_col)}),
                 ftxui::hbox({ftxui::text(" "), render_key_hint(theme, "esc", "to interrupt")}),
             }),
       ftxui::hbox({ftxui::text(" "), render_key_hint(theme, "ctrl+c", "to clear")}),

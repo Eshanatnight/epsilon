@@ -336,7 +336,7 @@ static std::vector<Skill> discover_skills(const std::filesystem::path& agent_dir
   };
   scan_dir(agent_dir / "skills", "user");
   scan_dir(home_dir() / ".agents" / "skills", "user");
-  scan_dir(std::filesystem::path(cwd) / ".pi" / "skills", "project");
+  scan_dir(std::filesystem::path(cwd) / ".epsilon" / "skills", "project");
   scan_dir(std::filesystem::path(cwd) / ".agents" / "skills", "project");
   for (const auto& p : extra) {
     const std::filesystem::path fp(expand_tilde(p));
@@ -382,7 +382,7 @@ static std::vector<PromptTemplate> discover_templates(const std::filesystem::pat
     }
   };
   scan_dir(agent_dir / "prompts", "user");
-  scan_dir(std::filesystem::path(cwd) / ".pi" / "prompts", "project");
+  scan_dir(std::filesystem::path(cwd) / ".epsilon" / "prompts", "project");
   for (const auto& p : extra) {
     const std::filesystem::path fp(expand_tilde(p));
     std::error_code ec;
@@ -424,7 +424,7 @@ static std::vector<Theme> discover_themes(const std::filesystem::path& agent_dir
     }
   };
   scan_dir(agent_dir / "themes");
-  scan_dir(std::filesystem::path(cwd) / ".pi" / "themes");
+  scan_dir(std::filesystem::path(cwd) / ".epsilon" / "themes");
   for (const auto& p : extra) load_theme_file(expand_tilde(p));
   return out;
 }

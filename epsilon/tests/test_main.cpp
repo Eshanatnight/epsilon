@@ -189,7 +189,7 @@ static std::string render_element_to_string(ftxui::Element el, int width = 100, 
   return strip_ansi_for_test(screen.ToString());
 }
 
-TEST_CASE("TUI pure renderers match pi layout") {
+TEST_CASE("TUI pure renderers match epsilon layout") {
   const Theme dark = theme_builtin_dark();
 
   SUBCASE("Header compact and expanded") {
@@ -279,11 +279,11 @@ TEST_CASE("TUI pure renderers match pi layout") {
   }
 
   SUBCASE("Markdown tables and nested lists") {
-    const std::string md = "| Name | Role |\n| --- | --- |\n| pi | agent |\n\n- top\n  - nested";
+    const std::string md = "| Name    | Role  |\n| ------- | ----- |\n| epsilon | agent |\n\n- top\n  - nested";
     const std::string out = render_element_to_string(render_markdown(md, dark), 80, 10);
-    CHECK(out.find("┌──────┬───────┐") != std::string::npos);
-    CHECK(out.find("│ Name │ Role  │") != std::string::npos);
-    CHECK(out.find("│ pi   │ agent │") != std::string::npos);
+    CHECK(out.find("┌─────────┬───────┐") != std::string::npos);
+    CHECK(out.find("│ Name    │ Role  │") != std::string::npos);
+    CHECK(out.find("│ epsilon │ agent │") != std::string::npos);
     CHECK(out.find("• top") != std::string::npos);
     CHECK(out.find("  ◦ nested") != std::string::npos);
   }
