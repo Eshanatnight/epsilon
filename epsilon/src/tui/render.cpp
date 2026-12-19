@@ -449,13 +449,106 @@ ftxui::Element render_inline_markdown(std::string_view line, const Theme& theme,
   return ftxui::hflow(std::move(spans));
 }
 
+std::vector<std::string> parse_table_row(std::string_view line) {
+  std::vector<std::string> cells;
+  std::string trimmed = trim_str(std::string(line));
+  if (trimmed.empty() || trimmed.front() != '|') return cells;
+  if (trimmed.size() > 1 && trimmed.back() == '|') trimmed.pop_back();
+  std::size_t pos = 1;
+  while (pos <= trimmed.size()) {
+    const std::size_t bar = trimmed.find('|', pos);
+    if (bar == std::string::npos) {
+      cells.push_back(trim_str(trimmed.substr(pos)));
+      break;
+    }
+    cells.push_back(trim_str(trimmed.substr(pos, bar - pos)));
+    pos = bar + 1;
+  }
+  return cells;
+}
+
+bool is_table_separator_row(std::string_view line) {
+  const auto cells = parse_table_row(line);
+  if (cells.empty()) return false;
+  for (const auto& c : cells) {
+    if (c.empty()) return false;
+    bool has_dash = false;
+    for (char ch : c) {
+      if (ch == '-') has_dash = true;
+      else if (ch != ':' && ch != ' ') return false;
+    }
+    if (!has_dash) return false;
+  }
+  return true;
+}
+
+std::string repeat_utf8(std::string_view s, std::size_t count) {
+  std::string out;
+  out.reserve(s.size() * count);
+  for (std::size_t i = 0; i < count; ++i) out.append(s);
+  return out;
+}
+
+ftxui::Element render_markdown_table(
+    const std::vector<std::vector<std::string>>& rows,
+    const Theme& theme,
+    std::string_view base_color_token) {
+  if (rows.empty()) return ftxui::emptyElement();
+  std::size_t cols = 0;
+  for (const auto& r : rows) cols = std::max(cols, r.size());
+  if (cols == 0) return ftxui::emptyElement();
+
+  std::vector<std::size_t> widths(cols, 1);
+  for (const auto& r : rows) {
+    for (std::size_t c = 0; c < r.size(); ++c) {
+      widths[c] = std::max(widths[c], r[c].size());
+    }
+  }
+
+  const auto border_col = to_ftxui_color(theme, "mdCodeBlockBorder");
+  const auto head_col = to_ftxui_color(theme, "mdHeading");
+  const auto text_col = to_ftxui_color(theme, base_color_token);
+
+  auto make_border = [&](std::string_view left, std::string_view mid, std::string_view right) {
+    std::string s(left);
+    for (std::size_t c = 0; c < cols; ++c) {
+      s += repeat_utf8("─", widths[c] + 2);
+      s += (c + 1 < cols) ? mid : right;
+    }
+    return ftxui::text(std::move(s)) | ftxui::color(border_col);
+  };
+
+  ftxui::Elements out;
+  out.push_back(make_border("┌", "┬", "┐"));
+  for (std::size_t r_idx = 0; r_idx < rows.size(); ++r_idx) {
+    ftxui::Elements line_els;
+    line_els.push_back(ftxui::text("│") | ftxui::color(border_col));
+    for (std::size_t c = 0; c < cols; ++c) {
+      const std::string cell = (c < rows[r_idx].size()) ? rows[r_idx][c] : "";
+      const std::size_t pad = (widths[c] > cell.size()) ? (widths[c] - cell.size()) : 0;
+      auto cell_el = ftxui::text(" " + cell + std::string(pad + 1, ' '));
+      if (r_idx == 0) cell_el = cell_el | ftxui::bold | ftxui::color(head_col);
+      else cell_el = cell_el | ftxui::color(text_col);
+      line_els.push_back(std::move(cell_el));
+      line_els.push_back(ftxui::text("│") | ftxui::color(border_col));
+    }
+    out.push_back(ftxui::hbox(std::move(line_els)));
+    if (r_idx == 0 && rows.size() > 1) {
+      out.push_back(make_border("├", "┼", "┤"));
+    }
+  }
+  out.push_back(make_border("└", "┴", "┘"));
+  return ftxui::vbox(std::move(out));
+}
+
 ftxui::Element render_markdown(std::string_view text, const Theme& theme, std::string_view base_color_token) {
   const auto lines = split_lines(text);
   ftxui::Elements out;
   bool in_code_block = false;
   std::string code_lang;
 
-  for (const auto& line : lines) {
+  for (std::size_t idx = 0; idx < lines.size(); ++idx) {
+    const std::string& line = lines[idx];
     const std::string_view sv(line);
     if (sv.starts_with("```")) {
       in_code_block = !in_code_block;
@@ -467,6 +560,22 @@ ftxui::Element render_markdown(std::string_view text, const Theme& theme, std::s
     if (in_code_block) {
       out.push_back(ftxui::hbox({ftxui::text("  "), render_syntax_line(sv, code_lang, theme)}));
       continue;
+    }
+    if (idx + 1 < lines.size() && is_table_separator_row(lines[idx + 1])) {
+      const auto header_cells = parse_table_row(sv);
+      if (!header_cells.empty()) {
+        std::vector<std::vector<std::string>> table_rows;
+        table_rows.push_back(header_cells);
+        idx += 2;
+        while (idx < lines.size()) {
+          const auto row_cells = parse_table_row(lines[idx]);
+          if (row_cells.empty()) { --idx; break; }
+          table_rows.push_back(row_cells);
+          ++idx;
+        }
+        out.push_back(render_markdown_table(table_rows, theme, base_color_token));
+        continue;
+      }
     }
     if (const std::size_t h = count_heading_hashes(sv); h > 0) {
       out.push_back(
@@ -485,19 +594,27 @@ ftxui::Element render_markdown(std::string_view text, const Theme& theme, std::s
       }));
       continue;
     }
-    if (sv.starts_with("- ") || sv.starts_with("* ")) {
-      out.push_back(ftxui::hbox({
-          ftxui::text("• ") | ftxui::color(to_ftxui_color(theme, "mdListBullet")),
-          render_inline_markdown(sv.substr(2), theme, base_color_token) | ftxui::flex,
-      }));
-      continue;
-    }
-    if (const auto ol = parse_ordered_list(sv)) {
-      out.push_back(ftxui::hbox({
-          ftxui::text(std::string(ol->first)) | ftxui::color(to_ftxui_color(theme, "mdListBullet")),
-          render_inline_markdown(ol->second, theme, base_color_token) | ftxui::flex,
-      }));
-      continue;
+    // Unordered list (supports indentation for nested lists)
+    {
+      std::size_t indent = 0;
+      while (indent < sv.size() && sv[indent] == ' ') ++indent;
+      const std::string_view rest = sv.substr(indent);
+      if (rest.starts_with("- ") || rest.starts_with("* ")) {
+        const std::size_t level = indent / 2;
+        const std::string_view bullet = (level == 0) ? "• " : ((level == 1) ? "◦ " : "▪ ");
+        out.push_back(ftxui::hbox({
+            ftxui::text(std::string(indent, ' ') + std::string(bullet)) | ftxui::color(to_ftxui_color(theme, "mdListBullet")),
+            render_inline_markdown(rest.substr(2), theme, base_color_token) | ftxui::flex,
+        }));
+        continue;
+      }
+      if (const auto ol = parse_ordered_list(rest)) {
+        out.push_back(ftxui::hbox({
+            ftxui::text(std::string(indent, ' ') + std::string(ol->first)) | ftxui::color(to_ftxui_color(theme, "mdListBullet")),
+            render_inline_markdown(ol->second, theme, base_color_token) | ftxui::flex,
+        }));
+        continue;
+      }
     }
     if (sv.find('`') != std::string_view::npos || sv.find('*') != std::string_view::npos || sv.find('[') != std::string_view::npos) {
       out.push_back(render_inline_markdown(sv, theme, base_color_token));

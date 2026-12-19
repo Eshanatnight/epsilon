@@ -277,4 +277,14 @@ TEST_CASE("TUI pure renderers match pi layout") {
     const std::string out = render_element_to_string(render_markdown(md, dark), 80, 5);
     CHECK(out.find("int foo() { return 42; } // ok") != std::string::npos);
   }
+
+  SUBCASE("Markdown tables and nested lists") {
+    const std::string md = "| Name | Role |\n| --- | --- |\n| pi | agent |\n\n- top\n  - nested";
+    const std::string out = render_element_to_string(render_markdown(md, dark), 80, 10);
+    CHECK(out.find("┌──────┬───────┐") != std::string::npos);
+    CHECK(out.find("│ Name │ Role  │") != std::string::npos);
+    CHECK(out.find("│ pi   │ agent │") != std::string::npos);
+    CHECK(out.find("• top") != std::string::npos);
+    CHECK(out.find("  ◦ nested") != std::string::npos);
+  }
 }
