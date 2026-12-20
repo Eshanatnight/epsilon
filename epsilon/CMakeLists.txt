@@ -44,6 +44,24 @@ set(FTXUI_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 FetchContent_MakeAvailable(nlohmann_json doctest ftxui cpp_mcp)
 
+option(EPSILON_LTO "Enable LTO on Release builds" ON)
+set(EPSILON_LTO_MODE "FAT" CACHE STRING "LTO mode on Release builds (FAT or THIN)")
+set_property(CACHE EPSILON_LTO_MODE PROPERTY STRINGS FAT THIN)
+
+if(EPSILON_LTO)
+  include(CheckIPOSupported)
+  check_ipo_supported(RESULT epsilon_ipo_supported OUTPUT epsilon_ipo_error)
+  if(epsilon_ipo_supported)
+    if(EPSILON_LTO_MODE STREQUAL "FAT" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+      # CMake defaults Clang/AppleClang IPO to -flto=thin; override to full (fat) LTO.
+      set(CMAKE_CXX_COMPILE_OPTIONS_IPO "-flto=full")
+    endif()
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+  else()
+    message(WARNING "LTO requested but not supported by toolchain: ${epsilon_ipo_error}")
+  endif()
+endif()
+
 find_package(CURL REQUIRED)
 find_package(Threads REQUIRED)
 

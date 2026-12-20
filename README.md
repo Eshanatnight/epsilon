@@ -31,7 +31,7 @@ Epsilon is a C++23 terminal coding agent ported from Pi for macOS and Linux, bui
 - CMake 3.24+
 - C++23 compiler (Clang or GCC)
 - `libcurl` (development headers/library)
-- Optional: `rg` (ripgrep) for faster `grep` (falls back to C++ `<regex>`), `pwsh` for `powershell` tool, `gh` for `/share` gist upload, `agy` for Antigravity ACP (`--acp`)
+- Optional: `rg` (ripgrep) for faster `grep` (falls back to C++ `<regex>`), `fd` for faster `find` and `@file` search with `.gitignore` support, `pwsh` for `powershell` tool, `gh` for `/share` gist upload, `agy` for Antigravity ACP (`--acp`)
 
 Dependencies fetched automatically by CMake `FetchContent`:
 - `nlohmann/json` (`v3.11.3`)
@@ -89,40 +89,44 @@ ctest --test-dir epsilon/build --output-on-failure
 
 #### Built-in Tools
 
-- `read` — Read text files (with `offset`/`limit`, 2000-line / 50KB head truncation) and images (`jpg`, `png`, `gif`, `webp`, `bmp`)
+- `read` — Streaming reads for text files (with `offset`/`limit`, 2000-line / 50KB head truncation without buffering full large files) and images (`jpg`, `png`, `gif`, `webp`, `bmp`)
 - `write` — Write files with per-path serialization and automatic parent directory creation
 - `edit` — Unique, non-overlapping exact block replacements (`edits[]`) preserving UTF-8 BOM and CRLF/LF line endings
 - `bash`, `powershell` — Shell execution with timeout, cancellation, tail truncation (2000 lines / 50KB), and temp log spillover
-- `grep`, `find`, `ls` — Content search, glob file search, and directory listing
+- `grep`, `find`, `ls` — Content search (`rg` or C++ `<regex>`), glob file search (`fd` with `.gitignore` filtering fallback), and directory listing
 
 #### Interactive TUI & Rendering
 
 - **Modes**: `fullscreen` (default) and `regular` (`--tui-mode regular`)
 - **Rich FTXUI rendering** (`epsilon/src/tui/render.{hpp,cpp}`):
-  - Syntax-highlighted fenced code blocks, inline markdown, LaTeX math text rendering, and ASCII Mermaid diagram rendering
-  - Timed/collapsible tool execution cards with diff highlighting and inline `!` / `!!` bash cards
-  - Scrollbar & prompt-step scrolling, inline `@` / `/` autocomplete, searchable picker modals, and interactive project trust prompts
+  - Syntax-highlighted fenced code blocks, inline markdown with flexbox span wrapping, LaTeX math text rendering, and ASCII Mermaid diagram rendering
+  - Pi-style File IO and tool execution cards with timing, diff highlighting, collapsible output, aligned streaming output, truncated thinking previews, and inline `!` / `!!` bash cards
+  - `/context` dot-matrix visualization with category breakdown (system prompt, context files, skills, tools, messages)
+  - Real-time two-line footer showing session token stats, cache hit rate, context window usage (`?` before first usage report), and active model/thinking level
+  - Scrollbar & prompt-step scrolling, drag-copy UX, inline `@` (`fd`/`.gitignore`) / `/` autocomplete, searchable picker modals, and interactive project trust prompts
+- **Per-project prompt history** (`epsilon/src/core/session.{hpp,cpp}`): Persisted at `<agent_dir>/history/<encoded-cwd>.jsonl`
 - **Clipboard & Images** (`epsilon/src/core/clipboard.{hpp,cpp}`, `epsilon/src/core/image.{hpp,cpp}`):
   - Cross-platform macOS and Linux (Wayland/X11/WSL) clipboard copy/paste (text and PNG images)
-  - Image dimension detection, auto-resizing (`imagesAutoResize`), and Kitty / iTerm2 terminal image protocol formatting
+  - Image dimension detection, auto-resizing (`imagesAutoResize`), and live `/dev/tty` inline image passthrough for Kitty / iTerm2 terminals
 - **Mid-run steering & queuing**: `Enter` submits or steers after current tool calls; `Alt+Enter` queues a follow-up; `Escape` aborts and restores queued messages to the editor; `Option+Up` (`Alt+Up`) dequeues to the editor
-- **Editing & controls**: `Shift+Enter` for newline, `Ctrl+G` external `$EDITOR`, `Tab` for `@file` search and `/` command completion, `Ctrl+L` model picker, `Ctrl+P` cycle model, `Shift+Tab` cycle thinking level, `Ctrl+O` expand/collapse tool output, `Ctrl+T` toggle thinking blocks, `Ctrl+C` clear/exit, `Ctrl+D` exit
+- **Editing & controls** (configurable via `keybindings.json`): `Shift+Enter` / `Ctrl+J` for newline, `Ctrl+G` external `$EDITOR`, `Ctrl+V` paste image, `Ctrl+X` copy message, `Tab` for `@file` search and `/` command completion, `Ctrl+L` model picker, `Ctrl+P` / `Shift+Ctrl+P` cycle model forward/reverse, `Shift+Tab` cycle thinking level, `Ctrl+O` expand/collapse tool output, `Ctrl+T` toggle thinking blocks, `Ctrl+Z` suspend, `Ctrl+C` clear/exit, `Ctrl+D` exit
 
 #### Slash Commands
 
-- **Sessions**: `/new`, `/resume`, `/name [name]`, `/fork`, `/clone`, `/import <path>`, `/export [path]`, `/share`, `/tree`, `/compact [instructions]`, `/session`
+- **Sessions**: `/new`, `/resume`, `/name [name]`, `/fork`, `/clone`, `/import <path>`, `/export [path]`, `/share`, `/tree`, `/compact [instructions]`, `/context`, `/session`
 - **Models & Auth**: `/login <provider> <api_key>`, `/logout <provider>`, `/model [pattern]`, `/scoped-models [patterns...]`, `/thinking [level]`
 - **Settings, Trust & UI**: `/settings`, `/theme`, `/trust`, `/copy`, `/hotkeys`, `/reload`, `/changelog`, `/bug`, `/help`, `/quit`
 - **Extensibility & MCP**: `/mcp [reconnect|enable|disable <name>]`, `/skills`, `/skill:name [args]`
 
 #### Providers, Settings, Trust, Plugins, MCP & ACP
 
-- **Providers**: Anthropic Messages, OpenAI Chat Completions, OpenAI Responses, Google Gemini (`auth.json`, `models.json`, `--api-key`, or `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY`)
-- **Settings** (`epsilon/src/core/settings.{hpp,cpp}`): Global and project `settings.json` supporting `defaultProvider`, `defaultModel`, `defaultThinkingLevel`, `modelThinkingLevels`, `thinkingBudgets`, `defaultTools`, `enabledModels`, `theme`, `steeringMode`, `followUpMode`, `transport`, `httpProxy`, `shellPath`, `shellCommandPrefix`, `retry`, `compaction`, `cacheWarming`, `tuiMode`, `hideThinkingBlock`, `treeFilterMode`, `sessionShareDestination`, `defaultProjectTrust`, `imagesAutoResize`, and `imagesBlock`
+- **Providers & Auth**: Anthropic Messages, OpenAI Chat Completions, OpenAI Responses, Azure OpenAI Responses, OpenAI Codex Responses, Mistral Conversations, Google Gemini, Google Vertex, Google Gemini CLI, and AWS Bedrock Converse (`auth.json` with `flock` locking, OAuth PKCE login with token refresh, `models.json`, `--api-key`, or provider env vars), plus virtual model routing (`pi-virtual`)
+- **Transport, Caching & Real-time Usage**: SSE plus WebSocket (`websocket` / `websocket-cached`) transport for OpenAI/Azure Responses, background cache-warming timer (`cacheWarming`), and live streaming `usage_update` tracking for footer metrics and compaction
+- **Settings** (`epsilon/src/core/settings.{hpp,cpp}`): Global and project `settings.json` supporting `defaultProvider`, `defaultModel`, `defaultThinkingLevel`, `modelThinkingLevels`, `thinkingBudgets`, `defaultTools`, `enabledModels`, `theme`, `steeringMode`, `followUpMode`, `transport`, `httpProxy`, `shellPath`, `shellCommandPrefix`, `retry`, `compaction`, `cacheWarming`, `tuiMode`, `hideThinkingBlock`, `treeFilterMode`, `sessionShareDestination` (`gist` or `radius` via `PI_RADIUS_TOKEN` / `RADIUS_TOKEN`), `defaultProjectTrust`, `imagesAutoResize`, and `imagesBlock`
 - **Project Trust** (`epsilon/src/core/trust.{hpp,cpp}`): Gates project-local resources (skills, prompts, themes, MCP servers, plugins, settings) with persistent decisions (`ask` / `always` / `never`, `-a/--approve`, `-na/--no-approve`, `/trust`)
 - **Agent Plugins** (`epsilon/src/core/plugins.{hpp,cpp}`): Discovers plugin directories, merges plugin skills and MCP servers, and executes lifecycle `PluginHook` commands
-- **MCP**: Stdio and Streamable HTTP servers (via `cpp-mcp` and `libcurl`) configured in `mcp.json`
-- **ACP**: Spawns `agy acp --stdio` via `--acp`
+- **MCP**: Stdio and Streamable HTTP servers (via `cpp-mcp` and `libcurl`) configured in `mcp.json`, with OAuth token refresh, exposure modes (`deferred`, `hidden`, `codemode`), `tool_search`, and resource tools (`list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`)
+- **ACP**: Spawns `agy acp --stdio` via `--acp` with session model discovery/switching and `usage_update` reporting
 - **Extensibility**: `SKILL.md` skills, `.md` prompt templates (`$1`, `$@`, `${1:-default}`, `${@:N:L}`), JSON themes (`dark`, `light`, `system`, and custom themes), and `keybindings.json`
 
 ## Getting started
