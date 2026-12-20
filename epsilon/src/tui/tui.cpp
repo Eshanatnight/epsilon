@@ -242,8 +242,7 @@ std::vector<TranscriptItem> build_transcript_from_session(const SessionState& se
       ti.exclude_from_context = m.exclude_from_context;
       out.push_back(std::move(ti));
     } else if (m.role == "compactionSummary") {
-      out.push_back(
-          {"system", "Compaction Summary", m.summary, "", "", "", "", false, false, false, 0, -1, std::nullopt});
+      out.push_back(TranscriptItem{.role = "compaction", .text = m.summary, .tokens_before = m.tokens_before});
     }
   }
   return out;
@@ -590,12 +589,11 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         status_notice.clear();
         if (ev.contains("result")) {
           const auto& r = ev["result"];
-          std::string msg = "Context compacted successfully.";
-          if (r.contains("tokensBefore") && r.contains("estimatedTokensAfter")) {
-            msg = "Compacted (" + std::to_string(r["tokensBefore"].get<std::int64_t>()) + " -> " +
-                  std::to_string(r["estimatedTokensAfter"].get<std::int64_t>()) + " est. tokens)";
-          }
-          transcript.push_back({"system", "Compacted", msg, "", "", "", "", false, false, false, 0, -1, std::nullopt});
+          transcript.push_back(TranscriptItem{
+              .role = "compaction",
+              .text = r.value("summary", ""),
+              .tokens_before = r.value("tokensBefore", std::int64_t{0}),
+          });
         } else if (ev.contains("errorMessage")) {
           transcript.push_back({"system", "Error", "Compaction failed: " + ev["errorMessage"].get<std::string>(), "",
                                 "", "", "", true, false, false, 0, -1, std::nullopt});

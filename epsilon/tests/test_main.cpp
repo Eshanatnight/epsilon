@@ -3044,4 +3044,37 @@ TEST_CASE("Skill invocation transcript parsing and rendering") {
   std::filesystem::remove_all(tmp_dir);
 }
 
+TEST_CASE("Compaction message rendering and session transcript parsing") {
+  const Theme dark = theme_builtin_dark();
+  TranscriptItem comp_item{.role = "compaction", .text = "Summary of earlier work.", .tokens_before = 2220955};
+
+  const std::string collapsed = render_element_to_string(render_compaction_message(comp_item, dark, false), 80, 6);
+  CHECK(collapsed.find("[compaction]") != std::string::npos);
+  CHECK(collapsed.find("Compacted from 2,220,955 tokens (ctrl+o to expand)") != std::string::npos);
+  CHECK(collapsed.find("Summary of earlier work.") == std::string::npos);
+
+  const std::string expanded = render_element_to_string(render_compaction_message(comp_item, dark, true), 80, 8);
+  CHECK(expanded.find("[compaction]") != std::string::npos);
+  CHECK(expanded.find("Compacted from 2,220,955 tokens (ctrl+o to collapse)") != std::string::npos);
+  CHECK(expanded.find("Summary of earlier work.") != std::string::npos);
+
+  const auto tmp_dir = std::filesystem::temp_directory_path() / "epsilon-compaction-transcript-test";
+  std::filesystem::remove_all(tmp_dir);
+  std::filesystem::create_directories(tmp_dir);
+  SessionState sess = session_create(tmp_dir / "agent", tmp_dir.string(), std::nullopt, true);
+  AgentMessage u1;
+  u1.role = "user";
+  u1.content.push_back({.type = "text", .text = "hello"});
+  sess = session_append_message(sess, u1);
+  const std::string first_kept = sess.leaf_id.value_or("");
+  sess = session_append_compaction(sess, "Compacted summary", first_kept, 12345, {}, {});
+
+  const auto items = build_transcript_from_session(sess, tmp_dir.string());
+  REQUIRE(items.size() >= 1);
+  CHECK(items[0].role == "compaction");
+  CHECK(items[0].text == "Compacted summary");
+  CHECK(items[0].tokens_before == 12345);
+  std::filesystem::remove_all(tmp_dir);
+}
+
 

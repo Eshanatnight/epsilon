@@ -1005,6 +1005,36 @@ ftxui::Element render_user_message(const TranscriptItem& item, const Theme& them
          ftxui::bgcolor(to_ftxui_color(theme, "userMessageBg"));
 }
 
+namespace {
+
+std::string format_tokens_commas(std::int64_t count) {
+  const bool neg = count < 0;
+  const std::string digits = std::to_string(neg ? -count : count);
+  std::string out;
+  out.reserve(digits.size() + digits.size() / 3 + 1);
+  if (neg) out.push_back('-');
+  for (std::size_t i = 0; i < digits.size(); ++i) {
+    if (i > 0 && (digits.size() - i) % 3 == 0) out.push_back(',');
+    out.push_back(digits[i]);
+  }
+  return out;
+}
+
+ftxui::Element render_custom_box(ftxui::Elements body_rows, const Theme& theme) {
+  return ftxui::vbox({
+             ftxui::text(""),
+             ftxui::hbox({
+                 ftxui::text(" "),
+                 ftxui::vbox(std::move(body_rows)) | ftxui::flex,
+                 ftxui::text(" "),
+             }),
+             ftxui::text(""),
+         }) |
+         ftxui::bgcolor(to_ftxui_color(theme, "customMessageBg"));
+}
+
+} // namespace
+
 ftxui::Element render_skill_message(const TranscriptItem& item, const Theme& theme, bool expand_skills) {
   ftxui::Elements body_rows;
   body_rows.push_back(ftxui::hbox({
@@ -1017,16 +1047,27 @@ ftxui::Element render_skill_message(const TranscriptItem& item, const Theme& the
     body_rows.push_back(ftxui::text(""));
     body_rows.push_back(render_markdown(item.text, theme, "customMessageText"));
   }
-  return ftxui::vbox({
-             ftxui::text(""),
-             ftxui::hbox({
-                 ftxui::text(" "),
-                 ftxui::vbox(std::move(body_rows)) | ftxui::flex,
-                 ftxui::text(" "),
-             }),
-             ftxui::text(""),
-         }) |
-         ftxui::bgcolor(to_ftxui_color(theme, "customMessageBg"));
+  return render_custom_box(std::move(body_rows), theme);
+}
+
+ftxui::Element render_compaction_message(const TranscriptItem& item, const Theme& theme, bool expand_compaction) {
+  const std::string summary_prefix = (item.tokens_before > 0)
+                                         ? ("Compacted from " + format_tokens_commas(item.tokens_before) + " tokens ")
+                                         : "Context compacted ";
+  ftxui::Elements body_rows;
+  body_rows.push_back(ftxui::text("[compaction]") | ftxui::bold |
+                      ftxui::color(to_ftxui_color(theme, "customMessageLabel")));
+  body_rows.push_back(ftxui::text(""));
+  body_rows.push_back(ftxui::hbox({
+      ftxui::text(summary_prefix) | ftxui::color(to_ftxui_color(theme, "customMessageText")),
+      ftxui::text(expand_compaction ? "(ctrl+o to collapse)" : "(ctrl+o to expand)") |
+          ftxui::color(to_ftxui_color(theme, "dim")),
+  }));
+  if (expand_compaction && !item.text.empty()) {
+    body_rows.push_back(ftxui::text(""));
+    body_rows.push_back(render_markdown(item.text, theme, "customMessageText"));
+  }
+  return render_custom_box(std::move(body_rows), theme);
 }
 
 ThinkingPreview truncate_thinking_preview(std::string_view thinking, bool expand_thinking, std::size_t max_lines,
@@ -1461,6 +1502,7 @@ ftxui::Element render_transcript_item(const TranscriptItem& item, const Theme& t
                                       bool expand_tools, std::int64_t now_ms_val) {
   if (item.role == "user") return render_user_message(item, theme);
   if (item.role == "skill") return render_skill_message(item, theme, expand_tools);
+  if (item.role == "compaction") return render_compaction_message(item, theme, expand_tools);
   if (item.role == "assistant") return render_assistant_message(item, theme, show_thinking, expand_tools);
   if (item.role == "tool") return render_tool_execution(item, theme, expand_tools, now_ms_val);
   if (item.role == "bash") return render_bash_execution(item, theme, expand_tools);
