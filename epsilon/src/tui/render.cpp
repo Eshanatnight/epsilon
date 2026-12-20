@@ -335,20 +335,16 @@ ftxui::Element render_epsilon_logo() {
   const auto coral = ftxui::Color::RGB(228, 138, 122);
   const auto blue = ftxui::Color::RGB(79, 142, 179);
   const auto yellow = ftxui::Color::RGB(234, 182, 93);
-  // 4x4 half-block lowercase 'e':
-  //   . C C .
-  //   B . . C
-  //   B B B B
-  //   . Y Y Y
+  // 5x5 half-block lowercase 'e':
+  //   . C C C .
+  //   C . . . C
+  //   B B B B B
+  //   B . . . .
+  //   . Y Y Y Y
   return ftxui::vbox({
-      ftxui::hbox({
-          ftxui::text("▄") | ftxui::color(blue),
-          ftxui::text("▀▀▄") | ftxui::color(coral),
-      }),
-      ftxui::hbox({
-          ftxui::text("▀") | ftxui::color(blue),
-          ftxui::text("▀▀▀") | ftxui::color(blue) | ftxui::bgcolor(yellow),
-      }),
+      ftxui::text("▄▀▀▀▄") | ftxui::color(coral),
+      ftxui::text("█▀▀▀▀") | ftxui::color(blue),
+      ftxui::text(" ▀▀▀▀") | ftxui::color(yellow),
   });
 }
 
