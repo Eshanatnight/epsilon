@@ -1,3 +1,4 @@
+build/
 epsilon/build/
 node_modules
 dist/
