@@ -180,8 +180,6 @@ int main(int argc, char* argv[]) {
   for (const auto& a : opts.append_system_prompt_args) append_sys_prompts.push_back(read_text_or_file(a));
 
   const TuiMode tui_mode = opts.tui_mode;
-  const bool flag_print = opts.print;
-  const auto& opt_mode = opts.mode;
   const auto& opt_export_in = opts.export_in;
   const auto& opt_export_out = opts.export_out;
   const auto& positional = opts.positional;
@@ -253,12 +251,7 @@ int main(int argc, char* argv[]) {
 
   const bool stdin_tty = ::isatty(STDIN_FILENO) != 0;
   const bool stdout_tty = ::isatty(STDOUT_FILENO) != 0;
-  ExecutionMode mode = ExecutionMode::Interactive;
-  if (opt_mode == "rpc") mode = ExecutionMode::Rpc;
-  else if (opt_mode == "json") mode = ExecutionMode::Json;
-  else if (flag_print || !stdin_tty || !stdout_tty) {
-    if (opt_mode != "text" || flag_print || !stdout_tty) mode = ExecutionMode::Print;
-  }
+  const ExecutionMode mode = resolve_execution_mode(opts, stdin_tty, stdout_tty);
 
   if (mode == ExecutionMode::Rpc) return run_rpc_mode(*agent);
 

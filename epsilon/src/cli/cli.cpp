@@ -248,7 +248,14 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
       if (flag == "--tui-mode") {
         std::string v;
         if (!take_value(v)) return opts;
-        opts.tui_mode = (v == "regular") ? TuiMode::Regular : TuiMode::Fullscreen;
+        if (v == "regular") {
+          opts.tui_mode = TuiMode::Regular;
+        } else if (v == "fullscreen") {
+          opts.tui_mode = TuiMode::Fullscreen;
+        } else {
+          opts.error = "Invalid tui-mode \"" + v + "\". Valid values: fullscreen, regular";
+          return opts;
+        }
         continue;
       }
       if (flag == "-p" || flag == "--print") {
@@ -259,6 +266,10 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
       if (flag == "--mode") {
         std::string v;
         if (!take_value(v)) return opts;
+        if (v != "text" && v != "json" && v != "rpc") {
+          opts.error = "Invalid mode \"" + v + "\". Valid values: text, json, rpc";
+          return opts;
+        }
         opts.mode = std::move(v);
         continue;
       }
@@ -280,4 +291,11 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
   }
 
   return opts;
+}
+
+ExecutionMode resolve_execution_mode(const CliOptions& opts, bool stdin_tty, bool stdout_tty) {
+  if (opts.mode == "rpc") return ExecutionMode::Rpc;
+  if (opts.mode == "json") return ExecutionMode::Json;
+  if (opts.mode == "text" || opts.print || !stdin_tty || !stdout_tty) return ExecutionMode::Print;
+  return ExecutionMode::Interactive;
 }

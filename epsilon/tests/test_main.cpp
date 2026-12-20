@@ -377,3 +377,44 @@ TEST_CASE("CLI argument parsing: basics, unknown flags, missing values, --flag=v
     CHECK(opts.positional == std::vector<std::string>{"--not-a-flag", "-x"});
   }
 }
+
+TEST_CASE("CLI --mode and --tui-mode validation and execution mode resolution") {
+  const std::filesystem::path def_dir = "/tmp/epsilon-agent";
+
+  {
+    const auto opts = parse_cli_args({"--mode", "text"}, def_dir);
+    CHECK_FALSE(opts.error.has_value());
+    CHECK(resolve_execution_mode(opts, true, true) == ExecutionMode::Print);
+  }
+  {
+    const auto opts = parse_cli_args({"--mode=json"}, def_dir);
+    CHECK_FALSE(opts.error.has_value());
+    CHECK(resolve_execution_mode(opts, true, true) == ExecutionMode::Json);
+  }
+  {
+    const auto opts = parse_cli_args({"--mode", "rpc"}, def_dir);
+    CHECK_FALSE(opts.error.has_value());
+    CHECK(resolve_execution_mode(opts, false, false) == ExecutionMode::Rpc);
+  }
+  {
+    const auto opts = parse_cli_args({}, def_dir);
+    CHECK(resolve_execution_mode(opts, true, true) == ExecutionMode::Interactive);
+    CHECK(resolve_execution_mode(opts, false, true) == ExecutionMode::Print);
+    CHECK(resolve_execution_mode(opts, true, false) == ExecutionMode::Print);
+  }
+  {
+    const auto opts = parse_cli_args({"--mode", "bogus"}, def_dir);
+    REQUIRE(opts.error.has_value());
+    CHECK(opts.error->find("Invalid mode") != std::string::npos);
+  }
+  {
+    const auto opts = parse_cli_args({"--tui-mode", "regular"}, def_dir);
+    CHECK_FALSE(opts.error.has_value());
+    CHECK(opts.tui_mode == TuiMode::Regular);
+  }
+  {
+    const auto opts = parse_cli_args({"--tui-mode", "invalid"}, def_dir);
+    REQUIRE(opts.error.has_value());
+    CHECK(opts.error->find("Invalid tui-mode") != std::string::npos);
+  }
+}

@@ -51,3 +51,4 @@ struct CliOptions {
 };
 
 CliOptions parse_cli_args(const std::vector<std::string>& args, const std::filesystem::path& default_agent_dir_val);
+ExecutionMode resolve_execution_mode(const CliOptions& opts, bool stdin_tty, bool stdout_tty);
