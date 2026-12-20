@@ -24,6 +24,7 @@ struct CliOptions {
   bool use_acp = false;
 
   bool cont = false;
+  bool resume = false;
   std::optional<std::string> session;
   std::optional<std::string> session_id;
   std::optional<std::string> fork;

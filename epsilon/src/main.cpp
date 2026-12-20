@@ -253,6 +253,10 @@ int main(int argc, char* argv[]) {
   const bool stdout_tty = ::isatty(STDOUT_FILENO) != 0;
   const ExecutionMode mode = resolve_execution_mode(opts, stdin_tty, stdout_tty);
 
+  if (opts.resume && mode != ExecutionMode::Interactive) {
+    std::cerr << "Error: --resume requires interactive mode\n";
+    return 1;
+  }
   if (mode == ExecutionMode::Rpc) return run_rpc_mode(*agent);
 
   std::string initial_prompt;
@@ -295,5 +299,5 @@ int main(int argc, char* argv[]) {
   if (mode == ExecutionMode::Json) return run_json_mode(*agent, initial_prompt, initial_images);
   if (mode == ExecutionMode::Print) return run_print_mode(*agent, initial_prompt, initial_images);
 
-  return run_interactive_tui(*agent, {.mode = tui_mode, .initial_prompt = initial_prompt, .initial_images = initial_images});
+  return run_interactive_tui(*agent, {.mode = tui_mode, .initial_prompt = initial_prompt, .initial_images = initial_images, .open_resume_picker = opts.resume});
 }

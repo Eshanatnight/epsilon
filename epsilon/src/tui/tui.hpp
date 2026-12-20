@@ -10,6 +10,7 @@ struct TuiOptions {
   TuiMode mode = TuiMode::Fullscreen;
   std::string initial_prompt;
   std::vector<ContentBlock> initial_images;
+  bool open_resume_picker = false;
 };
 
 int run_interactive_tui(AgentContext& agent, const TuiOptions& opts);

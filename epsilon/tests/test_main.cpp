@@ -418,3 +418,23 @@ TEST_CASE("CLI --mode and --tui-mode validation and execution mode resolution") 
     CHECK(opts.error->find("Invalid tui-mode") != std::string::npos);
   }
 }
+
+TEST_CASE("CLI -r and --resume") {
+  const std::filesystem::path def_dir = "/tmp/epsilon-agent";
+
+  {
+    const auto opts = parse_cli_args({"-r"}, def_dir);
+    CHECK_FALSE(opts.error.has_value());
+    CHECK(opts.resume);
+  }
+  {
+    const auto opts = parse_cli_args({"--resume"}, def_dir);
+    CHECK_FALSE(opts.error.has_value());
+    CHECK(opts.resume);
+  }
+  {
+    const auto opts = parse_cli_args({"--resume=yes"}, def_dir);
+    REQUIRE(opts.error.has_value());
+    CHECK(opts.error->find("does not take a value") != std::string::npos);
+  }
+}

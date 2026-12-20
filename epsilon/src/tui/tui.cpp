@@ -1345,6 +1345,10 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     return handled;
   });
 
+  if (opts.open_resume_picker) {
+    handle_slash_command("/resume");
+  }
+
   screen.Loop(app);
   spinner_stop.store(true);
   if (spinner_thread.joinable()) spinner_thread.join();

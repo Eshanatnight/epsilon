@@ -121,6 +121,11 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
         opts.cont = true;
         continue;
       }
+      if (flag == "-r" || flag == "--resume") {
+        if (!no_value_allowed()) return opts;
+        opts.resume = true;
+        continue;
+      }
       if (flag == "--session") {
         std::string v;
         if (!take_value(v)) return opts;
