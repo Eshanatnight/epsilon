@@ -1,3 +1,4 @@
+#include "cli/cli.hpp"
 #include "core/agent.hpp"
 #include "core/auth.hpp"
 #include "core/extensibility.hpp"
@@ -78,45 +79,9 @@ static std::string read_text_or_file(const std::string& arg) {
   return arg;
 }
 
-static std::vector<std::string> split_csv(const std::string& s) {
-  std::vector<std::string> out;
-  std::stringstream ss(s);
-  std::string item;
-  while (std::getline(ss, item, ',')) {
-    item = trim_str(item);
-    if (!item.empty()) out.push_back(item);
-  }
-  return out;
-}
-
 int main(int argc, char* argv[]) {
   const std::string cwd = std::filesystem::current_path().string();
   std::filesystem::path agent_dir = default_agent_dir();
-
-  std::optional<std::string> opt_provider, opt_model, opt_api_key;
-  std::optional<ThinkingLevel> opt_thinking;
-  std::vector<std::string> opt_scoped_models;
-  bool opt_list_models = false;
-  std::string opt_list_models_filter;
-  bool opt_use_acp = false;
-
-  bool opt_continue = false;
-  std::optional<std::string> opt_session, opt_session_id, opt_fork, opt_name;
-  std::optional<std::filesystem::path> opt_session_dir;
-  bool opt_no_session = false;
-
-  std::vector<std::string> enabled_tools = coding_tool_names();
-  std::vector<std::string> excluded_tools;
-  bool no_builtin_tools = false, no_tools = false, no_mcp = false;
-
-  ExtOptions ext_opts;
-  std::string custom_sys_prompt;
-  std::vector<std::string> append_sys_prompts;
-  TuiMode tui_mode = TuiMode::Fullscreen;
-  bool flag_print = false;
-  std::string opt_mode;
-  std::optional<std::string> opt_export_in, opt_export_out;
-  std::vector<std::string> positional;
 
   if (argc >= 2) {
     const std::string sub = argv[1];
@@ -172,61 +137,54 @@ int main(int argc, char* argv[]) {
     }
   }
 
-  bool stop_opts = false;
-  for (int i = 1; i < argc; ++i) {
-    const std::string a = argv[i];
-    if (!stop_opts && a == "--") { stop_opts = true; continue; }
-    if (!stop_opts && a.starts_with("-")) {
-      if (a == "-h" || a == "--help") { print_help(); return 0; }
-      if (a == "-v" || a == "--version") { std::cout << "epsilon 0.1.0\n"; return 0; }
-      if (a == "--provider" && i + 1 < argc) { opt_provider = argv[++i]; continue; }
-      if (a == "--model" && i + 1 < argc) { opt_model = argv[++i]; continue; }
-      if (a == "--api-key" && i + 1 < argc) { opt_api_key = argv[++i]; continue; }
-      if (a == "--thinking" && i + 1 < argc) { opt_thinking = parse_thinking_level(argv[++i]); continue; }
-      if (a == "--models" && i + 1 < argc) { opt_scoped_models = split_csv(argv[++i]); continue; }
-      if (a == "--list-models") {
-        opt_list_models = true;
-        if (i + 1 < argc && argv[i + 1][0] != '-') opt_list_models_filter = argv[++i];
-        continue;
-      }
-      if (a == "--acp") { opt_use_acp = true; continue; }
-      if (a == "-c" || a == "--continue") { opt_continue = true; continue; }
-      if (a == "--session" && i + 1 < argc) { opt_session = argv[++i]; continue; }
-      if (a == "--session-id" && i + 1 < argc) { opt_session_id = argv[++i]; continue; }
-      if (a == "--fork" && i + 1 < argc) { opt_fork = argv[++i]; continue; }
-      if (a == "--session-dir" && i + 1 < argc) { opt_session_dir = argv[++i]; continue; }
-      if (a == "--agent-dir" && i + 1 < argc) { agent_dir = argv[++i]; continue; }
-      if (a == "--no-session") { opt_no_session = true; continue; }
-      if ((a == "-n" || a == "--name") && i + 1 < argc) { opt_name = argv[++i]; continue; }
-      if ((a == "-t" || a == "--tools") && i + 1 < argc) { enabled_tools = split_csv(argv[++i]); continue; }
-      if ((a == "-xt" || a == "--exclude-tools") && i + 1 < argc) { excluded_tools = split_csv(argv[++i]); continue; }
-      if (a == "-nbt" || a == "--no-builtin-tools") { no_builtin_tools = true; continue; }
-      if (a == "-nt" || a == "--no-tools") { no_tools = true; continue; }
-      if (a == "--no-mcp") { no_mcp = true; continue; }
-      if (a == "--skill" && i + 1 < argc) { ext_opts.extra_skills.push_back(argv[++i]); continue; }
-      if (a == "-ns" || a == "--no-skills") { ext_opts.load_skills = false; continue; }
-      if (a == "--prompt-template" && i + 1 < argc) { ext_opts.extra_templates.push_back(argv[++i]); continue; }
-      if (a == "-np" || a == "--no-prompt-templates") { ext_opts.load_templates = false; continue; }
-      if (a == "--theme" && i + 1 < argc) { ext_opts.extra_themes.push_back(argv[++i]); continue; }
-      if (a == "--use-theme" && i + 1 < argc) { ext_opts.use_theme = argv[++i]; continue; }
-      if (a == "--no-themes") { ext_opts.load_themes = false; continue; }
-      if (a == "-nc" || a == "--no-context-files") { ext_opts.load_context_files = false; continue; }
-      if (a == "--system-prompt" && i + 1 < argc) { custom_sys_prompt = read_text_or_file(argv[++i]); continue; }
-      if (a == "--append-system-prompt" && i + 1 < argc) { append_sys_prompts.push_back(read_text_or_file(argv[++i])); continue; }
-      if (a == "--tui-mode" && i + 1 < argc) {
-        tui_mode = (std::string(argv[++i]) == "regular") ? TuiMode::Regular : TuiMode::Fullscreen;
-        continue;
-      }
-      if (a == "-p" || a == "--print") { flag_print = true; continue; }
-      if (a == "--mode" && i + 1 < argc) { opt_mode = argv[++i]; continue; }
-      if (a == "--export" && i + 1 < argc) {
-        opt_export_in = argv[++i];
-        if (i + 1 < argc && argv[i + 1][0] != '-') opt_export_out = argv[++i];
-        continue;
-      }
-    }
-    positional.push_back(a);
+  std::vector<std::string> raw_args;
+  raw_args.reserve(static_cast<size_t>(argc > 1 ? argc - 1 : 0));
+  for (int i = 1; i < argc; ++i) raw_args.emplace_back(argv[i]);
+
+  const CliOptions opts = parse_cli_args(raw_args, agent_dir);
+  if (opts.error) {
+    std::cerr << "Error: " << *opts.error << "\n";
+    return 1;
   }
+  if (opts.show_help) { print_help(); return 0; }
+  if (opts.show_version) { std::cout << "epsilon 0.1.0\n"; return 0; }
+
+  agent_dir = opts.agent_dir;
+  const auto& opt_provider = opts.provider;
+  const auto& opt_model = opts.model;
+  const auto& opt_api_key = opts.api_key;
+  const auto& opt_thinking = opts.thinking;
+  const auto& opt_scoped_models = opts.scoped_models;
+  const bool opt_list_models = opts.list_models;
+  const auto& opt_list_models_filter = opts.list_models_filter;
+  const bool opt_use_acp = opts.use_acp;
+
+  const bool opt_continue = opts.cont;
+  const auto& opt_session = opts.session;
+  const auto& opt_session_id = opts.session_id;
+  const auto& opt_fork = opts.fork;
+  const auto& opt_session_dir = opts.session_dir;
+  const bool opt_no_session = opts.no_session;
+  const auto& opt_name = opts.name;
+
+  const std::vector<std::string> enabled_tools = opts.enabled_tools.value_or(coding_tool_names());
+  const auto& excluded_tools = opts.excluded_tools;
+  const bool no_builtin_tools = opts.no_builtin_tools;
+  const bool no_tools = opts.no_tools;
+  const bool no_mcp = opts.no_mcp;
+
+  const ExtOptions& ext_opts = opts.ext_opts;
+  const std::string custom_sys_prompt = opts.system_prompt_arg ? read_text_or_file(*opts.system_prompt_arg) : "";
+  std::vector<std::string> append_sys_prompts;
+  append_sys_prompts.reserve(opts.append_system_prompt_args.size());
+  for (const auto& a : opts.append_system_prompt_args) append_sys_prompts.push_back(read_text_or_file(a));
+
+  const TuiMode tui_mode = opts.tui_mode;
+  const bool flag_print = opts.print;
+  const auto& opt_mode = opts.mode;
+  const auto& opt_export_in = opts.export_in;
+  const auto& opt_export_out = opts.export_out;
+  const auto& positional = opts.positional;
 
   AuthState auth = auth_load(agent_dir);
   ModelCatalog models = models_load(agent_dir);

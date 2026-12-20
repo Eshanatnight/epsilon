@@ -41,6 +41,7 @@ find_package(CURL REQUIRED)
 find_package(Threads REQUIRED)
 
 add_library(epsilon_core STATIC
+  src/cli/cli.cpp
   src/core/truncate.cpp
   src/core/tools.cpp
   src/core/http.cpp

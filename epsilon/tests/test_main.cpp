@@ -1,6 +1,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include "cli/cli.hpp"
 #include "core/acp.hpp"
 #include "core/auth.hpp"
 #include "core/compaction.hpp"
@@ -327,5 +328,52 @@ TEST_CASE("TUI pure renderers match epsilon layout") {
     const std::string sk_out = render_element_to_string(render_inline_autocomplete(skills, 0, "No matching commands", dark), 100, 3);
     CHECK(sk_out.find("→ /skill:demo") != std::string::npos);
     CHECK(sk_out.find("...") != std::string::npos);
+  }
+}
+
+TEST_CASE("CLI argument parsing: basics, unknown flags, missing values, --flag=value, --") {
+  const std::filesystem::path def_dir = "/tmp/epsilon-agent";
+
+  {
+    const auto opts = parse_cli_args({"--model", "gpt-5", "--thinking", "high", "-c", "hello", "@a.txt"}, def_dir);
+    CHECK_FALSE(opts.error.has_value());
+    CHECK(opts.model == "gpt-5");
+    CHECK(opts.thinking == ThinkingLevel::High);
+    CHECK(opts.cont);
+    CHECK(opts.positional == std::vector<std::string>{"hello", "@a.txt"});
+  }
+
+  {
+    const auto opts = parse_cli_args({"--model=claude-sonnet", "--tools=read,grep", "--name=my session"}, def_dir);
+    CHECK_FALSE(opts.error.has_value());
+    CHECK(opts.model == "claude-sonnet");
+    REQUIRE(opts.enabled_tools.has_value());
+    CHECK(*opts.enabled_tools == std::vector<std::string>{"read", "grep"});
+    CHECK(opts.name == "my session");
+  }
+
+  {
+    const auto opts = parse_cli_args({"--unknown-flag", "prompt"}, def_dir);
+    REQUIRE(opts.error.has_value());
+    CHECK(opts.error->find("Unknown option") != std::string::npos);
+  }
+
+  {
+    const auto opts = parse_cli_args({"--model"}, def_dir);
+    REQUIRE(opts.error.has_value());
+    CHECK(opts.error->find("Missing value") != std::string::npos);
+  }
+
+  {
+    const auto opts = parse_cli_args({"--print=yes"}, def_dir);
+    REQUIRE(opts.error.has_value());
+    CHECK(opts.error->find("does not take a value") != std::string::npos);
+  }
+
+  {
+    const auto opts = parse_cli_args({"-p", "--", "--not-a-flag", "-x"}, def_dir);
+    CHECK_FALSE(opts.error.has_value());
+    CHECK(opts.print);
+    CHECK(opts.positional == std::vector<std::string>{"--not-a-flag", "-x"});
   }
 }
