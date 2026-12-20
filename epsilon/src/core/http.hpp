@@ -27,6 +27,18 @@ HttpResponse http_request(
     const std::string& body = "",
     long timeout_seconds = 60);
 
+std::string http_to_ws_url(const std::string& url);
+
+long http_stream_ws(
+    const std::string& url,
+    const std::map<std::string, std::string>& headers,
+    const std::string& body,
+    const std::function<void(const std::string&)>& on_message,
+    std::string& error_out,
+    std::atomic<bool>* cancel_flag = nullptr,
+    long timeout_seconds = 300,
+    bool cached = false);
+
 long http_stream_sse(
     const std::string& url,
     const std::map<std::string, std::string>& headers,

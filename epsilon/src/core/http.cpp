@@ -3,6 +3,7 @@
 
 #include <curl/curl.h>
 #include <mutex>
+#include <thread>
 
 static std::mutex& proxy_mutex() {
   static std::mutex m;
@@ -220,4 +221,132 @@ long http_stream_sse(
   curl_slist_free_all(chunk);
   curl_easy_cleanup(curl);
   return status;
+}
+
+std::string http_to_ws_url(const std::string& url) {
+  if (url.starts_with("https://")) return "wss://" + url.substr(8);
+  if (url.starts_with("http://")) return "ws://" + url.substr(7);
+  return url;
+}
+
+long http_stream_ws(
+    const std::string& url,
+    const std::map<std::string, std::string>& headers,
+    const std::string& body,
+    const std::function<void(const std::string&)>& on_message,
+    std::string& error_out,
+    std::atomic<bool>* cancel_flag,
+    long timeout_seconds,
+    bool cached) {
+#ifndef CURLWS_TEXT
+  error_out = "libcurl WebSocket support (CURLWS_TEXT) not available";
+  return 0;
+#else
+  ensure_curl_init();
+  const std::string ws_url = http_to_ws_url(url);
+
+  static std::mutex ws_pool_mtx;
+  static std::map<std::string, CURL*> ws_pool;
+
+  auto open_ws = [&](CURL*& out_curl) -> bool {
+    out_curl = curl_easy_init();
+    if (!out_curl) {
+      error_out = "curl_easy_init failed";
+      return false;
+    }
+    curl_easy_setopt(out_curl, CURLOPT_URL, ws_url.c_str());
+    apply_curl_proxy(out_curl);
+    curl_easy_setopt(out_curl, CURLOPT_CONNECT_ONLY, 2L);
+    curl_easy_setopt(out_curl, CURLOPT_TIMEOUT, timeout_seconds);
+    struct curl_slist* chunk = nullptr;
+    for (const auto& [k, v] : headers) {
+      chunk = curl_slist_append(chunk, (k + ": " + v).c_str());
+    }
+    if (chunk) curl_easy_setopt(out_curl, CURLOPT_HTTPHEADER, chunk);
+    const CURLcode rc = curl_easy_perform(out_curl);
+    if (chunk) curl_slist_free_all(chunk);
+    if (rc != CURLE_OK) {
+      error_out = curl_easy_strerror(rc);
+      curl_easy_cleanup(out_curl);
+      out_curl = nullptr;
+      return false;
+    }
+    return true;
+  };
+
+  CURL* curl = nullptr;
+  bool from_cache = false;
+  if (cached) {
+    std::lock_guard<std::mutex> lock(ws_pool_mtx);
+    if (auto it = ws_pool.find(ws_url); it != ws_pool.end() && it->second) {
+      curl = it->second;
+      from_cache = true;
+    }
+  }
+  if (!curl && !open_ws(curl)) return 0;
+
+  size_t sent = 0;
+  CURLcode send_rc = curl_ws_send(curl, body.data(), body.size(), &sent, 0, CURLWS_TEXT);
+  if (send_rc != CURLE_OK && from_cache) {
+    curl_easy_cleanup(curl);
+    curl = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(ws_pool_mtx);
+      ws_pool.erase(ws_url);
+    }
+    if (!open_ws(curl)) return 0;
+    send_rc = curl_ws_send(curl, body.data(), body.size(), &sent, 0, CURLWS_TEXT);
+  }
+  if (send_rc != CURLE_OK) {
+    error_out = curl_easy_strerror(send_rc);
+    curl_easy_cleanup(curl);
+    return 0;
+  }
+
+  std::string frame_buf;
+  char buf[8192];
+  bool done = false;
+  while (!done) {
+    if (cancel_flag && cancel_flag->load()) {
+      error_out = "Request aborted";
+      break;
+    }
+    size_t rlen = 0;
+    const struct curl_ws_frame* meta = nullptr;
+    const CURLcode rrc = curl_ws_recv(curl, buf, sizeof(buf), &rlen, &meta);
+    if (rrc == CURLE_AGAIN) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      continue;
+    }
+    if (rrc != CURLE_OK) {
+      error_out = curl_easy_strerror(rrc);
+      break;
+    }
+    if (meta && (meta->flags & CURLWS_CLOSE)) {
+      done = true;
+      break;
+    }
+    if (rlen > 0) frame_buf.append(buf, rlen);
+    if (meta && meta->bytesleft == 0 && !frame_buf.empty()) {
+      if (frame_buf == "[DONE]" || frame_buf.find("\"response.completed\"") != std::string::npos ||
+          frame_buf.find("\"response.failed\"") != std::string::npos) {
+        done = true;
+      }
+      if (on_message) on_message(frame_buf);
+      frame_buf.clear();
+    }
+  }
+
+  if (cached && error_out.empty()) {
+    std::lock_guard<std::mutex> lock(ws_pool_mtx);
+    ws_pool[ws_url] = curl;
+  } else {
+    if (cached) {
+      std::lock_guard<std::mutex> lock(ws_pool_mtx);
+      ws_pool.erase(ws_url);
+    }
+    curl_easy_cleanup(curl);
+  }
+  return error_out.empty() ? 200 : 0;
+#endif
 }

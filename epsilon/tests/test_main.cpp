@@ -1151,3 +1151,22 @@ TEST_CASE("Session sharing destination resolution (auto, gist, radius)") {
   CHECK_FALSE(ok);
   CHECK(msg.find("Radius sharing requires") != std::string::npos);
 }
+
+TEST_CASE("WebSocket URL conversion and CacheWarmer background timer lifecycle") {
+  CHECK(http_to_ws_url("https://api.openai.com/v1/responses") == "wss://api.openai.com/v1/responses");
+  CHECK(http_to_ws_url("http://localhost:8080/ws") == "ws://localhost:8080/ws");
+
+  TempDir tmp;
+  AgentConfig cfg;
+  cfg.agent_dir = tmp.path;
+  cfg.cwd = tmp.path.string();
+  cfg.settings.cache_warming = "idle";
+  auto agent = agent_create(
+      std::move(cfg),
+      auth_load(tmp.path),
+      models_load(tmp.path),
+      session_create(tmp.path, tmp.path.string(), std::nullopt, false),
+      mcp_load(tmp.path, tmp.path.string(), false),
+      ext_load(tmp.path, tmp.path.string(), {.trust_project = false}));
+  CHECK(agent->warmer_thread.joinable());
+}

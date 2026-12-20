@@ -19,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 struct AgentConfig {
@@ -64,6 +65,11 @@ struct AgentContext {
   std::atomic<bool> streaming{false};
   std::atomic<bool> compacting{false};
   std::atomic<bool> cancel_flag{false};
+  std::atomic<bool> warmer_stop{false};
+  std::atomic<std::int64_t> last_activity_ms{0};
+  std::thread warmer_thread;
+
+  ~AgentContext();
 
   std::mutex state_mutex;
   std::deque<QueuedMsg> steering_queue;

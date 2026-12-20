@@ -44,7 +44,51 @@ std::shared_ptr<AgentContext> agent_create(
   if (ctx->config.use_acp) {
     if (auto acp_m = models_get(ctx->models, "acp", "agy")) ctx->model = *acp_m;
   }
+  ctx->last_activity_ms.store(now_ms());
+
+  const std::string warm_mode = ctx->config.settings.cache_warming;
+  if (warm_mode == "idle" || warm_mode == "streaming") {
+    AgentContext* raw_ctx = ctx.get();
+    ctx->warmer_thread = std::thread([raw_ctx, warm_mode]() {
+      while (!raw_ctx->warmer_stop.load()) {
+        for (int i = 0; i < 10 && !raw_ctx->warmer_stop.load(); ++i) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        if (raw_ctx->warmer_stop.load()) break;
+        const bool is_streaming = raw_ctx->streaming.load();
+        if (!cache_warmer_should_warm(warm_mode, is_streaming)) continue;
+        const std::int64_t now = now_ms();
+        if (now - raw_ctx->last_activity_ms.load() < 240000) continue;
+
+        Model m;
+        std::string key;
+        std::vector<AgentMessage> msgs;
+        {
+          std::lock_guard<std::mutex> lock(raw_ctx->state_mutex);
+          m = raw_ctx->model;
+          key = auth_resolve_api_key_mut(raw_ctx->auth, m.provider, models_provider_api_key(raw_ctx->models, m.provider)).value_or("");
+          msgs = session_build_context(raw_ctx->session).messages;
+        }
+        if (key.empty() || msgs.empty() || m.api == "acp" || m.api == "pi-virtual") continue;
+        CompletionRequest wreq;
+        wreq.model = m;
+        wreq.api_key = key;
+        wreq.system_prompt = agent_build_system_prompt(*raw_ctx);
+        wreq.messages = std::move(msgs);
+        wreq.session_id = raw_ctx->session.header.id;
+        wreq.transport = raw_ctx->config.settings.transport;
+        wreq.cancel_flag = &raw_ctx->warmer_stop;
+        stream_completion(cache_warmer_build_request(wreq), {});
+        raw_ctx->last_activity_ms.store(now_ms());
+      }
+    });
+  }
   return ctx;
+}
+
+AgentContext::~AgentContext() {
+  warmer_stop.store(true);
+  if (warmer_thread.joinable()) warmer_thread.join();
 }
 
 void agent_add_listener(AgentContext& ctx, EventListener listener) {
@@ -241,6 +285,7 @@ CompactionResult agent_compact(AgentContext& ctx, const std::string& custom_inst
 void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vector<ContentBlock>& images) {
   if (ctx.streaming.exchange(true)) return;
   ctx.cancel_flag.store(false);
+  ctx.last_activity_ms.store(now_ms());
 
   std::string text = ext_try_expand_input(ctx.ext, raw_text).value_or(raw_text);
   if (auto h = plugins_run_hooks(ctx.plugins, "UserPromptSubmit",

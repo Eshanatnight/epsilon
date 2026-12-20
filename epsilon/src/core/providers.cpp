@@ -575,10 +575,19 @@ static AgentMessage stream_openai_responses(const CompletionRequest& req, const 
   state.out.stop_reason = "stop";
 
   std::string err;
-  const long status = http_stream_sse(
-      url, headers, build_openai_responses_payload(req).dump(),
-      [&](const SseEvent& ev) { process_openai_responses_sse_data(ev.event, ev.data, state, cb); },
-      err, req.cancel_flag);
+  long status = 0;
+  if (req.transport == "websocket" || req.transport == "websocket-cached") {
+    const bool cached = (req.transport == "websocket-cached");
+    status = http_stream_ws(
+        url, headers, build_openai_responses_payload(req).dump(),
+        [&](const std::string& msg) { process_openai_responses_sse_data("", msg, state, cb); },
+        err, req.cancel_flag, std::max(1, req.timeout_ms / 1000), cached);
+  } else {
+    status = http_stream_sse(
+        url, headers, build_openai_responses_payload(req).dump(),
+        [&](const SseEvent& ev) { process_openai_responses_sse_data(ev.event, ev.data, state, cb); },
+        err, req.cancel_flag, std::max(1, req.timeout_ms / 1000));
+  }
 
   if (req.cancel_flag && req.cancel_flag->load()) return make_provider_error(req.model, "Aborted", true);
   if (!err.empty() || status >= 400) return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
@@ -783,10 +792,19 @@ static AgentMessage stream_azure_openai_responses(const CompletionRequest& req, 
   state.out.stop_reason = "stop";
 
   std::string err;
-  const long status = http_stream_sse(
-      url, headers, build_openai_responses_payload(req).dump(),
-      [&](const SseEvent& ev) { process_openai_responses_sse_data(ev.event, ev.data, state, cb); },
-      err, req.cancel_flag);
+  long status = 0;
+  if (req.transport == "websocket" || req.transport == "websocket-cached") {
+    const bool cached = (req.transport == "websocket-cached");
+    status = http_stream_ws(
+        url, headers, build_openai_responses_payload(req).dump(),
+        [&](const std::string& msg) { process_openai_responses_sse_data("", msg, state, cb); },
+        err, req.cancel_flag, std::max(1, req.timeout_ms / 1000), cached);
+  } else {
+    status = http_stream_sse(
+        url, headers, build_openai_responses_payload(req).dump(),
+        [&](const SseEvent& ev) { process_openai_responses_sse_data(ev.event, ev.data, state, cb); },
+        err, req.cancel_flag, std::max(1, req.timeout_ms / 1000));
+  }
   if (req.cancel_flag && req.cancel_flag->load()) return make_provider_error(req.model, "Aborted", true);
   if (!err.empty() || status >= 400) return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
   finalize_openai_stream_state(req.model, state, cb);
