@@ -32,6 +32,11 @@ static bool is_valid_cut_point(const SessionEntry& e) {
   return false;
 }
 
+std::int64_t calculate_context_tokens(const Usage& usage) {
+  if (usage.total_tokens > 0) return usage.total_tokens;
+  return usage.input + usage.output + usage.cache_read + usage.cache_write;
+}
+
 std::int64_t estimate_message_tokens(const AgentMessage& msg) {
   std::int64_t chars = 0;
   for (const auto& b : msg.content) {
@@ -45,7 +50,43 @@ std::int64_t estimate_message_tokens(const AgentMessage& msg) {
 }
 
 std::int64_t estimate_context_tokens(const std::vector<AgentMessage>& messages) {
+  for (size_t i = messages.size(); i > 0; --i) {
+    const auto& m = messages[i - 1];
+    if (m.role == "assistant" && m.stop_reason != "aborted" && m.stop_reason != "error") {
+      const std::int64_t usage_tokens = calculate_context_tokens(m.usage);
+      if (usage_tokens > 0) {
+        std::int64_t trailing = 0;
+        for (size_t j = i; j < messages.size(); ++j) {
+          trailing += estimate_message_tokens(messages[j]);
+        }
+        return usage_tokens + trailing;
+      }
+    }
+  }
   return std::accumulate(messages.begin(), messages.end(), std::int64_t{0},
+                         [](std::int64_t acc, const AgentMessage& m) { return acc + estimate_message_tokens(m); });
+}
+
+std::int64_t estimate_session_context_tokens(const SessionState& session) {
+  const auto path = session_branch_path(session);
+  std::optional<size_t> latest_invalidating_idx;
+  std::optional<size_t> last_valid_assistant_idx;
+  for (size_t i = 0; i < path.size(); ++i) {
+    const auto& e = path[i];
+    if (e.type == "compaction" || e.type == "context_edit") {
+      latest_invalidating_idx = i;
+    } else if (e.type == "message" && e.message && e.message->role == "assistant" &&
+               e.message->stop_reason != "aborted" && e.message->stop_reason != "error" &&
+               calculate_context_tokens(e.message->usage) > 0) {
+      last_valid_assistant_idx = i;
+    }
+  }
+
+  const auto sctx = session_build_context(session);
+  if (last_valid_assistant_idx && (!latest_invalidating_idx || *last_valid_assistant_idx > *latest_invalidating_idx)) {
+    return estimate_context_tokens(sctx.messages);
+  }
+  return std::accumulate(sctx.messages.begin(), sctx.messages.end(), std::int64_t{0},
                          [](std::int64_t acc, const AgentMessage& m) { return acc + estimate_message_tokens(m); });
 }
 
@@ -93,8 +134,7 @@ std::pair<SessionState, CompactionResult> compact_session(
     const CompactionSettings& settings,
     std::atomic<bool>* cancel_flag) {
   CompactionResult res;
-  const auto ctx = session_build_context(session);
-  res.tokens_before = estimate_context_tokens(ctx.messages);
+  res.tokens_before = estimate_session_context_tokens(session);
 
   const auto path = session_branch_path(session);
   if (path.empty()) {
@@ -185,6 +225,6 @@ std::pair<SessionState, CompactionResult> compact_session(
   res.success = true;
   res.summary = summary;
   res.first_kept_entry_id = first_kept_id;
-  res.estimated_tokens_after = estimate_context_tokens(session_build_context(session).messages);
+  res.estimated_tokens_after = estimate_session_context_tokens(session);
   return {std::move(session), res};
 }

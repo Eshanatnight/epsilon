@@ -1211,21 +1211,23 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         ? ftxui::hbox({std::move(transcript_core), render_scrollbar(scroll_ratio, static_cast<int>(transcript.size()), theme)}) | ftxui::flex
         : std::move(transcript_core);
 
-    const auto stats = session_get_stats(agent.session);
-    const auto sctx = session_build_context(agent.session);
+    const auto ctx_usage = agent_context_usage(agent);
     FooterView fview;
-    fview.cwd = agent.config.cwd;
+    {
+      std::lock_guard<std::mutex> lock(agent.state_mutex);
+      fview.cwd = agent.config.cwd;
+      fview.session_name = agent.session.session_name;
+      fview.provider = agent.model.provider;
+      fview.model_id = agent.model.id;
+      fview.model_reasoning = agent.model.reasoning;
+      fview.thinking_level = agent.thinking_level;
+    }
     fview.git_branch = git_branch;
-    fview.session_name = agent.session.session_name;
-    fview.tokens = stats.tokens;
-    fview.latest_cache_hit_rate = compute_latest_cache_hit_rate(sctx.messages);
-    fview.estimated_context_tokens = estimate_context_tokens(sctx.messages);
-    fview.context_window = agent.model.context_window;
+    fview.tokens = ctx_usage.session_tokens;
+    fview.latest_cache_hit_rate = ctx_usage.latest_cache_hit_rate;
+    fview.estimated_context_tokens = ctx_usage.tokens;
+    fview.context_window = ctx_usage.context_window;
     fview.auto_compaction = agent.config.auto_compaction;
-    fview.provider = agent.model.provider;
-    fview.model_id = agent.model.id;
-    fview.model_reasoning = agent.model.reasoning;
-    fview.thinking_level = agent.thinking_level;
     fview.attached_images = attached_images.size();
     auto footer = render_footer(fview, theme);
 

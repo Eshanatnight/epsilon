@@ -7,7 +7,9 @@
 #include <mutex>
 
 static void compute_usage_cost(const Model& m, Usage& u) {
-  u.total_tokens = u.input + u.output + u.cache_read + u.cache_write;
+  if (u.total_tokens == 0) {
+    u.total_tokens = u.input + u.output + u.cache_read + u.cache_write;
+  }
   u.cost = (static_cast<double>(u.input) * m.cost.input +
             static_cast<double>(u.output) * m.cost.output +
             static_cast<double>(u.cache_read) * m.cost.cache_read +
@@ -309,6 +311,7 @@ static AgentMessage stream_anthropic(const CompletionRequest& req, const StreamC
               out.usage.input = u.value("input_tokens", std::int64_t{0});
               out.usage.cache_read = u.value("cache_read_input_tokens", std::int64_t{0});
               out.usage.cache_write = u.value("cache_creation_input_tokens", std::int64_t{0});
+              if (cb.on_usage) cb.on_usage(out.usage);
             }
           } else if (type == "content_block_start") {
             const int idx = j.value("index", 0);
@@ -366,6 +369,7 @@ static AgentMessage stream_anthropic(const CompletionRequest& req, const StreamC
             }
             if (j.contains("usage") && j["usage"].is_object()) {
               out.usage.output = j["usage"].value("output_tokens", out.usage.output);
+              if (cb.on_usage) cb.on_usage(out.usage);
             }
           } else if (type == "error") {
             out.stop_reason = "error";
@@ -389,6 +393,8 @@ void process_openai_completions_sse_data(const std::string& data, OpenAIStreamSt
     if (j.contains("usage") && j["usage"].is_object()) {
       state.out.usage.input = j["usage"].value("prompt_tokens", std::int64_t{0});
       state.out.usage.output = j["usage"].value("completion_tokens", std::int64_t{0});
+      state.out.usage.total_tokens = j["usage"].value("total_tokens", std::int64_t{0});
+      if (cb.on_usage) cb.on_usage(state.out.usage);
     }
     if (!j.contains("choices") || !j["choices"].is_array() || j["choices"].empty()) return;
     const auto& ch = j["choices"][0];
@@ -492,6 +498,8 @@ void process_openai_responses_sse_data(
       if (resp.contains("usage") && resp["usage"].is_object()) {
         state.out.usage.input = resp["usage"].value("input_tokens", std::int64_t{0});
         state.out.usage.output = resp["usage"].value("output_tokens", std::int64_t{0});
+        state.out.usage.total_tokens = resp["usage"].value("total_tokens", std::int64_t{0});
+        if (cb.on_usage) cb.on_usage(state.out.usage);
       }
     } else if (type == "response.failed") {
       state.out.stop_reason = "error";
@@ -630,6 +638,8 @@ static AgentMessage stream_google(const CompletionRequest& req, const StreamCall
             out.usage.input = u.value("promptTokenCount", std::int64_t{0});
             out.usage.output = u.value("candidatesTokenCount", std::int64_t{0});
             out.usage.cache_read = u.value("cachedContentTokenCount", std::int64_t{0});
+            out.usage.total_tokens = u.value("totalTokenCount", std::int64_t{0});
+            if (cb.on_usage) cb.on_usage(out.usage);
           }
           if (!j.contains("candidates") || !j["candidates"].is_array() || j["candidates"].empty()) return;
           const auto& cand = j["candidates"][0];
@@ -1000,6 +1010,7 @@ static AgentMessage stream_bedrock_converse(const CompletionRequest& req, const 
       out.usage.output = j["usage"].value("outputTokens", std::int64_t{0});
       out.usage.cache_read = j["usage"].value("cacheReadInputTokens", std::int64_t{0});
       out.usage.cache_write = j["usage"].value("cacheWriteInputTokens", std::int64_t{0});
+      if (cb.on_usage) cb.on_usage(out.usage);
     }
   } catch (const std::exception& e) {
     return make_provider_error(req.model, e.what());

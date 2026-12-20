@@ -24,8 +24,10 @@ struct CompactionResult {
   std::string error;
 };
 
+std::int64_t calculate_context_tokens(const Usage& usage);
 std::int64_t estimate_message_tokens(const AgentMessage& msg);
 std::int64_t estimate_context_tokens(const std::vector<AgentMessage>& messages);
+std::int64_t estimate_session_context_tokens(const SessionState& session);
 bool should_compact(std::int64_t context_tokens, int context_window, const CompactionSettings& settings = {});
 std::string serialize_conversation(const std::vector<AgentMessage>& messages);
 

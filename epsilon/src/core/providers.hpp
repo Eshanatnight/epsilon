@@ -18,6 +18,7 @@ struct StreamCallbacks {
   std::function<void(int content_index, const std::string& id, const std::string& name)> on_toolcall_start;
   std::function<void(int content_index, const std::string& delta)> on_toolcall_delta;
   std::function<void(int content_index, const ContentBlock& tool_call)> on_toolcall_end;
+  std::function<void(const Usage& usage)> on_usage;
 };
 
 struct CompletionRequest {

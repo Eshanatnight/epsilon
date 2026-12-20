@@ -1622,3 +1622,148 @@ TEST_CASE("Context breakdown and /context formatting") {
   CHECK(report.find("3 messages") != std::string::npos);
   CHECK(report.find("Free space:") != std::string::npos);
 }
+
+TEST_CASE("Context tokens: calculate_context_tokens, estimate_context_tokens, and post-compaction invalidation") {
+  Usage u1{.input = 1000, .output = 200, .cache_read = 500, .cache_write = 100};
+  CHECK(calculate_context_tokens(u1) == 1800);
+  Usage u2{.input = 1000, .output = 200, .cache_read = 500, .total_tokens = 1200};
+  CHECK(calculate_context_tokens(u2) == 1200);
+
+  AgentMessage user1;
+  user1.role = "user";
+  user1.content.push_back({.type = "text", .text = "hello"});
+
+  AgentMessage asst_ok;
+  asst_ok.role = "assistant";
+  asst_ok.stop_reason = "stop";
+  asst_ok.usage = Usage{.input = 2000, .output = 100, .cache_read = 3000};
+  asst_ok.content.push_back({.type = "text", .text = "world"});
+
+  AgentMessage asst_err;
+  asst_err.role = "assistant";
+  asst_err.stop_reason = "error";
+  asst_err.usage = Usage{.input = 99999};
+
+  AgentMessage trailing_user;
+  trailing_user.role = "user";
+  trailing_user.content.push_back({.type = "text", .text = std::string(40, 'a')});
+
+  CHECK(estimate_context_tokens({user1, asst_ok, asst_err, trailing_user}) ==
+        5100 + estimate_message_tokens(asst_err) + estimate_message_tokens(trailing_user));
+
+  // Post-compaction invalidation: kept pre-compaction assistant usage must not be trusted.
+  TempDir tmp;
+  SessionState sess = session_create(tmp.path / "agent", tmp.path.string(), std::nullopt, false);
+  sess = session_append_message(std::move(sess), user1);
+  sess = session_append_message(std::move(sess), asst_ok);
+  CHECK(estimate_session_context_tokens(sess) == 5100);
+
+  const std::string kept_id = sess.leaf_id.value_or("");
+  sess = session_append_compaction(std::move(sess), "summary", kept_id, 5100);
+  const std::int64_t post_compact_est = estimate_session_context_tokens(sess);
+  CHECK(post_compact_est < 5100);
+
+  AgentMessage post_asst;
+  post_asst.role = "assistant";
+  post_asst.stop_reason = "stop";
+  post_asst.usage = Usage{.input = 800, .output = 50};
+  sess = session_append_message(std::move(sess), post_asst);
+  CHECK(estimate_session_context_tokens(sess) == 850);
+}
+
+TEST_CASE("Real-time LLM context usage updates during streaming") {
+  const std::string custom_api = "test-realtime-ctx-api";
+  std::atomic<bool> hold_stream{true};
+  std::atomic<bool> stream_entered{false};
+
+  providers_register_custom(custom_api, [&](const CompletionRequest& req, const StreamCallbacks& cb) {
+    if (cb.on_start) cb.on_start();
+    if (cb.on_usage) {
+      cb.on_usage(Usage{.input = 1000, .output = 0, .cache_read = 500, .cache_write = 0});
+    }
+    if (cb.on_text_start) cb.on_text_start(0);
+    if (cb.on_text_delta) cb.on_text_delta(0, std::string(40, 'x'));
+    stream_entered.store(true);
+    while (hold_stream.load()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    AgentMessage out;
+    out.role = "assistant";
+    out.api = req.model.api;
+    out.provider = req.model.provider;
+    out.model = req.model.id;
+    out.stop_reason = "stop";
+    out.content.push_back({.type = "text", .text = std::string(40, 'x')});
+    out.usage = Usage{.input = 1000, .output = 25, .cache_read = 500, .total_tokens = 1525};
+    if (cb.on_text_end) cb.on_text_end(0, std::string(40, 'x'));
+    if (cb.on_usage) cb.on_usage(out.usage);
+    return out;
+  });
+
+  TempDir tmp;
+  AgentConfig cfg;
+  cfg.agent_dir = tmp.path / "agent";
+  cfg.cwd = tmp.path.string();
+  cfg.auto_compaction = false;
+
+  AuthState auth = auth_set_runtime_key(AuthState{}, "testprov", "test-key");
+
+  auto agent = agent_create(
+      cfg,
+      auth,
+      ModelCatalog{},
+      session_create(cfg.agent_dir, cfg.cwd, std::nullopt, false),
+      McpState{},
+      ExtState{});
+  agent->model = Model{.id = "test-model", .name = "Test", .api = custom_api, .provider = "testprov", .context_window = 10000};
+
+  int usage_events = 0;
+  agent_add_listener(*agent, [&](const nlohmann::json& ev) {
+    if (ev.value("type", "") == "message_update" && ev.contains("assistantMessageEvent") &&
+        ev["assistantMessageEvent"].value("type", "") == "usage_update") {
+      ++usage_events;
+    }
+  });
+
+  std::thread t([&]() { agent_prompt(*agent, "hello"); });
+  while (!stream_entered.load()) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+
+  const ContextUsageSnapshot mid = agent_context_usage(*agent);
+  CHECK(mid.tokens == 1510); // 1000 input + 500 cache_read + 40/4 streaming output chars
+  CHECK(mid.context_window == 10000);
+  CHECK(mid.percent == doctest::Approx(15.1));
+  CHECK(mid.session_tokens.input == 1000);
+  CHECK(mid.session_tokens.output == 10);
+  CHECK(mid.session_tokens.cache_read == 500);
+  CHECK(mid.latest_cache_hit_rate == doctest::Approx(33.3333).epsilon(0.01));
+  CHECK(usage_events >= 1);
+
+  hold_stream.store(false);
+  t.join();
+  providers_unregister_custom(custom_api);
+
+  const ContextUsageSnapshot done = agent_context_usage(*agent);
+  CHECK(done.tokens == 1525);
+  CHECK(done.percent == doctest::Approx(15.25));
+  CHECK(done.session_tokens.output == 25);
+}
+
+TEST_CASE("OpenAI SSE usage emits on_usage callback") {
+  OpenAIStreamState st;
+  StreamCallbacks cb;
+  Usage captured;
+  int calls = 0;
+  cb.on_usage = [&](const Usage& u) {
+    captured = u;
+    ++calls;
+  };
+  process_openai_completions_sse_data(
+      R"({"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":30,"total_tokens":150}})",
+      st, cb);
+  CHECK(calls == 1);
+  CHECK(captured.input == 120);
+  CHECK(captured.output == 30);
+  CHECK(captured.total_tokens == 150);
+}

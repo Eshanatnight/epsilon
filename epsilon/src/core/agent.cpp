@@ -261,6 +261,66 @@ std::vector<RegisteredTool> agent_active_tools(AgentContext& ctx) {
   return filtered;
 }
 
+static double latest_cache_hit_rate_from_messages(const std::vector<AgentMessage>& messages) {
+  for (auto it = messages.rbegin(); it != messages.rend(); ++it) {
+    if (it->role != "assistant") continue;
+    const auto& u = it->usage;
+    const std::int64_t denom = u.input + u.cache_read;
+    if (denom > 0) {
+      return 100.0 * static_cast<double>(u.cache_read) / static_cast<double>(denom);
+    }
+  }
+  return -1.0;
+}
+
+ContextUsageSnapshot agent_context_usage(AgentContext& ctx) {
+  ContextUsageSnapshot out;
+  std::lock_guard<std::mutex> lock(ctx.state_mutex);
+
+  const auto sctx = session_build_context(ctx.session);
+  const auto stats = session_get_stats(ctx.session);
+  const std::int64_t base_tokens = estimate_session_context_tokens(ctx.session);
+
+  out.context_window = ctx.model.context_window;
+  out.session_tokens = stats.tokens;
+  out.latest_cache_hit_rate = latest_cache_hit_rate_from_messages(sctx.messages);
+
+  if (ctx.streaming.load() && (ctx.has_streaming_usage || ctx.streaming_output_chars > 0)) {
+    const std::int64_t streaming_out_est =
+        (ctx.streaming_output_chars > 0) ? std::max<std::int64_t>(1, (ctx.streaming_output_chars + 3) / 4) : 0;
+    const std::int64_t usage_tokens = ctx.has_streaming_usage ? calculate_context_tokens(ctx.streaming_usage) : 0;
+    if (usage_tokens > 0) {
+      const std::int64_t live_output = std::max(ctx.streaming_usage.output, streaming_out_est);
+      const std::int64_t extra_out = (live_output > ctx.streaming_usage.output) ? (live_output - ctx.streaming_usage.output) : 0;
+      const std::int64_t live_total = usage_tokens + extra_out;
+      out.tokens = live_total;
+
+      out.session_tokens.input += ctx.streaming_usage.input;
+      out.session_tokens.output += live_output;
+      out.session_tokens.cache_read += ctx.streaming_usage.cache_read;
+      out.session_tokens.cache_write += ctx.streaming_usage.cache_write;
+      out.session_tokens.total_tokens += live_total;
+      out.session_tokens.cost += ctx.streaming_usage.cost;
+
+      const std::int64_t denom = ctx.streaming_usage.input + ctx.streaming_usage.cache_read;
+      if (denom > 0) {
+        out.latest_cache_hit_rate = 100.0 * static_cast<double>(ctx.streaming_usage.cache_read) / static_cast<double>(denom);
+      }
+    } else {
+      out.tokens = base_tokens + streaming_out_est;
+      out.session_tokens.output += streaming_out_est;
+      out.session_tokens.total_tokens += streaming_out_est;
+    }
+  } else {
+    out.tokens = base_tokens;
+  }
+
+  out.percent = out.context_window > 0
+                    ? (100.0 * static_cast<double>(out.tokens) / static_cast<double>(out.context_window))
+                    : 0.0;
+  return out;
+}
+
 ContextBreakdown agent_context_breakdown(AgentContext& ctx) {
   ContextBreakdown b;
   {
@@ -554,8 +614,13 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
     }
     ++turn_index;
 
+    std::int64_t current_context_tokens = 0;
+    {
+      std::lock_guard<std::mutex> lock(ctx.state_mutex);
+      current_context_tokens = estimate_session_context_tokens(ctx.session);
+    }
     if (ctx.config.auto_compaction && cur_model.api != "acp" &&
-        should_compact(estimate_context_tokens(sctx.messages), cur_model.context_window)) {
+        should_compact(current_context_tokens, cur_model.context_window)) {
       agent_emit_event(ctx, {{"type", "compaction_start"}, {"reason", "threshold"}});
       SessionState sess_copy;
       { std::lock_guard<std::mutex> lock(ctx.state_mutex); sess_copy = ctx.session; }
@@ -578,14 +643,55 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
     StreamCallbacks cb;
     cb.on_start = [&]() { agent_emit_event(ctx, {{"type", "message_start"}, {"message", agent_message_to_json(placeholder)}}); };
     cb.on_text_start = [&](int idx) { agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "text_start"}, {"contentIndex", idx}}}}); };
-    cb.on_text_delta = [&](int idx, const std::string& d) { agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "text_delta"}, {"contentIndex", idx}, {"delta", d}}}}); };
+    cb.on_text_delta = [&](int idx, const std::string& d) {
+      {
+        std::lock_guard<std::mutex> lock(ctx.state_mutex);
+        ctx.streaming_output_chars += static_cast<std::int64_t>(d.size());
+      }
+      agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "text_delta"}, {"contentIndex", idx}, {"delta", d}}}});
+    };
     cb.on_text_end = [&](int idx, const std::string& c) { agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "text_end"}, {"contentIndex", idx}, {"content", c}}}}); };
     cb.on_thinking_start = [&](int idx) { agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "thinking_start"}, {"contentIndex", idx}}}}); };
-    cb.on_thinking_delta = [&](int idx, const std::string& d) { agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "thinking_delta"}, {"contentIndex", idx}, {"delta", d}}}}); };
+    cb.on_thinking_delta = [&](int idx, const std::string& d) {
+      {
+        std::lock_guard<std::mutex> lock(ctx.state_mutex);
+        ctx.streaming_output_chars += static_cast<std::int64_t>(d.size());
+      }
+      agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "thinking_delta"}, {"contentIndex", idx}, {"delta", d}}}});
+    };
     cb.on_thinking_end = [&](int idx, const std::string& c) { agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "thinking_end"}, {"contentIndex", idx}, {"content", c}}}}); };
-    cb.on_toolcall_start = [&](int idx, const std::string& id, const std::string& name) { agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "toolcall_start"}, {"contentIndex", idx}, {"id", id}, {"toolName", name}}}}); };
-    cb.on_toolcall_delta = [&](int idx, const std::string& d) { agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "toolcall_delta"}, {"contentIndex", idx}, {"delta", d}}}}); };
+    cb.on_toolcall_start = [&](int idx, const std::string& id, const std::string& name) {
+      {
+        std::lock_guard<std::mutex> lock(ctx.state_mutex);
+        ctx.streaming_output_chars += static_cast<std::int64_t>(name.size());
+      }
+      agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "toolcall_start"}, {"contentIndex", idx}, {"id", id}, {"toolName", name}}}});
+    };
+    cb.on_toolcall_delta = [&](int idx, const std::string& d) {
+      {
+        std::lock_guard<std::mutex> lock(ctx.state_mutex);
+        ctx.streaming_output_chars += static_cast<std::int64_t>(d.size());
+      }
+      agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "toolcall_delta"}, {"contentIndex", idx}, {"delta", d}}}});
+    };
     cb.on_toolcall_end = [&](int idx, const ContentBlock& tc) { agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "toolcall_end"}, {"contentIndex", idx}, {"toolCall", content_block_to_json(tc)}}}}); };
+    cb.on_usage = [&](const Usage& u) {
+      Usage computed = u;
+      if (computed.total_tokens == 0) {
+        computed.total_tokens = computed.input + computed.output + computed.cache_read + computed.cache_write;
+      }
+      computed.cost = (static_cast<double>(computed.input) * cur_model.cost.input +
+                       static_cast<double>(computed.output) * cur_model.cost.output +
+                       static_cast<double>(computed.cache_read) * cur_model.cost.cache_read +
+                       static_cast<double>(computed.cache_write) * cur_model.cost.cache_write) /
+                      1000000.0;
+      {
+        std::lock_guard<std::mutex> lock(ctx.state_mutex);
+        ctx.has_streaming_usage = true;
+        ctx.streaming_usage = computed;
+      }
+      agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "usage_update"}, {"usage", usage_to_json(computed)}}}});
+    };
 
     AgentMessage assistant_msg;
     const auto tools_list = agent_active_tools(ctx);
@@ -619,6 +725,12 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
       req.cancel_flag = &ctx.cancel_flag;
 
       for (int attempt = 0; attempt <= (ctx.config.auto_retry ? ctx.config.max_retries : 0); ++attempt) {
+        {
+          std::lock_guard<std::mutex> lock(ctx.state_mutex);
+          ctx.has_streaming_usage = false;
+          ctx.streaming_usage = Usage{};
+          ctx.streaming_output_chars = 0;
+        }
         assistant_msg = stream_completion(req, cb);
         if (assistant_msg.stop_reason != "error" || ctx.cancel_flag.load() || !ctx.config.auto_retry || attempt >= ctx.config.max_retries) break;
         const int base_ms = std::max(100, ctx.config.settings.retry.base_delay_ms);
@@ -635,6 +747,9 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
     {
       std::lock_guard<std::mutex> lock(ctx.state_mutex);
       ctx.session = session_append_message(std::move(ctx.session), assistant_msg);
+      ctx.has_streaming_usage = false;
+      ctx.streaming_usage = Usage{};
+      ctx.streaming_output_chars = 0;
     }
     run_messages.push_back(assistant_msg);
     agent_emit_event(ctx, {{"type", "message_end"}, {"message", agent_message_to_json(assistant_msg)}});

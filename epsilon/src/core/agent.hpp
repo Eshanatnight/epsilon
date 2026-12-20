@@ -72,6 +72,9 @@ struct AgentContext {
   ~AgentContext();
 
   std::mutex state_mutex;
+  bool has_streaming_usage = false;
+  Usage streaming_usage;
+  std::int64_t streaming_output_chars = 0;
   std::deque<QueuedMsg> steering_queue;
   std::deque<QueuedMsg> follow_up_queue;
 
@@ -136,6 +139,15 @@ struct ContextBreakdown {
   }
 };
 
+struct ContextUsageSnapshot {
+  std::int64_t tokens = 0;
+  std::int64_t context_window = 0;
+  double percent = 0.0;
+  Usage session_tokens;
+  double latest_cache_hit_rate = -1.0;
+};
+
+ContextUsageSnapshot agent_context_usage(AgentContext& ctx);
 ContextBreakdown agent_context_breakdown(AgentContext& ctx);
 std::string format_context_breakdown(const ContextBreakdown& b, const std::string& cwd = "");
 
