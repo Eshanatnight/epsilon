@@ -111,6 +111,7 @@ struct PickerView {
   bool show_search = true;
 };
 
+double compute_latest_cache_hit_rate(const std::vector<AgentMessage>& messages);
 ftxui::Element render_footer(const FooterView& view, const Theme& theme);
 ftxui::Element render_inline_autocomplete(
     const std::vector<PickerItem>& items,

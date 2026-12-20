@@ -956,6 +956,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     fview.git_branch = git_branch;
     fview.session_name = agent.session.session_name;
     fview.tokens = stats.tokens;
+    fview.latest_cache_hit_rate = compute_latest_cache_hit_rate(sctx.messages);
     fview.estimated_context_tokens = estimate_context_tokens(sctx.messages);
     fview.context_window = agent.model.context_window;
     fview.auto_compaction = agent.config.auto_compaction;

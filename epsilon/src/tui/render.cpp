@@ -999,6 +999,18 @@ ftxui::Element render_editor_box(
   });
 }
 
+double compute_latest_cache_hit_rate(const std::vector<AgentMessage>& messages) {
+  for (auto it = messages.rbegin(); it != messages.rend(); ++it) {
+    if (it->role != "assistant") continue;
+    const auto& u = it->usage;
+    const std::int64_t denom = u.input + u.cache_read;
+    if (denom > 0) {
+      return 100.0 * static_cast<double>(u.cache_read) / static_cast<double>(denom);
+    }
+  }
+  return -1.0;
+}
+
 ftxui::Element render_footer(const FooterView& view, const Theme& theme) {
   const auto dim_col = to_ftxui_color(theme, "dim");
 

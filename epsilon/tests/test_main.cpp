@@ -783,3 +783,21 @@ TEST_CASE("Settings: global + project override, trust gating, and patching") {
   CHECK(patched.tui_mode == TuiMode::Regular);
   CHECK(patched.default_provider == "anthropic");
 }
+
+TEST_CASE("Footer latest cache hit rate calculation and rendering") {
+  std::vector<AgentMessage> msgs;
+  CHECK(compute_latest_cache_hit_rate(msgs) == doctest::Approx(-1.0));
+
+  AgentMessage a1;
+  a1.role = "assistant";
+  a1.usage = Usage{.input = 250, .output = 50, .cache_read = 750};
+  msgs.push_back(a1);
+  CHECK(compute_latest_cache_hit_rate(msgs) == doctest::Approx(75.0));
+
+  FooterView fv;
+  fv.cwd = "/tmp/demo";
+  fv.tokens = a1.usage;
+  fv.latest_cache_hit_rate = compute_latest_cache_hit_rate(msgs);
+  const std::string out = render_element_to_string(render_footer(fv, theme_builtin_dark()), 120, 4);
+  CHECK(out.find("CH75.0%") != std::string::npos);
+}
