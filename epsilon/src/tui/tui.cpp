@@ -155,6 +155,62 @@ static void populate_tool_call_item(
   }
 }
 
+std::vector<TranscriptItem> build_transcript_from_session(const SessionState& session, const std::string& cwd) {
+  std::vector<TranscriptItem> out;
+  const auto ctx = session_build_context(session);
+  std::unordered_map<std::string, std::pair<std::string, nlohmann::json>> tool_calls_by_id;
+  for (const auto& m : ctx.messages) {
+    if (m.role == "user") {
+      out.push_back(TranscriptItem{.role = "user", .title = "You", .text = message_plain_text(m)});
+    } else if (m.role == "assistant") {
+      std::string think;
+      for (const auto& b : m.content) {
+        if (b.type == "thinking") think += b.thinking;
+        else if (b.type == "toolCall" && !b.id.empty()) tool_calls_by_id[b.id] = {b.name, b.arguments};
+      }
+      out.push_back(TranscriptItem{
+          .role = "assistant",
+          .title = m.model.empty() ? "Assistant" : m.model,
+          .text = message_plain_text(m),
+          .thinking = think,
+      });
+    } else if (m.role == "toolResult") {
+      TranscriptItem ti;
+      ti.role = "tool";
+      ti.title = m.tool_name;
+      ti.tool_name = m.tool_name;
+      ti.is_error = m.is_error;
+      if (auto it = tool_calls_by_id.find(m.tool_call_id); it != tool_calls_by_id.end()) {
+        populate_tool_call_item(ti, m.tool_name, it->second.second, cwd);
+      }
+      if (m.tool_name == "write" && !m.is_error && !ti.text.empty()) {
+        // Keep the written file content populated from toolCall args.
+      } else {
+        ti.text = tool_result_plain_text({m.content, m.details, m.is_error});
+      }
+      if (m.tool_name == "edit" && !m.is_error && m.details.is_object()) {
+        if (m.details.contains("diff") && m.details["diff"].is_string()) {
+          ti.text = m.details["diff"].get<std::string>();
+        }
+        if (m.details.contains("firstChangedLine") && m.details["firstChangedLine"].is_number_integer()) {
+          ti.tool_range = ":" + std::to_string(m.details["firstChangedLine"].get<int>());
+        }
+      }
+      out.push_back(std::move(ti));
+    } else if (m.role == "bashExecution") {
+      TranscriptItem ti;
+      ti.role = "bash";
+      ti.title = "$ " + m.command;
+      ti.text = m.output;
+      ti.exclude_from_context = m.exclude_from_context;
+      out.push_back(std::move(ti));
+    } else if (m.role == "compactionSummary") {
+      out.push_back({"system", "Compaction Summary", m.summary, "", "", "", "", false, false, false, 0, -1, std::nullopt});
+    }
+  }
+  return out;
+}
+
 bool dispatch_input_event(const ftxui::Component& input, const ftxui::Event& ev, const KeybindingMap& kb) {
   const std::string key_spec = ftxui_event_to_key_spec(ev);
   if (!key_spec.empty() && keybindings_match(kb, "tui.editor.cursorWordLeft", key_spec)) {
@@ -363,59 +419,24 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     screen.PostEvent(ftxui::Event::Custom);
   };
 
-  {
-    const auto ctx = session_build_context(agent.session);
-    std::unordered_map<std::string, std::pair<std::string, nlohmann::json>> tool_calls_by_id;
-    for (const auto& m : ctx.messages) {
-      if (m.role == "user") {
-        transcript.push_back(TranscriptItem{.role = "user", .title = "You", .text = message_plain_text(m)});
-      } else if (m.role == "assistant") {
-        std::string think;
-        for (const auto& b : m.content) {
-          if (b.type == "thinking") think += b.thinking;
-          else if (b.type == "toolCall" && !b.id.empty()) tool_calls_by_id[b.id] = {b.name, b.arguments};
-        }
-        transcript.push_back(TranscriptItem{
-            .role = "assistant",
-            .title = m.model.empty() ? "Assistant" : m.model,
-            .text = message_plain_text(m),
-            .thinking = think,
-        });
-      } else if (m.role == "toolResult") {
-        TranscriptItem ti;
-        ti.role = "tool";
-        ti.title = m.tool_name;
-        ti.tool_name = m.tool_name;
-        ti.is_error = m.is_error;
-        if (auto it = tool_calls_by_id.find(m.tool_call_id); it != tool_calls_by_id.end()) {
-          populate_tool_call_item(ti, m.tool_name, it->second.second, agent.config.cwd);
-        }
-        if (m.tool_name == "write" && !m.is_error && !ti.text.empty()) {
-          // Keep the written file content populated from toolCall args.
-        } else {
-          ti.text = tool_result_plain_text({m.content, m.details, m.is_error});
-        }
-        if (m.tool_name == "edit" && !m.is_error && m.details.is_object()) {
-          if (m.details.contains("diff") && m.details["diff"].is_string()) {
-            ti.text = m.details["diff"].get<std::string>();
-          }
-          if (m.details.contains("firstChangedLine") && m.details["firstChangedLine"].is_number_integer()) {
-            ti.tool_range = ":" + std::to_string(m.details["firstChangedLine"].get<int>());
-          }
-        }
-        transcript.push_back(std::move(ti));
-      } else if (m.role == "bashExecution") {
-        TranscriptItem ti;
-        ti.role = "bash";
-        ti.title = "$ " + m.command;
-        ti.text = m.output;
-        ti.exclude_from_context = m.exclude_from_context;
-        transcript.push_back(std::move(ti));
-      } else if (m.role == "compactionSummary") {
-        transcript.push_back({"system", "Compaction Summary", m.summary, "", "", "", "", false, false, false, 0, -1, std::nullopt});
-      }
+  auto refresh_transcript_from_session = [&]() {
+    SessionState sess_copy;
+    {
+      std::lock_guard<std::mutex> lock(agent.state_mutex);
+      sess_copy = agent.session;
     }
-  }
+    auto items = build_transcript_from_session(sess_copy, agent.config.cwd);
+    {
+      std::lock_guard<std::mutex> lock(ui_mutex);
+      transcript = std::move(items);
+      auto_follow = true;
+      scroll_ratio = 1.0f;
+    }
+    update_terminal_title();
+    screen.PostEvent(ftxui::Event::Custom);
+  };
+
+  refresh_transcript_from_session();
 
   std::atomic<int> spinner_frame{0};
   std::atomic<bool> spinner_stop{false};
@@ -848,9 +869,17 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         }
         open_picker("Resume Session", "", std::move(items), [&](const std::string& path) {
           if (auto loaded = session_load_file(agent.config.agent_dir, path, agent.session.persist)) {
-            std::lock_guard<std::mutex> lock(agent.state_mutex);
-            agent.session = std::move(*loaded);
-            add_system_msg("Resumed session: " + agent.session.header.id);
+            agent_abort(agent);
+            if (agent_thread.joinable()) agent_thread.join();
+            if (agent.config.use_acp) acp_reset_session(agent.acp);
+            std::string resumed_id;
+            {
+              std::lock_guard<std::mutex> lock(agent.state_mutex);
+              agent.session = std::move(*loaded);
+              resumed_id = agent.session.header.id;
+            }
+            refresh_transcript_from_session();
+            add_system_msg("Resumed session: " + resumed_id);
           }
         });
       }
@@ -865,10 +894,16 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           items.push_back(PickerItem{.value = eid, .primary = eid, .secondary = txt.substr(0, 56)});
         }
         open_picker("Fork From Message", "", std::move(items), [&](const std::string& eid) {
-          std::lock_guard<std::mutex> lock(agent.state_mutex);
-          if (auto res = session_fork_from(agent.session, eid)) {
-            agent.session = std::move(res->first);
-            editor_text = res->second;
+          std::optional<std::pair<SessionState, std::string>> forked;
+          {
+            std::lock_guard<std::mutex> lock(agent.state_mutex);
+            forked = session_fork_from(agent.session, eid);
+            if (forked) agent.session = std::move(forked->first);
+          }
+          if (forked) {
+            if (agent.config.use_acp) acp_reset_session(agent.acp);
+            editor_text = forked->second;
+            refresh_transcript_from_session();
             add_system_msg("Forked into new session: " + agent.session.header.id);
           }
         });
@@ -1031,10 +1066,18 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
             std::string("Filter: ") + kTreeFilters[*filter_idx_ptr] + " · Tab to cycle filter · Enter to branch",
             std::move(items),
             [&](const std::string& eid) {
-              std::lock_guard<std::mutex> lock(agent.state_mutex);
-              auto [next_sess, ok] = session_branch_to(std::move(agent.session), eid);
-              agent.session = std::move(next_sess);
-              if (ok) add_system_msg("Branched to entry " + eid);
+              bool ok = false;
+              {
+                std::lock_guard<std::mutex> lock(agent.state_mutex);
+                auto [next_sess, branched] = session_branch_to(std::move(agent.session), eid);
+                agent.session = std::move(next_sess);
+                ok = branched;
+              }
+              if (ok) {
+                if (agent.config.use_acp) acp_reset_session(agent.acp);
+                refresh_transcript_from_session();
+                add_system_msg("Branched to entry " + eid);
+              }
             },
             true,
             0,
@@ -1619,14 +1662,15 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       return true;
     }
     if (ev.is_mouse()) {
+      constexpr float kWheelScrollStep = 0.02f;
       if (ev.mouse().button == ftxui::Mouse::WheelUp) {
         auto_follow = false;
-        scroll_ratio = std::max(0.0f, scroll_ratio - 0.08f);
+        scroll_ratio = std::max(0.0f, scroll_ratio - kWheelScrollStep);
         return true;
       }
       if (ev.mouse().button == ftxui::Mouse::WheelDown) {
-        scroll_ratio = std::min(1.0f, scroll_ratio + 0.08f);
-        if (scroll_ratio >= 0.99f) { scroll_ratio = 1.0f; auto_follow = true; }
+        scroll_ratio = std::min(1.0f, scroll_ratio + kWheelScrollStep);
+        if (scroll_ratio >= 0.995f) { scroll_ratio = 1.0f; auto_follow = true; }
         return true;
       }
       if (ev.mouse().button == ftxui::Mouse::Left && ev.mouse().motion == ftxui::Mouse::Pressed) {

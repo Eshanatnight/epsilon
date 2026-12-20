@@ -300,6 +300,27 @@ TEST_CASE("TUI pure renderers match epsilon layout") {
         80, 4);
     CHECK(ed_compacting.find("⠙ Auto-compacting context... (esc to interrupt)") != std::string::npos);
 
+    TempDir rtmp;
+    SessionState resumed = session_create(rtmp.path, rtmp.path.string(), std::nullopt, false);
+    AgentMessage u1;
+    u1.role = "user";
+    u1.content.push_back({.type = "text", .text = "First question"});
+    resumed = session_append_message(std::move(resumed), u1);
+    AgentMessage a1;
+    a1.role = "assistant";
+    a1.model = "claude-sonnet-4-5";
+    a1.content.push_back({.type = "thinking", .thinking = "reasoning"});
+    a1.content.push_back({.type = "text", .text = "First answer"});
+    resumed = session_append_message(std::move(resumed), a1);
+    const auto rebuilt = build_transcript_from_session(resumed, rtmp.path.string());
+    REQUIRE(rebuilt.size() == 2);
+    CHECK(rebuilt[0].role == "user");
+    CHECK(rebuilt[0].text == "First question");
+    CHECK(rebuilt[1].role == "assistant");
+    CHECK(rebuilt[1].title == "claude-sonnet-4-5");
+    CHECK(rebuilt[1].thinking == "reasoning");
+    CHECK(rebuilt[1].text == "First answer");
+
     FooterView fv;
     fv.cwd = "/tmp/demo";
     fv.git_branch = "main";
