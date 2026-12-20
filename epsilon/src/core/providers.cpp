@@ -379,6 +379,150 @@ static AgentMessage stream_anthropic(const CompletionRequest& req, const StreamC
   return out;
 }
 
+void process_openai_completions_sse_data(const std::string& data, OpenAIStreamState& state, const StreamCallbacks& cb) {
+  if (data.empty() || data == "[DONE]") return;
+  try {
+    const auto j = nlohmann::json::parse(data);
+    if (!state.started) { state.started = true; if (cb.on_start) cb.on_start(); }
+    if (j.contains("usage") && j["usage"].is_object()) {
+      state.out.usage.input = j["usage"].value("prompt_tokens", std::int64_t{0});
+      state.out.usage.output = j["usage"].value("completion_tokens", std::int64_t{0});
+    }
+    if (!j.contains("choices") || !j["choices"].is_array() || j["choices"].empty()) return;
+    const auto& ch = j["choices"][0];
+    if (ch.contains("delta") && ch["delta"].is_object()) {
+      const auto& d = ch["delta"];
+      std::string think_delta;
+      if (d.contains("reasoning_content") && d["reasoning_content"].is_string()) {
+        think_delta = d["reasoning_content"].get<std::string>();
+      } else if (d.contains("reasoning") && d["reasoning"].is_string()) {
+        think_delta = d["reasoning"].get<std::string>();
+      }
+      if (!think_delta.empty()) {
+        if (!state.think_started) { state.think_started = true; if (cb.on_thinking_start) cb.on_thinking_start(0); }
+        state.acc_think += think_delta;
+        if (cb.on_thinking_delta) cb.on_thinking_delta(0, think_delta);
+      }
+      if (d.contains("content") && d["content"].is_string()) {
+        const std::string t = d["content"].get<std::string>();
+        if (state.think_started && !state.think_ended) {
+          state.think_ended = true;
+          if (cb.on_thinking_end) cb.on_thinking_end(0, state.acc_think);
+        }
+        if (!state.text_started) { state.text_started = true; if (cb.on_text_start) cb.on_text_start(0); }
+        state.acc_text += t;
+        if (cb.on_text_delta) cb.on_text_delta(0, t);
+      }
+      if (d.contains("tool_calls") && d["tool_calls"].is_array()) {
+        for (const auto& tc : d["tool_calls"]) {
+          const int idx = tc.value("index", 0);
+          auto& st = state.tool_calls[idx];
+          if (tc.contains("id") && tc["id"].is_string()) st.id = tc["id"].get<std::string>();
+          if (tc.contains("function") && tc["function"].is_object()) {
+            const auto& fn = tc["function"];
+            if (fn.contains("name") && fn["name"].is_string()) st.name += fn["name"].get<std::string>();
+            if (!st.started && !st.name.empty()) {
+              st.started = true;
+              if (st.id.empty()) st.id = generate_short_id();
+              if (cb.on_toolcall_start) cb.on_toolcall_start(idx + 1, st.id, st.name);
+            }
+            if (fn.contains("arguments") && fn["arguments"].is_string()) {
+              const std::string frag = fn["arguments"].get<std::string>();
+              st.args_str += frag;
+              if (cb.on_toolcall_delta) cb.on_toolcall_delta(idx + 1, frag);
+            }
+          }
+        }
+      }
+    }
+    if (ch.contains("finish_reason") && ch["finish_reason"].is_string()) {
+      const std::string fr = ch["finish_reason"].get<std::string>();
+      state.out.stop_reason = (fr == "tool_calls") ? "toolUse" : (fr == "length" ? "length" : "stop");
+    }
+  } catch (...) {}
+}
+
+void process_openai_responses_sse_data(
+    const std::string& event_type,
+    const std::string& data,
+    OpenAIStreamState& state,
+    const StreamCallbacks& cb) {
+  if (data.empty() || data == "[DONE]") return;
+  try {
+    const auto j = nlohmann::json::parse(data);
+    const std::string type = j.value("type", event_type);
+    if (!state.started) { state.started = true; if (cb.on_start) cb.on_start(); }
+    if (type == "response.reasoning_summary_text.delta" || type == "response.reasoning_text.delta") {
+      const std::string d = j.value("delta", "");
+      if (!d.empty()) {
+        if (!state.think_started) { state.think_started = true; if (cb.on_thinking_start) cb.on_thinking_start(0); }
+        state.acc_think += d;
+        if (cb.on_thinking_delta) cb.on_thinking_delta(0, d);
+      }
+    } else if (type == "response.reasoning_summary_text.done" || type == "response.reasoning_text.done") {
+      if (state.think_started && !state.think_ended) {
+        state.think_ended = true;
+        if (cb.on_thinking_end) cb.on_thinking_end(0, state.acc_think);
+      }
+    } else if (type == "response.output_text.delta") {
+      const std::string d = j.value("delta", "");
+      if (!state.text_started) { state.text_started = true; if (cb.on_text_start) cb.on_text_start(0); }
+      state.acc_text += d;
+      if (cb.on_text_delta) cb.on_text_delta(0, d);
+    } else if (type == "response.output_item.added" && j.contains("item")) {
+      const auto& item = j["item"];
+      const int idx = j.value("output_index", 0);
+      if (item.value("type", "") == "function_call") {
+        OpenAIStreamState::TcState st{.id = item.value("call_id", generate_short_id()), .name = item.value("name", ""), .started = true};
+        state.tool_calls[idx] = st;
+        if (cb.on_toolcall_start) cb.on_toolcall_start(idx, st.id, st.name);
+      }
+    } else if (type == "response.function_call_arguments.delta") {
+      const int idx = j.value("output_index", 0);
+      const std::string d = j.value("delta", "");
+      state.tool_calls[idx].args_str += d;
+      if (cb.on_toolcall_delta) cb.on_toolcall_delta(idx, d);
+    } else if (type == "response.function_call_arguments.done") {
+      const int idx = j.value("output_index", 0);
+      if (j.contains("arguments") && j["arguments"].is_string()) state.tool_calls[idx].args_str = j["arguments"].get<std::string>();
+    } else if (type == "response.completed" && j.contains("response")) {
+      const auto& resp = j["response"];
+      if (resp.contains("usage") && resp["usage"].is_object()) {
+        state.out.usage.input = resp["usage"].value("input_tokens", std::int64_t{0});
+        state.out.usage.output = resp["usage"].value("output_tokens", std::int64_t{0});
+      }
+    } else if (type == "response.failed") {
+      state.out.stop_reason = "error";
+      state.out.error_message = j.dump();
+    }
+  } catch (...) {}
+}
+
+void finalize_openai_stream_state(const Model& model, OpenAIStreamState& state, const StreamCallbacks& cb) {
+  if (state.think_started) {
+    if (!state.think_ended) {
+      state.think_ended = true;
+      if (cb.on_thinking_end) cb.on_thinking_end(0, state.acc_think);
+    }
+    state.out.content.push_back({.type = "thinking", .thinking = state.acc_think});
+  }
+  if (state.text_started) {
+    state.out.content.push_back({.type = "text", .text = state.acc_text});
+    if (cb.on_text_end) cb.on_text_end(0, state.acc_text);
+  }
+  if (!state.tool_calls.empty()) {
+    if (model.api == "openai-responses") state.out.stop_reason = "toolUse";
+    for (const auto& [idx, st] : state.tool_calls) {
+      nlohmann::json args = nlohmann::json::object();
+      if (!st.args_str.empty()) { try { args = nlohmann::json::parse(st.args_str); } catch (...) {} }
+      ContentBlock b{.type = "toolCall", .id = st.id, .name = st.name, .arguments = args};
+      state.out.content.push_back(b);
+      if (cb.on_toolcall_end) cb.on_toolcall_end(idx + (model.api == "openai-completions" ? 1 : 0), b);
+    }
+  }
+  compute_usage_cost(model, state.out.usage);
+}
+
 static AgentMessage stream_openai_completions(const CompletionRequest& req, const StreamCallbacks& cb) {
   std::string base = req.model.base_url.empty() ? "https://api.openai.com/v1" : req.model.base_url;
   if (base.back() == '/') base.pop_back();
@@ -388,85 +532,26 @@ static AgentMessage stream_openai_completions(const CompletionRequest& req, cons
   headers["Content-Type"] = "application/json";
   headers["Authorization"] = "Bearer " + req.api_key;
 
-  AgentMessage out;
-  out.role = "assistant";
-  out.api = req.model.api;
-  out.provider = req.model.provider;
-  out.model = req.model.id;
-  out.timestamp = now_ms();
-  out.thinking_level = req.thinking_level;
-  out.stop_reason = "stop";
-
-  bool started = false, text_started = false;
-  std::string acc_text;
-  struct TcState { std::string id, name, args_str; bool started = false; };
-  std::map<int, TcState> tool_calls;
+  OpenAIStreamState state;
+  state.out.role = "assistant";
+  state.out.api = req.model.api;
+  state.out.provider = req.model.provider;
+  state.out.model = req.model.id;
+  state.out.timestamp = now_ms();
+  state.out.thinking_level = req.thinking_level;
+  state.out.stop_reason = "stop";
 
   std::string err;
   const long status = http_stream_sse(
       url, headers, build_openai_completions_payload(req).dump(),
-      [&](const SseEvent& ev) {
-        if (ev.data.empty() || ev.data == "[DONE]") return;
-        try {
-          const auto j = nlohmann::json::parse(ev.data);
-          if (!started) { started = true; if (cb.on_start) cb.on_start(); }
-          if (j.contains("usage") && j["usage"].is_object()) {
-            out.usage.input = j["usage"].value("prompt_tokens", std::int64_t{0});
-            out.usage.output = j["usage"].value("completion_tokens", std::int64_t{0});
-          }
-          if (!j.contains("choices") || !j["choices"].is_array() || j["choices"].empty()) return;
-          const auto& ch = j["choices"][0];
-          if (ch.contains("delta") && ch["delta"].is_object()) {
-            const auto& d = ch["delta"];
-            if (d.contains("content") && d["content"].is_string()) {
-              const std::string t = d["content"].get<std::string>();
-              if (!text_started) { text_started = true; if (cb.on_text_start) cb.on_text_start(0); }
-              acc_text += t;
-              if (cb.on_text_delta) cb.on_text_delta(0, t);
-            }
-            if (d.contains("tool_calls") && d["tool_calls"].is_array()) {
-              for (const auto& tc : d["tool_calls"]) {
-                const int idx = tc.value("index", 0);
-                auto& st = tool_calls[idx];
-                if (tc.contains("id") && tc["id"].is_string()) st.id = tc["id"].get<std::string>();
-                if (tc.contains("function") && tc["function"].is_object()) {
-                  const auto& fn = tc["function"];
-                  if (fn.contains("name") && fn["name"].is_string()) st.name += fn["name"].get<std::string>();
-                  if (!st.started && !st.name.empty()) {
-                    st.started = true;
-                    if (st.id.empty()) st.id = generate_short_id();
-                    if (cb.on_toolcall_start) cb.on_toolcall_start(idx + 1, st.id, st.name);
-                  }
-                  if (fn.contains("arguments") && fn["arguments"].is_string()) {
-                    const std::string frag = fn["arguments"].get<std::string>();
-                    st.args_str += frag;
-                    if (cb.on_toolcall_delta) cb.on_toolcall_delta(idx + 1, frag);
-                  }
-                }
-              }
-            }
-          }
-          if (ch.contains("finish_reason") && ch["finish_reason"].is_string()) {
-            const std::string fr = ch["finish_reason"].get<std::string>();
-            out.stop_reason = (fr == "tool_calls") ? "toolUse" : (fr == "length" ? "length" : "stop");
-          }
-        } catch (...) {}
-      },
+      [&](const SseEvent& ev) { process_openai_completions_sse_data(ev.data, state, cb); },
       err, req.cancel_flag);
 
   if (req.cancel_flag && req.cancel_flag->load()) return make_provider_error(req.model, "Aborted", true);
   if (!err.empty() || status >= 400) return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
 
-  if (text_started) { out.content.push_back({.type = "text", .text = acc_text}); if (cb.on_text_end) cb.on_text_end(0, acc_text); }
-  for (const auto& [idx, st] : tool_calls) {
-    nlohmann::json args = nlohmann::json::object();
-    if (!st.args_str.empty()) { try { args = nlohmann::json::parse(st.args_str); } catch (...) {} }
-    ContentBlock b{.type = "toolCall", .id = st.id, .name = st.name, .arguments = args};
-    out.content.push_back(b);
-    if (cb.on_toolcall_end) cb.on_toolcall_end(idx + 1, b);
-  }
-  compute_usage_cost(req.model, out.usage);
-  return out;
+  finalize_openai_stream_state(req.model, state, cb);
+  return state.out;
 }
 
 static AgentMessage stream_openai_responses(const CompletionRequest& req, const StreamCallbacks& cb) {
@@ -478,80 +563,26 @@ static AgentMessage stream_openai_responses(const CompletionRequest& req, const 
   headers["Content-Type"] = "application/json";
   headers["Authorization"] = "Bearer " + req.api_key;
 
-  AgentMessage out;
-  out.role = "assistant";
-  out.api = req.model.api;
-  out.provider = req.model.provider;
-  out.model = req.model.id;
-  out.timestamp = now_ms();
-  out.thinking_level = req.thinking_level;
-  out.stop_reason = "stop";
-
-  bool started = false, text_started = false;
-  std::string acc_text;
-  struct FcState { std::string call_id, name, args_str; };
-  std::map<int, FcState> fcs;
+  OpenAIStreamState state;
+  state.out.role = "assistant";
+  state.out.api = req.model.api;
+  state.out.provider = req.model.provider;
+  state.out.model = req.model.id;
+  state.out.timestamp = now_ms();
+  state.out.thinking_level = req.thinking_level;
+  state.out.stop_reason = "stop";
 
   std::string err;
   const long status = http_stream_sse(
       url, headers, build_openai_responses_payload(req).dump(),
-      [&](const SseEvent& ev) {
-        if (ev.data.empty() || ev.data == "[DONE]") return;
-        try {
-          const auto j = nlohmann::json::parse(ev.data);
-          const std::string type = j.value("type", ev.event);
-          if (!started) { started = true; if (cb.on_start) cb.on_start(); }
-          if (type == "response.output_text.delta") {
-            const std::string d = j.value("delta", "");
-            if (!text_started) { text_started = true; if (cb.on_text_start) cb.on_text_start(0); }
-            acc_text += d;
-            if (cb.on_text_delta) cb.on_text_delta(0, d);
-          } else if (type == "response.output_item.added" && j.contains("item")) {
-            const auto& item = j["item"];
-            const int idx = j.value("output_index", 0);
-            if (item.value("type", "") == "function_call") {
-              FcState st{.call_id = item.value("call_id", generate_short_id()), .name = item.value("name", "")};
-              fcs[idx] = st;
-              if (cb.on_toolcall_start) cb.on_toolcall_start(idx, st.call_id, st.name);
-            }
-          } else if (type == "response.function_call_arguments.delta") {
-            const int idx = j.value("output_index", 0);
-            const std::string d = j.value("delta", "");
-            fcs[idx].args_str += d;
-            if (cb.on_toolcall_delta) cb.on_toolcall_delta(idx, d);
-          } else if (type == "response.function_call_arguments.done") {
-            const int idx = j.value("output_index", 0);
-            if (j.contains("arguments") && j["arguments"].is_string()) fcs[idx].args_str = j["arguments"].get<std::string>();
-          } else if (type == "response.completed" && j.contains("response")) {
-            const auto& resp = j["response"];
-            if (resp.contains("usage") && resp["usage"].is_object()) {
-              out.usage.input = resp["usage"].value("input_tokens", std::int64_t{0});
-              out.usage.output = resp["usage"].value("output_tokens", std::int64_t{0});
-            }
-          } else if (type == "response.failed") {
-            out.stop_reason = "error";
-            out.error_message = j.dump();
-          }
-        } catch (...) {}
-      },
+      [&](const SseEvent& ev) { process_openai_responses_sse_data(ev.event, ev.data, state, cb); },
       err, req.cancel_flag);
 
   if (req.cancel_flag && req.cancel_flag->load()) return make_provider_error(req.model, "Aborted", true);
   if (!err.empty() || status >= 400) return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
 
-  if (text_started) { out.content.push_back({.type = "text", .text = acc_text}); if (cb.on_text_end) cb.on_text_end(0, acc_text); }
-  if (!fcs.empty()) {
-    out.stop_reason = "toolUse";
-    for (const auto& [idx, st] : fcs) {
-      nlohmann::json args = nlohmann::json::object();
-      if (!st.args_str.empty()) { try { args = nlohmann::json::parse(st.args_str); } catch (...) {} }
-      ContentBlock b{.type = "toolCall", .id = st.call_id, .name = st.name, .arguments = args};
-      out.content.push_back(b);
-      if (cb.on_toolcall_end) cb.on_toolcall_end(idx, b);
-    }
-  }
-  compute_usage_cost(req.model, out.usage);
-  return out;
+  finalize_openai_stream_state(req.model, state, cb);
+  return state.out;
 }
 
 static AgentMessage stream_google(const CompletionRequest& req, const StreamCallbacks& cb) {

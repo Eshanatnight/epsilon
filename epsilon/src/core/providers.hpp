@@ -37,3 +37,19 @@ nlohmann::json build_anthropic_payload(const CompletionRequest& req);
 nlohmann::json build_openai_completions_payload(const CompletionRequest& req);
 nlohmann::json build_openai_responses_payload(const CompletionRequest& req);
 nlohmann::json build_google_payload(const CompletionRequest& req);
+
+struct OpenAIStreamState {
+  AgentMessage out;
+  bool started = false;
+  bool text_started = false;
+  bool think_started = false;
+  bool think_ended = false;
+  std::string acc_text;
+  std::string acc_think;
+  struct TcState { std::string id, name, args_str; bool started = false; };
+  std::map<int, TcState> tool_calls;
+};
+
+void process_openai_completions_sse_data(const std::string& data, OpenAIStreamState& state, const StreamCallbacks& cb);
+void process_openai_responses_sse_data(const std::string& event_type, const std::string& data, OpenAIStreamState& state, const StreamCallbacks& cb);
+void finalize_openai_stream_state(const Model& model, OpenAIStreamState& state, const StreamCallbacks& cb);

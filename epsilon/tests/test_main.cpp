@@ -801,3 +801,44 @@ TEST_CASE("Footer latest cache hit rate calculation and rendering") {
   const std::string out = render_element_to_string(render_footer(fv, theme_builtin_dark()), 120, 4);
   CHECK(out.find("CH75.0%") != std::string::npos);
 }
+
+TEST_CASE("OpenAI Completions and Responses thinking_delta streaming") {
+  {
+    OpenAIStreamState st;
+    std::string thinking_deltas;
+    std::string text_deltas;
+    StreamCallbacks cb;
+    cb.on_thinking_delta = [&](int, const std::string& d) { thinking_deltas += d; };
+    cb.on_text_delta = [&](int, const std::string& d) { text_deltas += d; };
+
+    process_openai_completions_sse_data(R"({"choices":[{"delta":{"reasoning_content":"step 1 "}}]})", st, cb);
+    process_openai_completions_sse_data(R"({"choices":[{"delta":{"reasoning":"step 2"}}]})", st, cb);
+    process_openai_completions_sse_data(R"({"choices":[{"delta":{"content":"answer"}}]})", st, cb);
+    finalize_openai_stream_state(Model{.id = "o3", .api = "openai-completions"}, st, cb);
+
+    CHECK(thinking_deltas == "step 1 step 2");
+    CHECK(text_deltas == "answer");
+    REQUIRE(st.out.content.size() == 2);
+    CHECK(st.out.content[0].type == "thinking");
+    CHECK(st.out.content[0].thinking == "step 1 step 2");
+    CHECK(st.out.content[1].type == "text");
+    CHECK(st.out.content[1].text == "answer");
+  }
+
+  {
+    OpenAIStreamState st;
+    std::string thinking_deltas;
+    StreamCallbacks cb;
+    cb.on_thinking_delta = [&](int, const std::string& d) { thinking_deltas += d; };
+
+    process_openai_responses_sse_data("", R"({"type":"response.reasoning_summary_text.delta","delta":"plan "})", st, cb);
+    process_openai_responses_sse_data("", R"({"type":"response.reasoning_text.delta","delta":"details"})", st, cb);
+    process_openai_responses_sse_data("", R"({"type":"response.output_text.delta","delta":"ok"})", st, cb);
+    finalize_openai_stream_state(Model{.id = "gpt-5", .api = "openai-responses"}, st, cb);
+
+    CHECK(thinking_deltas == "plan details");
+    REQUIRE(st.out.content.size() == 2);
+    CHECK(st.out.content[0].type == "thinking");
+    CHECK(st.out.content[0].thinking == "plan details");
+  }
+}
