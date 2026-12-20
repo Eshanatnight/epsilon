@@ -465,10 +465,14 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         ti.start_ms = now_ms();
         transcript.push_back(std::move(ti));
       } else if (type == "tool_execution_update") {
-        if (!transcript.empty() && transcript.back().role == "tool" && transcript.back().pending &&
-            ev.contains("partialResult") && ev["partialResult"].contains("content")) {
-          for (const auto& b : ev["partialResult"]["content"]) {
-            if (b.value("type", "") == "text") transcript.back().text += b.value("text", "");
+        if (!transcript.empty() && transcript.back().role == "tool" && transcript.back().pending) {
+          if (transcript.back().tool_arg.empty() && ev.contains("args") && ev["args"].is_object()) {
+            populate_tool_call_item(transcript.back(), transcript.back().tool_name, ev["args"], agent.config.cwd);
+          }
+          if (ev.contains("partialResult") && ev["partialResult"].contains("content")) {
+            for (const auto& b : ev["partialResult"]["content"]) {
+              if (b.value("type", "") == "text") transcript.back().text += b.value("text", "");
+            }
           }
         }
       } else if (type == "tool_execution_end") {
@@ -491,6 +495,9 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           }
         }
         if (!transcript.empty() && transcript.back().role == "tool" && transcript.back().pending) {
+          if (transcript.back().tool_arg.empty() && ev.contains("args") && ev["args"].is_object()) {
+            populate_tool_call_item(transcript.back(), tname, ev["args"], agent.config.cwd);
+          }
           if (!(tname == "write" && !is_err && !transcript.back().text.empty())) {
             transcript.back().text = out_txt;
           }

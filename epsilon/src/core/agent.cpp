@@ -711,6 +711,17 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
       }
       agent_emit_event(ctx, {{"type", "message_update"}, {"assistantMessageEvent", {{"type", "usage_update"}, {"usage", usage_to_json(computed)}}}});
     };
+    cb.on_tool_exec_start = [&](const std::string& id, const std::string& name, const nlohmann::json& args) {
+      agent_emit_event(ctx, {{"type", "tool_execution_start"}, {"toolCallId", id}, {"toolName", name}, {"args", args}});
+    };
+    cb.on_tool_exec_update = [&](const std::string& id, const std::string& name, const nlohmann::json& args, const std::string& delta) {
+      agent_emit_event(ctx, {{"type", "tool_execution_update"}, {"toolCallId", id}, {"toolName", name}, {"args", args},
+                             {"partialResult", {{"content", nlohmann::json::array({{{"type", "text"}, {"text", delta}}})}}}});
+    };
+    cb.on_tool_exec_end = [&](const std::string& id, const std::string& name, const nlohmann::json& args, const nlohmann::json& result, bool is_error) {
+      agent_emit_event(ctx, {{"type", "tool_execution_end"}, {"toolCallId", id}, {"toolName", name}, {"args", args},
+                             {"result", result}, {"isError", is_error}, {"durationMs", 0}});
+    };
 
     AgentMessage assistant_msg;
     const auto tools_list = agent_active_tools(ctx);

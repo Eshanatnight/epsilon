@@ -19,6 +19,9 @@ struct StreamCallbacks {
   std::function<void(int content_index, const std::string& delta)> on_toolcall_delta;
   std::function<void(int content_index, const ContentBlock& tool_call)> on_toolcall_end;
   std::function<void(const Usage& usage)> on_usage;
+  std::function<void(const std::string& id, const std::string& name, const nlohmann::json& args)> on_tool_exec_start;
+  std::function<void(const std::string& id, const std::string& name, const nlohmann::json& args, const std::string& partial_text)> on_tool_exec_update;
+  std::function<void(const std::string& id, const std::string& name, const nlohmann::json& args, const nlohmann::json& result, bool is_error)> on_tool_exec_end;
 };
 
 struct CompletionRequest {

@@ -384,6 +384,81 @@ AgentMessage acp_prompt(
   bool started = false, text_started = false, thinking_started = false;
   std::string acc_text, acc_thinking;
 
+  struct AcpToolState {
+    std::string name;
+    nlohmann::json args = nlohmann::json::object();
+    std::string text;
+    bool started = false;
+    bool finished = false;
+  };
+  std::map<std::string, AcpToolState> acp_tools;
+
+  auto infer_acp_tool_name = [](const nlohmann::json& upd, const nlohmann::json& args) -> std::string {
+    const std::string tkind = upd.value("kind", "");
+    const std::string title = upd.value("title", "");
+    std::string lower_title = title;
+    for (char& c : lower_title) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (tkind == "read" || lower_title.starts_with("read ")) return "read";
+    if (tkind == "edit") {
+      if (args.contains("content") && !args.contains("edits") && !args.contains("oldText")) return "write";
+      return "edit";
+    }
+    if (lower_title.starts_with("write ")) return "write";
+    if (lower_title.starts_with("edit ")) return "edit";
+    if (tkind == "execute" || args.contains("command")) return "bash";
+    if (tkind == "search") {
+      if (args.contains("pattern")) return args.contains("glob") ? "grep" : "find";
+      return "grep";
+    }
+    if (!title.empty()) return title;
+    if (!tkind.empty()) return tkind;
+    return "tool";
+  };
+
+  auto extract_acp_args = [](const nlohmann::json& upd) -> nlohmann::json {
+    nlohmann::json args = (upd.contains("rawInput") && upd["rawInput"].is_object())
+                              ? upd["rawInput"]
+                              : nlohmann::json::object();
+    if (!args.contains("command") && args.contains("cmd") && args["cmd"].is_string()) {
+      args["command"] = args["cmd"];
+    }
+    if (!args.contains("path") && upd.contains("locations") && upd["locations"].is_array() && !upd["locations"].empty()) {
+      const auto& loc = upd["locations"][0];
+      if (loc.is_object() && loc.contains("path") && loc["path"].is_string()) {
+        args["path"] = loc["path"];
+      }
+    }
+    if (!args.contains("command") && upd.value("kind", "") == "execute") {
+      std::string title = upd.value("title", "");
+      if (title.starts_with("$ ")) title = title.substr(2);
+      else if (title.starts_with("Run ")) title = title.substr(4);
+      if (!title.empty()) args["command"] = title;
+    }
+    return args;
+  };
+
+  auto extract_acp_text = [](const nlohmann::json& upd) -> std::string {
+    std::string out_txt;
+    if (upd.contains("content") && upd["content"].is_array()) {
+      for (const auto& item : upd["content"]) {
+        if (!item.is_object()) continue;
+        if (item.value("type", "") == "content" && item.contains("content") && item["content"].is_object()) {
+          const auto& inner = item["content"];
+          if (inner.value("type", "") == "text") out_txt += inner.value("text", "");
+        } else if (item.contains("text") && item["text"].is_string()) {
+          out_txt += item["text"].get<std::string>();
+        }
+      }
+    }
+    if (out_txt.empty() && upd.contains("rawOutput")) {
+      if (upd["rawOutput"].is_string()) out_txt = upd["rawOutput"].get<std::string>();
+      else if (upd["rawOutput"].is_object() && upd["rawOutput"].contains("output") && upd["rawOutput"]["output"].is_string()) {
+        out_txt = upd["rawOutput"]["output"].get<std::string>();
+      }
+    }
+    return out_txt;
+  };
+
   const auto res = acp_call_sync(
       st, "session/prompt", {{"sessionId", st.session_id}, {"prompt", prompt_blocks}},
       [&](const nlohmann::json& notif) {
@@ -426,6 +501,38 @@ AgentMessage acp_prompt(
             out.usage.cost = upd["cost"].get<double>();
           }
           if (cb.on_usage) cb.on_usage(out.usage);
+          return;
+        }
+        if (kind == "tool_call" || kind == "tool_call_update") {
+          const std::string tid = upd.value("toolCallId", "");
+          if (tid.empty()) return;
+          auto& ts = acp_tools[tid];
+          const nlohmann::json next_args = extract_acp_args(upd);
+          if (ts.args.empty()) {
+            ts.args = next_args;
+          } else if (next_args.is_object()) {
+            for (auto it = next_args.begin(); it != next_args.end(); ++it) {
+              if (!ts.args.contains(it.key())) ts.args[it.key()] = it.value();
+            }
+          }
+          if (ts.name.empty() || ts.name == "tool") ts.name = infer_acp_tool_name(upd, ts.args);
+          if (!ts.started) {
+            ts.started = true;
+            if (cb.on_tool_exec_start) cb.on_tool_exec_start(tid, ts.name, ts.args);
+          }
+          const std::string chunk = extract_acp_text(upd);
+          if (!chunk.empty()) {
+            ts.text += chunk;
+          }
+          if (!chunk.empty() || !next_args.empty()) {
+            if (cb.on_tool_exec_update) cb.on_tool_exec_update(tid, ts.name, ts.args, chunk);
+          }
+          const std::string status = upd.value("status", "");
+          if (!ts.finished && (status == "completed" || status == "failed")) {
+            ts.finished = true;
+            const nlohmann::json res_json = {{"content", nlohmann::json::array({{{"type", "text"}, {"text", ts.text}}})}};
+            if (cb.on_tool_exec_end) cb.on_tool_exec_end(tid, ts.name, ts.args, res_json, status == "failed");
+          }
           return;
         }
         if (kind != "agent_message_chunk" && kind != "agent_thought_chunk") return;
