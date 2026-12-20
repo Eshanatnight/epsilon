@@ -40,6 +40,9 @@ struct CliOptions {
   bool list_models = false;
   std::string list_models_filter;
   bool use_acp = false;
+  bool use_claude_acp = false;
+  bool use_codex_acp = false;
+  std::optional<std::string> acp_command;
 
   bool cont = false;
   bool resume = false;

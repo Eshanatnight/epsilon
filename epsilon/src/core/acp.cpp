@@ -188,6 +188,21 @@ bool acp_start(AcpState& st) {
   }, nullptr, nullptr, 30);
 
   if (!init_res) { acp_stop(st); return false; }
+  st.is_claude_acp = false;
+  st.is_codex_acp = false;
+  st.supports_std_system_prompt = false;
+  if (init_res->contains("agentInfo") && (*init_res)["agentInfo"].is_object()) {
+    const std::string aname = to_lower_str((*init_res)["agentInfo"].value("name", ""));
+    if (aname.find("claude") != std::string::npos) st.is_claude_acp = true;
+    if (aname.find("codex") != std::string::npos) st.is_codex_acp = true;
+  }
+  if (init_res->contains("agentCapabilities") && (*init_res)["agentCapabilities"].is_object()) {
+    const auto& ac = (*init_res)["agentCapabilities"];
+    if (ac.contains("sessionCapabilities") && ac["sessionCapabilities"].is_object() &&
+        ac["sessionCapabilities"].contains("systemPrompt")) {
+      st.supports_std_system_prompt = true;
+    }
+  }
   return true;
 }
 
@@ -472,6 +487,9 @@ void acp_stop(AcpState& st) {
   st.available_models.clear();
   st.model_config_id.clear();
   st.use_config_option_for_model = false;
+  st.is_claude_acp = false;
+  st.is_codex_acp = false;
+  st.supports_std_system_prompt = false;
   st.synced_user_turns = 0;
   st.read_buf.clear();
 }
@@ -586,7 +604,16 @@ bool acp_ensure_session(AcpState& st, const std::string& cwd) {
       {"mcpServers", std::move(mcp_servers)}
   };
   if (!st.system_prompt_append.empty()) {
-    session_params["_meta"] = {{"antigravity", {{"systemPrompt", {{"append", st.system_prompt_append}}}}}};
+    if (st.supports_std_system_prompt) {
+      session_params["systemPrompt"] = {
+          {"mode", "append"},
+          {"content", nlohmann::json::array({{{"type", "text"}, {"text", st.system_prompt_append}}})},
+      };
+    } else if (st.is_claude_acp) {
+      session_params["_meta"] = {{"systemPrompt", {{"append", st.system_prompt_append}}}};
+    } else if (!st.is_codex_acp) {
+      session_params["_meta"] = {{"antigravity", {{"systemPrompt", {{"append", st.system_prompt_append}}}}}};
+    }
   }
   const auto res = acp_call_sync(st, "session/new", session_params, nullptr, nullptr, 30);
   if (!res || !res->contains("sessionId")) {
@@ -926,12 +953,27 @@ AgentMessage acp_prompt(
   return out;
 }
 
-static std::string build_epsilon_tools_system_prompt_append(const std::vector<ToolDefinition>& tools) {
+static std::string build_epsilon_tools_system_prompt_append(
+    const std::vector<ToolDefinition>& tools,
+    bool is_claude_acp,
+    bool is_codex_acp) {
   if (tools.empty()) return "";
   std::string names;
   for (size_t i = 0; i < tools.size(); ++i) {
     if (i > 0) names += ", ";
     names += tools[i].name;
+  }
+  if (is_claude_acp) {
+    return "You are running inside Epsilon Coding Agent.\n"
+           "Epsilon provides its native tools on the MCP server named \"epsilon\" (exposed as mcp__epsilon__<tool>): " + names + ".\n"
+           "ALWAYS prefer calling these Epsilon MCP tools (`mcp__epsilon__read`, `mcp__epsilon__write`, `mcp__epsilon__edit`, `mcp__epsilon__bash`, `mcp__epsilon__grep`, `mcp__epsilon__find`, `mcp__epsilon__ls`, `mcp__epsilon__ask_question`) instead of your built-in file, shell, or question tools whenever a matching Epsilon tool is available.\n"
+           "This ensures Epsilon executes coding and interactive tools natively with the user's diffs, permissions, and UI.";
+  }
+  if (is_codex_acp) {
+    return "You are running inside Epsilon Coding Agent.\n"
+           "Epsilon provides its native tools on the MCP server named \"epsilon\": " + names + ".\n"
+           "ALWAYS prefer calling these Epsilon MCP tools (`read`, `write`, `edit`, `bash`, `grep`, `find`, `ls`, `ask_question` on the \"epsilon\" MCP server) instead of your built-in shell or file tools whenever a matching Epsilon tool is available.\n"
+           "This ensures Epsilon executes coding and interactive tools natively with the user's diffs, permissions, and UI.";
   }
   return "You are running inside Epsilon Coding Agent.\n"
          "Epsilon provides its native tools on the MCP server named \"epsilon\": " + names + ".\n"
@@ -942,8 +984,18 @@ static std::string build_epsilon_tools_system_prompt_append(const std::vector<To
 
 static bool is_internal_epsilon_mcp_tool_call(const nlohmann::json& upd, const std::string& server_name) {
   const std::string tname = to_lower_str(upd.value("name", upd.value("title", "")));
+  const std::string title = to_lower_str(upd.value("title", ""));
+  const std::string lower_srv = to_lower_str(server_name);
+  const std::string mcp_prefix = "mcp__" + lower_srv + "__";
+  if (tname.starts_with(mcp_prefix) || title.find(mcp_prefix) != std::string::npos ||
+      tname.starts_with(lower_srv + "/") || title.starts_with(lower_srv + "/")) {
+    return true;
+  }
   const nlohmann::json input =
       (upd.contains("rawInput") && upd["rawInput"].is_object()) ? upd["rawInput"] : nlohmann::json::object();
+  if (to_lower_str(input.value("server", "")) == lower_srv) {
+    return true;
+  }
 
   if (tname == "call_mcp_tool" || tname.starts_with("call_mcp_tool")) {
     const std::string sname = input.value("ServerName", input.value("serverName", ""));
@@ -998,7 +1050,14 @@ static std::string build_prior_context_handoff(const std::vector<AgentMessage>& 
 void acp_prepare_tools(AcpState& st, const std::vector<ToolDefinition>& tools) {
   if (!st.mcp_bridge) st.mcp_bridge = std::make_shared<AcpMcpBridge>();
   st.mcp_bridge->set_tools(tools);
-  st.system_prompt_append = build_epsilon_tools_system_prompt_append(tools);
+  auto has_hint = [&](std::string_view needle) {
+    if (to_lower_str(st.config.command).find(needle) != std::string::npos) return true;
+    return std::any_of(st.config.args.begin(), st.config.args.end(),
+                       [&](const std::string& a) { return to_lower_str(a).find(needle) != std::string::npos; });
+  };
+  const bool claude_hint = st.is_claude_acp || has_hint("claude");
+  const bool codex_hint = st.is_codex_acp || has_hint("codex");
+  st.system_prompt_append = build_epsilon_tools_system_prompt_append(tools, claude_hint, codex_hint);
 }
 
 AgentMessage stream_acp_completion(
@@ -1148,7 +1207,8 @@ AgentMessage stream_acp_completion(
       };
 
       nlohmann::json prompt_params = {{"sessionId", st_ptr->session_id}, {"prompt", prompt_blocks}};
-      if (!st_ptr->system_prompt_append.empty()) {
+      if (!st_ptr->system_prompt_append.empty() && !st_ptr->is_claude_acp &&
+          !st_ptr->is_codex_acp && !st_ptr->supports_std_system_prompt) {
         prompt_params["_meta"] = {{"antigravity", {{"systemPrompt", {{"append", st_ptr->system_prompt_append}}}}}};
       }
 

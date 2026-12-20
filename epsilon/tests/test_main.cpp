@@ -2028,3 +2028,316 @@ for raw in sys.stdin:
 
   acp_stop(agent->acp);
 }
+
+TEST_CASE("Claude Code ACP CLI flags and protocol negotiation") {
+  TempDir tmp;
+  const auto o0 = parse_cli_args({"--agy-acp"}, tmp.path);
+  CHECK_FALSE(o0.error.has_value());
+  CHECK(o0.use_acp);
+  CHECK_FALSE(o0.use_claude_acp);
+
+  const auto o_old = parse_cli_args({"--acp"}, tmp.path);
+  CHECK(o_old.error.has_value());
+
+  const auto o1 = parse_cli_args({"--claude-acp", "hello"}, tmp.path);
+  CHECK_FALSE(o1.error.has_value());
+  CHECK(o1.use_acp);
+  CHECK(o1.use_claude_acp);
+
+  const auto o3 = parse_cli_args({"--codex-acp", "hello"}, tmp.path);
+  CHECK_FALSE(o3.error.has_value());
+  CHECK(o3.use_acp);
+  CHECK(o3.use_codex_acp);
+  CHECK_FALSE(o3.use_claude_acp);
+
+  const auto o2 = parse_cli_args({"--acp-command", "/tmp/claude-agent-acp"}, tmp.path);
+  CHECK_FALSE(o2.error.has_value());
+  CHECK(o2.use_acp);
+  REQUIRE(o2.acp_command.has_value());
+  CHECK(*o2.acp_command == "/tmp/claude-agent-acp");
+
+  const auto script_path = tmp.path / "mock_claude_acp.py";
+  {
+    std::ofstream ofs(script_path);
+    ofs << R"PY(
+import json, sys, urllib.request
+
+mcp_url = None
+mcp_headers = {}
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def mcp_call(method, params):
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode("utf-8")
+    req = urllib.request.Request(mcp_url, data=body, method="POST")
+    req.add_header("Content-Type", "application/json")
+    for k, v in mcp_headers.items():
+        req.add_header(k, v)
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method", "")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": 1,
+                "agentInfo": {"name": "claude-agent-acp", "version": "0.118.1"},
+                "agentCapabilities": {
+                    "sessionCapabilities": {"systemPrompt": {"mode": {"override": {}}}}
+                },
+            },
+        })
+    elif method == "session/new":
+        sp = params.get("systemPrompt") or {}
+        assert sp.get("mode") == "append", f"expected standard systemPrompt append, got {params}"
+        assert "mcp__epsilon__ask_question" in sp["content"][0]["text"]
+        assert "_meta" not in params
+        for srv in params.get("mcpServers", []):
+            if srv.get("name") == "epsilon":
+                mcp_url = srv.get("url")
+                for h in srv.get("headers", []):
+                    mcp_headers[h["name"]] = h["value"]
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "sessionId": "claude-sess-1",
+                "models": {
+                    "currentModelId": "claude-sonnet-4-5",
+                    "availableModels": [{"modelId": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5"}],
+                },
+            },
+        })
+    elif method == "session/prompt":
+        assert "_meta" not in params
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "claude-sess-1",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "wrap-1",
+                    "name": "mcp__epsilon__ask_question",
+                    "title": "mcp__epsilon__ask_question",
+                },
+            },
+        })
+        call_res = mcp_call("tools/call", {
+            "name": "ask_question",
+            "arguments": {"question": "Use Claude ACP?", "options": ["Yes", "No"]},
+        })
+        text_out = call_res["result"]["content"][0]["text"]
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "claude-sess-1",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": f"Done: {text_out}"},
+                },
+            },
+        })
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+)PY";
+  }
+
+  AgentConfig cfg;
+  cfg.cwd = tmp.path.string();
+  cfg.agent_dir = tmp.path;
+  cfg.use_acp = true;
+  cfg.acp_command = "python3";
+  cfg.acp_args = {script_path.string()};
+
+  auto agent = agent_create(
+      std::move(cfg),
+      auth_load(tmp.path),
+      models_load(tmp.path),
+      session_create(tmp.path, tmp.path.string(), std::nullopt, false),
+      mcp_load(tmp.path, tmp.path.string(), false),
+      ext_load(tmp.path, tmp.path.string(), {.trust_project = false}));
+  REQUIRE(agent != nullptr);
+  CHECK(agent->acp.is_claude_acp);
+  CHECK(agent->acp.supports_std_system_prompt);
+
+  std::vector<std::string> started_tools;
+  agent_add_listener(*agent, [&](const nlohmann::json& ev) {
+    if (ev.value("type", "") == "tool_execution_start") {
+      started_tools.push_back(ev.value("toolName", ""));
+    }
+  });
+
+  agent->on_ask_question = [](const nlohmann::json&) -> nlohmann::json {
+    return {
+        {"cancelled", false},
+        {"answers", nlohmann::json::array({{{"question", "Use Claude ACP?"}, {"answer", "Yes"}}})},
+    };
+  };
+
+  agent_prompt(*agent, "Ask via Claude ACP");
+  REQUIRE(started_tools.size() == 1);
+  CHECK(started_tools[0] == "ask_question");
+
+  const auto msgs = session_build_context(agent->session).messages;
+  REQUIRE(!msgs.empty());
+  CHECK(message_plain_text(msgs.back()).find("Done: Q: Use Claude ACP?") != std::string::npos);
+
+  acp_stop(agent->acp);
+}
+
+TEST_CASE("Codex ACP protocol negotiation and tool bridge") {
+  TempDir tmp;
+  const auto script_path = tmp.path / "mock_codex_acp.py";
+  {
+    std::ofstream ofs(script_path);
+    ofs << R"PY(
+import json, sys, urllib.request
+
+mcp_url = None
+mcp_headers = {}
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def mcp_call(method, params):
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode("utf-8")
+    req = urllib.request.Request(mcp_url, data=body, method="POST")
+    req.add_header("Content-Type", "application/json")
+    for k, v in mcp_headers.items():
+        req.add_header(k, v)
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method", "")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": 1,
+                "agentInfo": {"name": "codex-acp", "version": "2.16.1"},
+                "agentCapabilities": {
+                    "sessionCapabilities": {"systemPrompt": {"mode": {"append": {}}}}
+                },
+            },
+        })
+    elif method == "session/new":
+        sp = params.get("systemPrompt") or {}
+        assert sp.get("mode") == "append", f"expected standard systemPrompt append, got {params}"
+        assert "ask_question" in sp["content"][0]["text"]
+        assert "_meta" not in params
+        for srv in params.get("mcpServers", []):
+            if srv.get("name") == "epsilon":
+                mcp_url = srv.get("url")
+                for h in srv.get("headers", []):
+                    mcp_headers[h["name"]] = h["value"]
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "sessionId": "codex-sess-1",
+                "models": {
+                    "currentModelId": "gpt-5.3-codex",
+                    "availableModels": [{"modelId": "gpt-5.3-codex", "name": "GPT-5.3 Codex"}],
+                },
+            },
+        })
+    elif method == "session/prompt":
+        assert "_meta" not in params
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "codex-sess-1",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "codex-wrap-1",
+                    "name": "epsilon/ask_question",
+                    "title": "epsilon/ask_question",
+                    "rawInput": {"server": "epsilon"},
+                },
+            },
+        })
+        call_res = mcp_call("tools/call", {
+            "name": "ask_question",
+            "arguments": {"question": "Use Codex ACP?", "options": ["Yes", "No"]},
+        })
+        text_out = call_res["result"]["content"][0]["text"]
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "codex-sess-1",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": f"Codex done: {text_out}"},
+                },
+            },
+        })
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+)PY";
+  }
+
+  AgentConfig cfg;
+  cfg.cwd = tmp.path.string();
+  cfg.agent_dir = tmp.path;
+  cfg.use_acp = true;
+  cfg.acp_command = "python3";
+  cfg.acp_args = {script_path.string()};
+
+  auto agent = agent_create(
+      std::move(cfg),
+      auth_load(tmp.path),
+      models_load(tmp.path),
+      session_create(tmp.path, tmp.path.string(), std::nullopt, false),
+      mcp_load(tmp.path, tmp.path.string(), false),
+      ext_load(tmp.path, tmp.path.string(), {.trust_project = false}));
+  REQUIRE(agent != nullptr);
+  CHECK(agent->acp.is_codex_acp);
+  CHECK_FALSE(agent->acp.is_claude_acp);
+  CHECK(agent->acp.supports_std_system_prompt);
+
+  std::vector<std::string> started_tools;
+  agent_add_listener(*agent, [&](const nlohmann::json& ev) {
+    if (ev.value("type", "") == "tool_execution_start") {
+      started_tools.push_back(ev.value("toolName", ""));
+    }
+  });
+
+  agent->on_ask_question = [](const nlohmann::json&) -> nlohmann::json {
+    return {
+        {"cancelled", false},
+        {"answers", nlohmann::json::array({{{"question", "Use Codex ACP?"}, {"answer", "Yes"}}})},
+    };
+  };
+
+  agent_prompt(*agent, "Ask via Codex ACP");
+  REQUIRE(started_tools.size() == 1);
+  CHECK(started_tools[0] == "ask_question");
+
+  const auto msgs = session_build_context(agent->session).messages;
+  REQUIRE(!msgs.empty());
+  CHECK(message_plain_text(msgs.back()).find("Codex done: Q: Use Codex ACP?") != std::string::npos);
+
+  acp_stop(agent->acp);
+}

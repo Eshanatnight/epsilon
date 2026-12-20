@@ -36,7 +36,10 @@ Options:
   --thinking <level>          off|minimal|low|medium|high|xhigh|max
   --models <patterns>         Comma-separated scoped model patterns
   --list-models [search]      List available models and exit
-  --acp                       Use Antigravity ACP (`agy acp`) backend
+  --agy-acp                   Use Antigravity ACP (`agy acp`) backend
+  --claude-acp                Use Claude Code ACP (`@agentclientprotocol/claude-agent-acp`)
+  --codex-acp                 Use Codex ACP (`@agentclientprotocol/codex-acp`)
+  --acp-command <cmd>         Override ACP adapter command (implies ACP mode)
 
   -c, --continue              Continue latest session for cwd
   -r, --resume                Pick a session to resume
@@ -225,6 +228,43 @@ int main(int argc, char* argv[]) {
   const auto& opt_list_models_filter = opts.list_models_filter;
   const bool opt_use_acp = opts.use_acp;
 
+  auto find_in_path = [](const std::string& exe) -> bool {
+    const char* path_env = std::getenv("PATH");
+    if (!path_env) return false;
+    std::istringstream pss(path_env);
+    std::string dir;
+    while (std::getline(pss, dir, ':')) {
+      if (dir.empty()) continue;
+      std::error_code ec;
+      const auto cand = std::filesystem::path(dir) / exe;
+      if (std::filesystem::exists(cand, ec) && ::access(cand.c_str(), X_OK) == 0) return true;
+    }
+    return false;
+  };
+
+  std::string acp_command = "agy";
+  std::vector<std::string> acp_args = {"acp", "--stdio"};
+  if (opts.acp_command) {
+    acp_command = *opts.acp_command;
+    acp_args.clear();
+  } else if (opts.use_claude_acp) {
+    if (find_in_path("claude-agent-acp")) {
+      acp_command = "claude-agent-acp";
+      acp_args.clear();
+    } else {
+      acp_command = "npx";
+      acp_args = {"-y", "@agentclientprotocol/claude-agent-acp"};
+    }
+  } else if (opts.use_codex_acp) {
+    if (find_in_path("codex-acp")) {
+      acp_command = "codex-acp";
+      acp_args.clear();
+    } else {
+      acp_command = "npx";
+      acp_args = {"-y", "@agentclientprotocol/codex-acp"};
+    }
+  }
+
   const bool opt_continue = opts.cont;
   const auto& opt_session = opts.session;
   const auto& opt_session_id = opts.session_id;
@@ -256,6 +296,8 @@ int main(int argc, char* argv[]) {
   if (opt_list_models) {
     if (opt_use_acp) {
       AcpState acp;
+      acp.config.command = acp_command;
+      acp.config.args = acp_args;
       acp.config.cwd = cwd;
       if (!acp_ensure_session(acp, cwd)) {
         std::cerr << "Failed to query ACP models: " << acp.last_error << "\n";
@@ -369,6 +411,8 @@ int main(int argc, char* argv[]) {
   acfg.project_trusted = project_trusted;
   acfg.settings = settings;
   acfg.use_acp = opt_use_acp;
+  acfg.acp_command = acp_command;
+  acfg.acp_args = acp_args;
 
   auto agent = agent_create(std::move(acfg), std::move(auth), std::move(models), std::move(session), std::move(mcp), std::move(ext));
   agent->plugins = std::move(plugins);

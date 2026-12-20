@@ -36,6 +36,9 @@ struct AcpState {
   std::vector<AcpModelInfo> available_models;
   std::string model_config_id;
   bool use_config_option_for_model = false;
+  bool is_claude_acp = false;
+  bool is_codex_acp = false;
+  bool supports_std_system_prompt = false;
   std::string last_error;
   std::mutex io_mutex;
   std::shared_ptr<AcpMcpBridge> mcp_bridge;

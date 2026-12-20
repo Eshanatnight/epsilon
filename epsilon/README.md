@@ -7,7 +7,7 @@ Epsilon is a C++23 terminal coding agent ported from Pi for macOS and Linux, bui
 - CMake 3.24+
 - C++23 compiler (Clang or GCC)
 - `libcurl` (development headers/library)
-- Optional: `rg` (ripgrep) for faster `grep` (falls back to C++ `<regex>`), `fd` for faster `find` and `@file` search with `.gitignore` support, `pwsh` for `powershell` tool, `gh` for `/share` gist upload, `agy` for Antigravity ACP (`--acp`)
+- Optional: `rg` (ripgrep) for faster `grep` (falls back to C++ `<regex>`), `fd` for faster `find` and `@file` search with `.gitignore` support, `pwsh` for `powershell` tool, `gh` for `/share` gist upload, `agy` for Antigravity ACP (`--agy-acp`), `claude-agent-acp` for Claude Code ACP (`--claude-acp`), `codex-acp` for Codex ACP (`--codex-acp`)
 
 Dependencies fetched automatically by CMake `FetchContent`:
 - `nlohmann/json` (`v3.11.3`)
@@ -32,8 +32,10 @@ Release builds enable LTO by default (`-DEPSILON_LTO=ON`, `-DEPSILON_LTO_MODE=FA
 ./epsilon/build/ep
 ./epsilon/build/ep --tui-mode regular
 
-# Antigravity over Agent Client Protocol (`agy acp --stdio`)
-./epsilon/build/ep --acp
+# Antigravity, Claude Code, or Codex over Agent Client Protocol
+./epsilon/build/ep --agy-acp
+./epsilon/build/ep --claude-acp
+./epsilon/build/ep --codex-acp
 
 # Print, JSONL event stream, and RPC modes
 ./epsilon/build/ep -p "Explain this codebase"
@@ -57,7 +59,7 @@ Release builds enable LTO by default (`-DEPSILON_LTO=ON`, `-DEPSILON_LTO_MODE=FA
 
 ### CLI Options
 
-- **Models & Auth**: `--provider <name>`, `--model <pattern>` (supports `:<thinking>` suffix), `--api-key <key>`, `--thinking <off|minimal|low|medium|high|xhigh|max>`, `--models <patterns>`, `--list-models [search]`, `--acp`
+- **Models & Auth**: `--provider <name>`, `--model <pattern>` (supports `:<thinking>` suffix), `--api-key <key>`, `--thinking <off|minimal|low|medium|high|xhigh|max>`, `--models <patterns>`, `--list-models [search]`, `--agy-acp`, `--claude-acp`, `--codex-acp`, `--acp-command <cmd>`
 - **Sessions**: `-c/--continue`, `-r/--resume`, `--session <path|id>`, `--session-id <id>`, `--fork <path|id>`, `--session-dir <dir>`, `--agent-dir <dir>` (default `~/.epsilon/agent`), `--no-session`, `-n/--name <name>`
 - **Tools**: `-t/--tools <list>`, `-xt/--exclude-tools <list>`, `-nbt/--no-builtin-tools`, `-nt/--no-tools`, `--no-mcp`
 - **Extensibility & Prompts**: `--skill <path>`, `-ns/--no-skills`, `--plugin <path>`, `--no-plugins`, `--prompt-template <path>`, `-np/--no-prompt-templates`, `--theme <path>`, `--use-theme <name>`, `-nc/--no-context-files`, `--system-prompt <text|path>`, `--append-system-prompt <text|path>`
@@ -72,6 +74,7 @@ Release builds enable LTO by default (`-DEPSILON_LTO=ON`, `-DEPSILON_LTO_MODE=FA
 - `edit` — Unique, non-overlapping exact block replacements (`edits[]`) preserving UTF-8 BOM and CRLF/LF line endings, returning multi-hunk unified diffs with context lines
 - `bash`, `powershell` — Shell execution with timeout, cancellation, tail truncation (2000 lines / 50KB), and temp log spillover
 - `grep`, `find`, `ls` — Content search (`rg` or C++ `<regex>`), glob file search (`fd` with `.gitignore` filtering fallback), and directory listing
+- `ask_question` — Interactive single-select, multi-select, and free-text prompt panel in the TUI (also bridged over local HTTP MCP in ACP mode)
 
 ### Interactive TUI & Rendering
 
@@ -104,5 +107,5 @@ Release builds enable LTO by default (`-DEPSILON_LTO=ON`, `-DEPSILON_LTO_MODE=FA
 - **Project Trust** (`src/core/trust.{hpp,cpp}`): Gates project-local resources (skills, prompts, themes, MCP servers, plugins, settings) with persistent decisions (`ask` / `always` / `never`, `-a/--approve`, `-na/--no-approve`, `/trust`)
 - **Agent Plugins** (`src/core/plugins.{hpp,cpp}`): Discovers plugin directories, merges plugin skills and MCP servers, and executes lifecycle `PluginHook` commands
 - **MCP**: Stdio and Streamable HTTP servers (via `cpp-mcp` and `libcurl`) configured in `mcp.json`, with OAuth token refresh, exposure modes (`deferred`, `hidden`, `codemode`), `tool_search`, and resource tools (`list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`)
-- **ACP**: Spawns `agy acp --stdio` via `--acp` with session model discovery/switching, `usage_update` reporting, and live tool call forwarding to the TUI (including late `bash` args and `edit`/diff payloads)
+- **ACP**: Spawns `agy acp --stdio` via `--agy-acp`, `@agentclientprotocol/claude-agent-acp` via `--claude-acp`, or `@agentclientprotocol/codex-acp` via `--codex-acp` with session model discovery/switching, `usage_update` reporting, and native Epsilon tool bridging over local HTTP MCP
 - **Extensibility**: `SKILL.md` skills, `.md` prompt templates (`$1`, `$@`, `${1:-default}`, `${@:N:L}`), JSON themes (`dark`, `light`, `system`, and custom themes), and `keybindings.json`

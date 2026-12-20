@@ -146,9 +146,28 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
         }
         continue;
       }
-      if (flag == "--acp") {
+      if (flag == "--agy-acp") {
         if (!no_value_allowed()) return opts;
         opts.use_acp = true;
+        continue;
+      }
+      if (flag == "--claude-acp") {
+        if (!no_value_allowed()) return opts;
+        opts.use_acp = true;
+        opts.use_claude_acp = true;
+        continue;
+      }
+      if (flag == "--codex-acp") {
+        if (!no_value_allowed()) return opts;
+        opts.use_acp = true;
+        opts.use_codex_acp = true;
+        continue;
+      }
+      if (flag == "--acp-command") {
+        std::string v;
+        if (!take_value(v)) return opts;
+        opts.use_acp = true;
+        opts.acp_command = std::move(v);
         continue;
       }
       if (flag == "-c" || flag == "--continue") {
