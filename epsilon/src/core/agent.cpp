@@ -281,6 +281,22 @@ ContextUsageSnapshot agent_context_usage(AgentContext& ctx) {
   const auto stats = session_get_stats(ctx.session);
   const std::int64_t base_tokens = estimate_session_context_tokens(ctx.session);
 
+  const auto branch = session_branch_path(ctx.session);
+  std::optional<size_t> latest_compaction_idx;
+  std::optional<size_t> latest_assistant_idx;
+  for (size_t i = 0; i < branch.size(); ++i) {
+    const auto& e = branch[i];
+    if (e.type == "compaction") {
+      latest_compaction_idx = i;
+    } else if (e.type == "message" && e.message && e.message->role == "assistant" &&
+               e.message->stop_reason != "aborted" && e.message->stop_reason != "error" &&
+               calculate_context_tokens(e.message->usage) > 0) {
+      latest_assistant_idx = i;
+    }
+  }
+  const bool missing_post_compaction_usage =
+      latest_compaction_idx && (!latest_assistant_idx || *latest_assistant_idx <= *latest_compaction_idx);
+
   out.context_window = ctx.model.context_window;
   out.session_tokens = stats.tokens;
   out.latest_cache_hit_rate = latest_cache_hit_rate_from_messages(sctx.messages);
@@ -294,6 +310,7 @@ ContextUsageSnapshot agent_context_usage(AgentContext& ctx) {
       const std::int64_t extra_out = (live_output > ctx.streaming_usage.output) ? (live_output - ctx.streaming_usage.output) : 0;
       const std::int64_t live_total = usage_tokens + extra_out;
       out.tokens = live_total;
+      out.context_usage_known = true;
 
       out.session_tokens.input += ctx.streaming_usage.input;
       out.session_tokens.output += live_output;
@@ -308,11 +325,13 @@ ContextUsageSnapshot agent_context_usage(AgentContext& ctx) {
       }
     } else {
       out.tokens = base_tokens + streaming_out_est;
+      out.context_usage_known = !missing_post_compaction_usage;
       out.session_tokens.output += streaming_out_est;
       out.session_tokens.total_tokens += streaming_out_est;
     }
   } else {
     out.tokens = base_tokens;
+    out.context_usage_known = !missing_post_compaction_usage;
   }
 
   out.percent = out.context_window > 0
@@ -697,11 +716,23 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
     const auto tools_list = agent_active_tools(ctx);
 
     if (cur_model.api == "acp") {
+      {
+        std::lock_guard<std::mutex> lock(ctx.state_mutex);
+        ctx.has_streaming_usage = false;
+        ctx.streaming_usage = Usage{};
+        ctx.streaming_output_chars = 0;
+      }
       std::string prompt_txt = text;
       for (auto it = sctx.messages.rbegin(); it != sctx.messages.rend(); ++it) {
         if (it->role == "user") { prompt_txt = message_plain_text(*it); break; }
       }
       assistant_msg = acp_prompt(ctx.acp, prompt_txt, images, cb, &ctx.cancel_flag);
+      if (assistant_msg.stop_reason != "error" && assistant_msg.stop_reason != "aborted" &&
+          assistant_msg.usage.input == 0 && assistant_msg.usage.cache_read == 0 &&
+          assistant_msg.usage.total_tokens == 0) {
+        assistant_msg.usage.input = current_context_tokens;
+        assistant_msg.usage.total_tokens = assistant_msg.usage.input + assistant_msg.usage.output;
+      }
     } else if (api_key.empty()) {
       assistant_msg.role = "assistant";
       assistant_msg.provider = cur_model.provider;

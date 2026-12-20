@@ -143,6 +143,7 @@ struct ContextUsageSnapshot {
   std::int64_t tokens = 0;
   std::int64_t context_window = 0;
   double percent = 0.0;
+  bool context_usage_known = true;
   Usage session_tokens;
   double latest_cache_hit_rate = -1.0;
 };

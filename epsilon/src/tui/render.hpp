@@ -40,6 +40,7 @@ struct FooterView {
   double latest_cache_hit_rate = -1.0;
   std::int64_t estimated_context_tokens = 0;
   std::int64_t context_window = 0;
+  bool context_usage_known = true;
   bool auto_compaction = true;
   std::string provider;
   std::string model_id;

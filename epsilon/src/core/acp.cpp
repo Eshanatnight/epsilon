@@ -395,6 +395,39 @@ AgentMessage acp_prompt(
           acp_handle_model_notification(st, notif);
           return;
         }
+        if (kind == "usage_update") {
+          auto parse_usage_obj = [&](const nlohmann::json& u) {
+            if (u.contains("inputTokens")) out.usage.input = u.value("inputTokens", out.usage.input);
+            else if (u.contains("input_tokens")) out.usage.input = u.value("input_tokens", out.usage.input);
+            else if (u.contains("input")) out.usage.input = u.value("input", out.usage.input);
+            if (u.contains("outputTokens")) out.usage.output = u.value("outputTokens", out.usage.output);
+            else if (u.contains("output_tokens")) out.usage.output = u.value("output_tokens", out.usage.output);
+            else if (u.contains("output")) out.usage.output = u.value("output", out.usage.output);
+            if (u.contains("cachedReadTokens")) out.usage.cache_read = u.value("cachedReadTokens", out.usage.cache_read);
+            else if (u.contains("cacheReadInputTokens")) out.usage.cache_read = u.value("cacheReadInputTokens", out.usage.cache_read);
+            else if (u.contains("cacheRead")) out.usage.cache_read = u.value("cacheRead", out.usage.cache_read);
+            if (u.contains("cachedWriteTokens")) out.usage.cache_write = u.value("cachedWriteTokens", out.usage.cache_write);
+            else if (u.contains("cacheWriteInputTokens")) out.usage.cache_write = u.value("cacheWriteInputTokens", out.usage.cache_write);
+            else if (u.contains("cacheWrite")) out.usage.cache_write = u.value("cacheWrite", out.usage.cache_write);
+            if (u.contains("totalTokens")) out.usage.total_tokens = u.value("totalTokens", out.usage.total_tokens);
+            else if (u.contains("total_tokens")) out.usage.total_tokens = u.value("total_tokens", out.usage.total_tokens);
+          };
+          if (upd.contains("usage") && upd["usage"].is_object()) {
+            parse_usage_obj(upd["usage"]);
+          } else if (upd.contains("used") && upd["used"].is_number_integer()) {
+            out.usage.total_tokens = upd["used"].get<std::int64_t>();
+            if (out.usage.input == 0 && out.usage.output == 0) {
+              out.usage.input = out.usage.total_tokens;
+            }
+          }
+          if (upd.contains("cost") && upd["cost"].is_object()) {
+            out.usage.cost = upd["cost"].value("amount", upd["cost"].value("total", out.usage.cost));
+          } else if (upd.contains("cost") && upd["cost"].is_number()) {
+            out.usage.cost = upd["cost"].get<double>();
+          }
+          if (cb.on_usage) cb.on_usage(out.usage);
+          return;
+        }
         if (kind != "agent_message_chunk" && kind != "agent_thought_chunk") return;
         if (!started) { started = true; if (cb.on_start) cb.on_start(); }
         if (kind == "agent_message_chunk") {
@@ -429,6 +462,27 @@ AgentMessage acp_prompt(
   }
   if (thinking_started) { out.content.push_back({.type = "thinking", .thinking = acc_thinking}); if (cb.on_thinking_end) cb.on_thinking_end(1, acc_thinking); }
   if (text_started) { out.content.push_back({.type = "text", .text = acc_text}); if (cb.on_text_end) cb.on_text_end(0, acc_text); }
+  if (res->contains("usage") && (*res)["usage"].is_object()) {
+    const auto& u = (*res)["usage"];
+    if (u.contains("inputTokens")) out.usage.input = u.value("inputTokens", out.usage.input);
+    else if (u.contains("input_tokens")) out.usage.input = u.value("input_tokens", out.usage.input);
+    else if (u.contains("input")) out.usage.input = u.value("input", out.usage.input);
+    if (u.contains("outputTokens")) out.usage.output = u.value("outputTokens", out.usage.output);
+    else if (u.contains("output_tokens")) out.usage.output = u.value("output_tokens", out.usage.output);
+    else if (u.contains("output")) out.usage.output = u.value("output", out.usage.output);
+    if (u.contains("cachedReadTokens")) out.usage.cache_read = u.value("cachedReadTokens", out.usage.cache_read);
+    else if (u.contains("cacheReadInputTokens")) out.usage.cache_read = u.value("cacheReadInputTokens", out.usage.cache_read);
+    else if (u.contains("cacheRead")) out.usage.cache_read = u.value("cacheRead", out.usage.cache_read);
+    if (u.contains("cachedWriteTokens")) out.usage.cache_write = u.value("cachedWriteTokens", out.usage.cache_write);
+    else if (u.contains("cacheWriteInputTokens")) out.usage.cache_write = u.value("cacheWriteInputTokens", out.usage.cache_write);
+    else if (u.contains("cacheWrite")) out.usage.cache_write = u.value("cacheWrite", out.usage.cache_write);
+    if (u.contains("totalTokens")) out.usage.total_tokens = u.value("totalTokens", out.usage.total_tokens);
+    else if (u.contains("total_tokens")) out.usage.total_tokens = u.value("total_tokens", out.usage.total_tokens);
+  }
+  if (out.usage.output == 0 && (!acc_text.empty() || !acc_thinking.empty())) {
+    out.usage.output = std::max<std::int64_t>(
+        1, static_cast<std::int64_t>((acc_text.size() + acc_thinking.size() + 3) / 4));
+  }
   if (res->contains("stopReason") && (*res)["stopReason"].is_string() && (*res)["stopReason"].get<std::string>() == "cancelled") {
     out.stop_reason = "aborted";
   }

@@ -748,3 +748,44 @@ std::optional<std::string> session_last_assistant_text(const SessionState& state
   }
   return std::nullopt;
 }
+
+std::filesystem::path prompt_history_path(const std::filesystem::path& agent_dir, const std::string& cwd) {
+  return agent_dir / "history" / (encode_cwd_dir(cwd) + ".jsonl");
+}
+
+std::vector<std::string> prompt_history_load(const std::filesystem::path& path, std::size_t max_entries) {
+  std::vector<std::string> out;
+  std::ifstream ifs(path);
+  if (!ifs.is_open()) return out;
+
+  std::string line;
+  while (std::getline(ifs, line)) {
+    if (line.empty()) continue;
+    try {
+      const auto j = nlohmann::json::parse(line);
+      if (j.is_object() && j.contains("prompt") && j["prompt"].is_string()) {
+        const std::string prompt = j["prompt"].get<std::string>();
+        if (!prompt.empty() && (out.empty() || out.back() != prompt)) {
+          out.push_back(prompt);
+        }
+      }
+    } catch (...) {
+    }
+  }
+
+  if (max_entries > 0 && out.size() > max_entries) {
+    out.erase(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(out.size() - max_entries));
+  }
+  return out;
+}
+
+void prompt_history_append(const std::filesystem::path& path, const std::string& prompt) {
+  if (prompt.empty() || path.empty()) return;
+  std::error_code ec;
+  if (!path.parent_path().empty()) {
+    std::filesystem::create_directories(path.parent_path(), ec);
+  }
+  std::ofstream ofs(path, std::ios::app);
+  if (!ofs.is_open()) return;
+  ofs << nlohmann::json({{"prompt", prompt}, {"timestamp", now_ms()}}).dump() << '\n';
+}

@@ -160,3 +160,7 @@ std::pair<bool, std::string> session_share(
 SessionContext session_build_context(const SessionState& state);
 SessionStats session_get_stats(const SessionState& state);
 std::optional<std::string> session_last_assistant_text(const SessionState& state);
+
+std::filesystem::path prompt_history_path(const std::filesystem::path& agent_dir, const std::string& cwd);
+std::vector<std::string> prompt_history_load(const std::filesystem::path& path, std::size_t max_entries = 1000);
+void prompt_history_append(const std::filesystem::path& path, const std::string& prompt);

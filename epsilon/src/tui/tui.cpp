@@ -193,8 +193,10 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   std::string editor_text;
   int editor_cursor = 0;
   std::vector<ContentBlock> attached_images = opts.initial_images;
-  std::vector<std::string> input_history;
+  const std::filesystem::path history_file = prompt_history_path(agent.config.agent_dir, agent.config.cwd);
+  std::vector<std::string> input_history = prompt_history_load(history_file);
   int history_idx = -1;
+  std::string history_draft;
   bool ctrl_c_armed = false;
 
   // Selector panel state (epsilon-style bordered panel above footer with live search)
@@ -1234,6 +1236,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     fview.latest_cache_hit_rate = ctx_usage.latest_cache_hit_rate;
     fview.estimated_context_tokens = ctx_usage.tokens;
     fview.context_window = ctx_usage.context_window;
+    fview.context_usage_known = ctx_usage.context_usage_known;
     fview.auto_compaction = agent.config.auto_compaction;
     fview.attached_images = attached_images.size();
     auto footer = render_footer(fview, theme);
@@ -1664,8 +1667,14 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       editor_text.clear();
       editor_cursor = 0;
       refresh_autocomplete();
-      input_history.push_back(txt);
+      if (!txt.empty()) {
+        if (input_history.empty() || input_history.back() != txt) {
+          input_history.push_back(txt);
+        }
+        prompt_history_append(history_file, txt);
+      }
       history_idx = -1;
+      history_draft.clear();
 
       if (auto img = try_load_image_file(txt, agent.config.cwd)) {
         attached_images.push_back(*img);
@@ -1730,28 +1739,51 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       }
     }
 
-    if (ev == ftxui::Event::ArrowUp && editor_text.find('\n') == std::string::npos && !input_history.empty()) {
-      if (history_idx < 0) history_idx = static_cast<int>(input_history.size()) - 1;
-      else if (history_idx > 0) --history_idx;
+    const std::size_t cursor_pos = std::min<std::size_t>(
+        static_cast<std::size_t>(std::max(0, editor_cursor)),
+        editor_text.size());
+    const bool on_first_line = editor_text.substr(0, cursor_pos).find('\n') == std::string::npos;
+    const bool on_last_line = editor_text.find('\n', cursor_pos) == std::string::npos;
+
+    auto dismiss_autocomplete_for_history = [&]() {
+      ac_mode.clear();
+      ac_items.clear();
+      ac_selected = 0;
+      ac_dismissed = true;
+    };
+
+    if (ev == ftxui::Event::ArrowUp && on_first_line && !input_history.empty()) {
+      if (history_idx < 0) {
+        history_draft = editor_text;
+        history_idx = static_cast<int>(input_history.size()) - 1;
+      } else if (history_idx > 0) {
+        --history_idx;
+      }
       editor_text = input_history[static_cast<size_t>(history_idx)];
       editor_cursor = static_cast<int>(editor_text.size());
-      refresh_autocomplete();
+      dismiss_autocomplete_for_history();
       return true;
     }
-    if (ev == ftxui::Event::ArrowDown && editor_text.find('\n') == std::string::npos && history_idx >= 0) {
+    if (ev == ftxui::Event::ArrowDown && on_last_line && history_idx >= 0) {
       if (history_idx + 1 < static_cast<int>(input_history.size())) {
         ++history_idx;
         editor_text = input_history[static_cast<size_t>(history_idx)];
       } else {
         history_idx = -1;
-        editor_text.clear();
+        editor_text = history_draft;
+        history_draft.clear();
       }
       editor_cursor = static_cast<int>(editor_text.size());
-      refresh_autocomplete();
+      dismiss_autocomplete_for_history();
       return true;
     }
 
+    const std::string prev_editor_text = editor_text;
     const bool handled = dispatch_input_event(editor_input, ev, agent.ext.keybindings);
+    if (editor_text != prev_editor_text) {
+      history_idx = -1;
+      history_draft.clear();
+    }
     refresh_autocomplete();
     return handled;
   });

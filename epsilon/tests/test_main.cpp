@@ -311,6 +311,18 @@ TEST_CASE("TUI pure renderers match epsilon layout") {
     CHECK(foot.find("↑1.5k ↓250") != std::string::npos);
     CHECK(foot.find("10.0%/200k (auto)") != std::string::npos);
     CHECK(foot.find("(anthropic) claude-sonnet-4-5 • medium") != std::string::npos);
+
+    FooterView fv_unknown;
+    fv_unknown.cwd = "/tmp/demo";
+    fv_unknown.git_branch = "main";
+    fv_unknown.tokens = Usage{.input = 579000, .output = 89000, .cache_read = 12000000, .cost = 2.437};
+    fv_unknown.latest_cache_hit_rate = 98.0;
+    fv_unknown.context_window = 1000000;
+    fv_unknown.context_usage_known = false;
+    fv_unknown.auto_compaction = true;
+    const std::string foot_unknown = render_element_to_string(render_footer(fv_unknown, dark), 100, 3);
+    CHECK(foot_unknown.find("/tmp/demo (main)") == 0);
+    CHECK(foot_unknown.find("↑579k ↓89k R12M CH98.0% $2.437 ?/1.0M (auto)") != std::string::npos);
   }
 
   SUBCASE("Model selector panel and inline file autocomplete") {
@@ -1774,4 +1786,37 @@ TEST_CASE("OpenAI SSE usage emits on_usage callback") {
   CHECK(captured.input == 120);
   CHECK(captured.output == 30);
   CHECK(captured.total_tokens == 150);
+}
+
+TEST_CASE("Per-project prompt history: persistence, project isolation, deduplication, and cap") {
+  TempDir tmp;
+  const auto agent_dir = tmp.path / "agent";
+  const std::string proj_a = (tmp.path / "proj-a").string();
+  const std::string proj_b = (tmp.path / "proj-b").string();
+
+  const auto path_a = prompt_history_path(agent_dir, proj_a);
+  const auto path_b = prompt_history_path(agent_dir, proj_b);
+  CHECK(path_a != path_b);
+  CHECK(prompt_history_load(path_a).empty());
+
+  prompt_history_append(path_a, "first prompt");
+  prompt_history_append(path_a, "first prompt"); // consecutive duplicate ignored on load
+  prompt_history_append(path_a, "line one\nline two");
+  prompt_history_append(path_a, "third prompt");
+  prompt_history_append(path_b, "other project prompt");
+
+  const auto loaded_a = prompt_history_load(path_a);
+  REQUIRE(loaded_a.size() == 3);
+  CHECK(loaded_a[0] == "first prompt");
+  CHECK(loaded_a[1] == "line one\nline two");
+  CHECK(loaded_a[2] == "third prompt");
+
+  const auto loaded_b = prompt_history_load(path_b);
+  REQUIRE(loaded_b.size() == 1);
+  CHECK(loaded_b[0] == "other project prompt");
+
+  const auto capped = prompt_history_load(path_a, 2);
+  REQUIRE(capped.size() == 2);
+  CHECK(capped[0] == "line one\nline two");
+  CHECK(capped[1] == "third prompt");
 }

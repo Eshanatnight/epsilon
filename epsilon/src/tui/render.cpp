@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <sstream>
@@ -296,8 +297,9 @@ std::string format_tokens_compact(std::int64_t count) {
   char buf[32];
   if (count < 1000) std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(count));
   else if (count < 10000) std::snprintf(buf, sizeof(buf), "%.1fk", static_cast<double>(count) / 1000.0);
-  else if (count < 1000000) std::snprintf(buf, sizeof(buf), "%lldk", static_cast<long long>(count / 1000));
-  else std::snprintf(buf, sizeof(buf), "%.1fM", static_cast<double>(count) / 1000000.0);
+  else if (count < 1000000) std::snprintf(buf, sizeof(buf), "%lldk", static_cast<long long>(std::llround(static_cast<double>(count) / 1000.0)));
+  else if (count < 10000000) std::snprintf(buf, sizeof(buf), "%.1fM", static_cast<double>(count) / 1000000.0);
+  else std::snprintf(buf, sizeof(buf), "%lldM", static_cast<long long>(std::llround(static_cast<double>(count) / 1000000.0)));
   return buf;
 }
 
@@ -1402,15 +1404,23 @@ ftxui::Element render_footer(const FooterView& view, const Theme& theme) {
     stats_ss << cbuf;
   }
 
-  const double ctx_pct = view.context_window > 0
+  const double ctx_pct = (view.context_usage_known && view.context_window > 0)
                              ? (100.0 * static_cast<double>(view.estimated_context_tokens) / static_cast<double>(view.context_window))
                              : 0.0;
   char pct_buf[64];
-  std::snprintf(pct_buf, sizeof(pct_buf), "%.1f%%/%s%s", ctx_pct,
-                format_tokens_compact(view.context_window).c_str(),
-                view.auto_compaction ? " (auto)" : "");
+  if (!view.context_usage_known) {
+    std::snprintf(pct_buf, sizeof(pct_buf), "?/%s%s",
+                  format_tokens_compact(view.context_window).c_str(),
+                  view.auto_compaction ? " (auto)" : "");
+  } else {
+    std::snprintf(pct_buf, sizeof(pct_buf), "%.1f%%/%s%s", ctx_pct,
+                  format_tokens_compact(view.context_window).c_str(),
+                  view.auto_compaction ? " (auto)" : "");
+  }
 
-  const std::string ctx_tok = (ctx_pct > 90.0) ? "error" : ((ctx_pct > 70.0) ? "warning" : "dim");
+  const std::string ctx_tok = (!view.context_usage_known)
+                                  ? "dim"
+                                  : ((ctx_pct > 90.0) ? "error" : ((ctx_pct > 70.0) ? "warning" : "dim"));
   const std::string think_str = (view.thinking_level == ThinkingLevel::Off)
                                     ? "thinking off"
                                     : thinking_to_string(view.thinking_level);
@@ -1419,21 +1429,21 @@ ftxui::Element render_footer(const FooterView& view, const Theme& theme) {
 
   ftxui::Elements right_top;
   if (view.attached_images > 0) {
-    right_top.push_back(ftxui::text("[Images: " + std::to_string(view.attached_images) + "] ") |
+    right_top.push_back(ftxui::text("[Images: " + std::to_string(view.attached_images) + "]") |
                         ftxui::color(to_ftxui_color(theme, "warning")));
   }
 
   return ftxui::vbox({
       ftxui::hbox({
-          ftxui::text(" " + left_loc) | ftxui::color(dim_col),
+          ftxui::text(left_loc) | ftxui::color(dim_col),
           ftxui::filler(),
           ftxui::hbox(std::move(right_top)),
       }),
       ftxui::hbox({
-          ftxui::text(" " + stats_ss.str()) | ftxui::color(dim_col),
+          ftxui::text(stats_ss.str()) | ftxui::color(dim_col),
           ftxui::text(pct_buf) | ftxui::color(to_ftxui_color(theme, ctx_tok)),
           ftxui::filler(),
-          ftxui::text(right_model + " ") | ftxui::color(dim_col),
+          ftxui::text(right_model) | ftxui::color(dim_col),
       }),
   });
 }
