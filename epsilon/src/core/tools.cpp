@@ -200,59 +200,81 @@ ToolResult tool_read(const nlohmann::json& args, ToolContext& ctx) {
     };
   }
 
-  const std::string bytes = read_file_bytes(p, ec);
-  if (ec) return make_tool_error("Failed to read file: " + path_str);
+  std::ifstream ifs(p, std::ios::binary);
+  if (!ifs) return make_tool_error("Failed to read file: " + path_str);
 
-  std::vector<std::string_view> all_lines;
-  {
-    std::string_view sv(bytes);
-    size_t start = 0;
-    while (start <= sv.size()) {
-      size_t pos = sv.find('\n', start);
-      if (pos == std::string_view::npos) {
-        all_lines.push_back(sv.substr(start));
-        break;
-      }
-      all_lines.push_back(sv.substr(start, pos - start));
-      start = pos + 1;
-      if (start == sv.size()) {
-        all_lines.push_back("");
-        break;
-      }
-    }
-  }
-
-  const size_t total_file_lines = all_lines.size();
   size_t start_line = 1;
   if (args.contains("offset") && args["offset"].is_number_integer()) {
     const auto off = args["offset"].get<std::int64_t>();
     if (off < 1) return make_tool_error("offset must be >= 1");
     start_line = static_cast<size_t>(off);
   }
+
+  bool has_limit = false;
+  size_t req_limit = SIZE_MAX;
+  if (args.contains("limit") && args["limit"].is_number_integer()) {
+    const auto lim = args["limit"].get<std::int64_t>();
+    if (lim < 0) return make_tool_error("limit must be >= 0");
+    has_limit = true;
+    req_limit = static_cast<size_t>(lim);
+  }
+
+  const size_t max_collect_lines = has_limit ? std::min(req_limit, DEFAULT_MAX_LINES + 1) : (DEFAULT_MAX_LINES + 1);
+  std::string slice;
+  size_t total_file_lines = 0;
+  size_t collected_lines = 0;
+  size_t first_line_bytes = 0;
+
+  std::string cur_line;
+  bool any_byte = false;
+  bool ended_with_nl = false;
+  char chunk[65536];
+  while (ifs.read(chunk, sizeof(chunk)) || ifs.gcount() > 0) {
+    any_byte = true;
+    const std::streamsize n = ifs.gcount();
+    ended_with_nl = (n > 0 && chunk[n - 1] == '\n');
+    for (std::streamsize k = 0; k < n; ++k) {
+      const char ch = chunk[k];
+      if (ch == '\n') {
+        ++total_file_lines;
+        const size_t line_no = total_file_lines;
+        if (line_no >= start_line && collected_lines < max_collect_lines && slice.size() <= DEFAULT_MAX_BYTES * 2) {
+          if (collected_lines == 0) first_line_bytes = cur_line.size();
+          else slice.push_back('\n');
+          slice.append(cur_line);
+          ++collected_lines;
+        }
+        cur_line.clear();
+      } else {
+        if (total_file_lines + 1 >= start_line && collected_lines < max_collect_lines && cur_line.size() <= DEFAULT_MAX_BYTES * 2) {
+          cur_line.push_back(ch);
+        }
+      }
+    }
+  }
+  if (!any_byte || ended_with_nl || !cur_line.empty()) {
+    ++total_file_lines;
+    const size_t line_no = total_file_lines;
+    if (line_no >= start_line && collected_lines < max_collect_lines && slice.size() <= DEFAULT_MAX_BYTES * 2) {
+      if (collected_lines == 0) first_line_bytes = cur_line.size();
+      else slice.push_back('\n');
+      slice.append(cur_line);
+      ++collected_lines;
+    }
+  }
+
   if (start_line > total_file_lines) {
     return make_tool_error("Offset " + std::to_string(start_line) + " is beyond end of file (" +
                            std::to_string(total_file_lines) + " lines total)");
   }
 
-  size_t end_line = total_file_lines;
-  bool has_limit = false;
-  if (args.contains("limit") && args["limit"].is_number_integer()) {
-    const auto lim = args["limit"].get<std::int64_t>();
-    if (lim < 0) return make_tool_error("limit must be >= 0");
-    has_limit = true;
-    end_line = std::min(total_file_lines, start_line - 1 + static_cast<size_t>(lim));
-  }
-
-  std::string slice;
-  for (size_t i = start_line - 1; i < end_line; ++i) {
-    if (i > start_line - 1) slice.push_back('\n');
-    slice.append(all_lines[i]);
-  }
+  const size_t end_line = has_limit
+      ? std::min(total_file_lines, start_line - 1 + req_limit)
+      : total_file_lines;
 
   const auto trunc = truncate_head(slice);
   if (trunc.first_line_exceeds_limit) {
-    const size_t line_bytes = all_lines[start_line - 1].size();
-    return make_tool_text("[Line " + std::to_string(start_line) + " is " + format_size(line_bytes) +
+    return make_tool_text("[Line " + std::to_string(start_line) + " is " + format_size(first_line_bytes) +
                           ", exceeds 50.0KB limit. Use bash: sed -n '" + std::to_string(start_line) +
                           "p' " + path_str + " | head -c 50.0KB]");
   }
@@ -661,6 +683,77 @@ ToolResult tool_grep(const nlohmann::json& args, ToolContext& ctx) {
   return make_tool_text(result);
 }
 
+static std::vector<std::string> load_gitignore_patterns(const std::filesystem::path& root) {
+  std::vector<std::string> pats;
+  std::error_code ec;
+  const std::filesystem::path gi = root / ".gitignore";
+  if (!std::filesystem::exists(gi, ec)) return pats;
+  std::ifstream ifs(gi);
+  std::string line;
+  while (std::getline(ifs, line)) {
+    line = trim_str(line);
+    if (line.empty() || line.front() == '#' || line.front() == '!') continue;
+    while (!line.empty() && line.back() == '/') line.pop_back();
+    if (!line.empty()) pats.push_back(line);
+  }
+  return pats;
+}
+
+static bool matches_gitignore(const std::vector<std::string>& pats, const std::string& rel, const std::string& fname) {
+  for (const auto& pat : pats) {
+    const std::string target = (pat.find('/') != std::string::npos) ? rel : fname;
+    if (glob_match(pat, target)) return true;
+  }
+  return false;
+}
+
+std::vector<std::string> find_workspace_files(const std::string& cwd, const std::string& query, size_t max_items) {
+  std::vector<std::string> matches;
+  const std::string q = to_lower_str(query);
+  if (command_exists("fd")) {
+    const std::string cmd = "fd --type f --hidden --no-require-git --exclude .git --max-results " +
+        std::to_string(std::max<size_t>(max_items * 4, 64)) + " . \"" + cwd + "\" 2>/dev/null";
+    if (FILE* pipe = ::popen(cmd.c_str(), "r")) {
+      char buf[1024];
+      std::error_code ec;
+      while (std::fgets(buf, sizeof(buf), pipe) != nullptr) {
+        std::string p = trim_str(buf);
+        if (p.empty()) continue;
+        std::string rel = std::filesystem::relative(p, cwd, ec).generic_string();
+        if (rel.empty()) rel = p;
+        if (q.empty() || to_lower_str(rel).find(q) != std::string::npos) {
+          matches.push_back(rel);
+          if (matches.size() >= max_items) break;
+        }
+      }
+      ::pclose(pipe);
+      if (!matches.empty()) {
+        std::sort(matches.begin(), matches.end());
+        return matches;
+      }
+    }
+  }
+
+  const auto gi = load_gitignore_patterns(cwd);
+  std::error_code ec;
+  for (auto it = std::filesystem::recursive_directory_iterator(cwd, std::filesystem::directory_options::skip_permission_denied, ec);
+       it != std::filesystem::recursive_directory_iterator(); ++it) {
+    const std::string fname = it->path().filename().string();
+    const std::string rel = std::filesystem::relative(it->path(), cwd, ec).generic_string();
+    if (fname == ".git" || fname == "node_modules" || matches_gitignore(gi, rel, fname)) {
+      it.disable_recursion_pending();
+      continue;
+    }
+    if (!it->is_regular_file(ec)) continue;
+    if (q.empty() || to_lower_str(rel).find(q) != std::string::npos) {
+      matches.push_back(rel);
+      if (matches.size() >= max_items) break;
+    }
+  }
+  std::sort(matches.begin(), matches.end());
+  return matches;
+}
+
 ToolResult tool_find(const nlohmann::json& args, ToolContext& ctx) {
   if (!args.contains("pattern") || !args["pattern"].is_string()) return make_tool_error("Missing required parameter: pattern");
   const std::string pattern = args["pattern"].get<std::string>();
@@ -672,12 +765,50 @@ ToolResult tool_find(const nlohmann::json& args, ToolContext& ctx) {
 
   std::vector<std::string> results;
   bool hit_limit = false;
+
+  if (command_exists("fd")) {
+    const std::string full_flag = (pattern.find('/') != std::string::npos) ? "--full-path " : "";
+    const std::string cmd = "fd --glob " + full_flag + "--hidden --no-require-git --exclude .git --max-results " +
+        std::to_string(limit) + " \"" + pattern + "\" \"" + search_path + "\" 2>/dev/null";
+    if (FILE* pipe = ::popen(cmd.c_str(), "r")) {
+      char buf[1024];
+      while (std::fgets(buf, sizeof(buf), pipe) != nullptr) {
+        std::string p = trim_str(buf);
+        if (p.empty()) continue;
+        std::string rel = std::filesystem::relative(p, search_path, ec).generic_string();
+        if (rel.empty()) rel = p;
+        if (std::filesystem::is_directory(p, ec) && !rel.ends_with("/")) rel += "/";
+        results.push_back(rel);
+        if (static_cast<int>(results.size()) >= limit) { hit_limit = true; break; }
+      }
+      if (::pclose(pipe) == 0) {
+        if (results.empty()) return make_tool_text("No files found matching pattern");
+        std::sort(results.begin(), results.end());
+        std::string joined;
+        for (size_t i = 0; i < results.size(); ++i) {
+          if (i > 0) joined.push_back('\n');
+          joined.append(results[i]);
+        }
+        const auto trunc = truncate_head(joined, {.max_lines = SIZE_MAX, .max_bytes = DEFAULT_MAX_BYTES});
+        std::string out = trunc.content;
+        if (hit_limit || trunc.truncated) out += "\n\n[" + std::to_string(results.size()) + " results shown (limit reached)]";
+        return make_tool_text(out);
+      }
+      results.clear();
+      hit_limit = false;
+    }
+  }
+
+  const auto gi = load_gitignore_patterns(search_path);
   for (auto it = std::filesystem::recursive_directory_iterator(
            search_path, std::filesystem::directory_options::skip_permission_denied, ec);
        it != std::filesystem::recursive_directory_iterator(); ++it) {
     const std::string fname = it->path().filename().string();
-    if (fname == ".git" || fname == "node_modules") { it.disable_recursion_pending(); continue; }
     std::string rel = std::filesystem::relative(it->path(), search_path, ec).generic_string();
+    if (fname == ".git" || fname == "node_modules" || matches_gitignore(gi, rel, fname)) {
+      it.disable_recursion_pending();
+      continue;
+    }
     const std::string target = (pattern.find('/') != std::string::npos) ? rel : fname;
     if (glob_match(pattern, target)) {
       if (it->is_directory(ec)) rel += "/";

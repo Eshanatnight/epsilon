@@ -60,23 +60,7 @@ static std::optional<ContentBlock> try_load_image_file(const std::string& raw_pa
 }
 
 static std::vector<std::string> collect_workspace_files(const std::string& cwd, const std::string& query, size_t max_items = 14) {
-  std::vector<std::string> matches;
-  const std::string q = to_lower_str(query);
-  std::error_code ec;
-  for (auto it = std::filesystem::recursive_directory_iterator(cwd, std::filesystem::directory_options::skip_permission_denied, ec);
-       it != std::filesystem::recursive_directory_iterator(); ++it) {
-    const std::string fname = it->path().filename().string();
-    if (fname == ".git" || fname == "node_modules" || fname == "build") { it.disable_recursion_pending(); continue; }
-    if (!it->is_regular_file(ec)) continue;
-    const std::string rel = std::filesystem::relative(it->path(), cwd, ec).generic_string();
-    if (q.empty() || to_lower_str(rel).find(q) != std::string::npos) {
-      matches.push_back(rel);
-      if (matches.size() >= max_items * 3) break;
-    }
-  }
-  std::sort(matches.begin(), matches.end());
-  if (matches.size() > max_items) matches.resize(max_items);
-  return matches;
+  return find_workspace_files(cwd, query, max_items);
 }
 
 static std::string format_read_range_from_args(const nlohmann::json& args) {

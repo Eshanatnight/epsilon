@@ -1174,3 +1174,38 @@ TEST_CASE("WebSocket URL conversion and CacheWarmer background timer lifecycle")
       ext_load(tmp.path, tmp.path.string(), {.trust_project = false}));
   CHECK(agent->warmer_thread.joinable());
 }
+
+TEST_CASE("tool_find and @file respect .gitignore and tool_read streams large files") {
+  TempDir tmp;
+  {
+    std::ofstream gi(tmp.path / ".gitignore");
+    gi << "*.ignored\nignored_dir\n";
+  }
+  std::filesystem::create_directories(tmp.path / "ignored_dir");
+  {
+    std::ofstream f1(tmp.path / "keep.txt");
+    f1 << "l1\nl2\nl3\nl4\nl5\n";
+    std::ofstream f2(tmp.path / "skip.ignored");
+    f2 << "secret";
+    std::ofstream f3(tmp.path / "ignored_dir" / "hidden.txt");
+    f3 << "secret";
+  }
+
+  ToolContext ctx{.cwd = tmp.path.string()};
+  const auto fres = tool_find({{"pattern", "*"}}, ctx);
+  CHECK_FALSE(fres.is_error);
+  const std::string ftxt = tool_result_plain_text(fres);
+  CHECK(ftxt.find("keep.txt") != std::string::npos);
+  CHECK(ftxt.find("skip.ignored") == std::string::npos);
+  CHECK(ftxt.find("hidden.txt") == std::string::npos);
+
+  const auto ws_files = find_workspace_files(tmp.path.string(), "", 20);
+  CHECK(std::find(ws_files.begin(), ws_files.end(), "keep.txt") != ws_files.end());
+  CHECK(std::find(ws_files.begin(), ws_files.end(), "skip.ignored") == ws_files.end());
+
+  const auto rres = tool_read({{"path", "keep.txt"}, {"offset", 2}, {"limit", 2}}, ctx);
+  CHECK_FALSE(rres.is_error);
+  const std::string rtxt = tool_result_plain_text(rres);
+  CHECK(rtxt.find("l2\nl3") != std::string::npos);
+  CHECK(rtxt.find("3 more lines in file") != std::string::npos);
+}
