@@ -8,6 +8,7 @@
 #include "core/compaction.hpp"
 #include "core/extensibility.hpp"
 #include "core/http.hpp"
+#include "core/image.hpp"
 #include "core/json_util.hpp"
 #include "core/mcp.hpp"
 #include "core/models.hpp"
@@ -1052,4 +1053,25 @@ TEST_CASE("Configurable keybindings event-to-spec mapping and dispatch") {
   custom["app.message.copy"] = {"ctrl+y"};
   CHECK_FALSE(keybindings_match(custom, "app.message.copy", ftxui_event_to_key_spec(ftxui::Event::Special("\x18"))));
   CHECK(keybindings_match(custom, "app.message.copy", ftxui_event_to_key_spec(ftxui::Event::Special("\x19"))));
+}
+
+TEST_CASE("Image dimension detection, terminal protocol detection, and Kitty/iTerm2 escapes") {
+  // Minimal 24-byte PNG header with 320x240 IHDR
+  std::string png(24, '\0');
+  png[0] = '\x89'; png[1] = 'P'; png[2] = 'N'; png[3] = 'G';
+  png[18] = '\x01'; png[19] = '\x40'; // width = 320
+  png[22] = '\x00'; png[23] = '\xF0'; // height = 240
+  const auto dims = detect_image_dimensions(png, "image/png");
+  CHECK(dims.width == 320);
+  CHECK(dims.height == 240);
+
+  CHECK(detect_terminal_image_protocol("ghostty", "xterm-ghostty", "") == TerminalImageProtocol::Kitty);
+  CHECK(detect_terminal_image_protocol("iTerm.app", "xterm-256color", "") == TerminalImageProtocol::ITerm2);
+  CHECK(detect_terminal_image_protocol("Apple_Terminal", "xterm-256color", "") == TerminalImageProtocol::None);
+
+  const std::string kitty = format_kitty_image_escape("AAAA", 20, 10);
+  CHECK(kitty.find("\x1b_Ga=T,f=100,c=20,r=10,m=0;AAAA\x1b\\") != std::string::npos);
+
+  const std::string iterm = format_iterm2_image_escape("AAAA", 20, 10);
+  CHECK(iterm.find("\x1b]1337;File=inline=1;width=20;height=10;preserveAspectRatio=1:AAAA\x07") != std::string::npos);
 }

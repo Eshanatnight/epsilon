@@ -1,5 +1,6 @@
 #include "tui/tui.hpp"
 #include "core/clipboard.hpp"
+#include "core/image.hpp"
 #include "core/json_util.hpp"
 #include "core/tools.hpp"
 #include "tui/render.hpp"
@@ -53,14 +54,9 @@ static std::optional<ContentBlock> try_load_image_file(const std::string& raw_pa
   else if (ext == ".bmp") mime = "image/bmp";
   else return std::nullopt;
 
-  std::ifstream ifs(p, std::ios::binary | std::ios::ate);
-  if (!ifs) return std::nullopt;
-  const auto sz = ifs.tellg();
-  if (sz <= 0) return std::nullopt;
-  std::string buf(static_cast<size_t>(sz), '\0');
-  ifs.seekg(0);
-  ifs.read(buf.data(), sz);
-  return ContentBlock{.type = "image", .data = base64_encode(buf), .mime_type = mime};
+  const ProcessedImage img = process_image_file(p, mime, 2000, true);
+  if (img.data.empty()) return std::nullopt;
+  return ContentBlock{.type = "image", .data = base64_encode(img.data), .mime_type = img.mime_type};
 }
 
 static std::vector<std::string> collect_workspace_files(const std::string& cwd, const std::string& query, size_t max_items = 14) {

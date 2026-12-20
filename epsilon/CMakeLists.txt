@@ -52,6 +52,7 @@ add_library(epsilon_core STATIC
   src/core/truncate.cpp
   src/core/tools.cpp
   src/core/http.cpp
+  src/core/image.cpp
   src/core/auth.cpp
   src/core/models.cpp
   src/core/providers.cpp

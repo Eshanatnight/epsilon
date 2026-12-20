@@ -1,4 +1,5 @@
 #include "core/tools.hpp"
+#include "core/image.hpp"
 #include "core/json_util.hpp"
 #include "core/truncate.hpp"
 
@@ -184,12 +185,16 @@ ToolResult tool_read(const nlohmann::json& args, ToolContext& ctx) {
 
   const std::string mime = detect_image_mime(p);
   if (!mime.empty()) {
-    const std::string bytes = read_file_bytes(p, ec);
-    if (ec) return make_tool_error("Failed to read image file: " + path_str);
+    const ProcessedImage img = process_image_file(p, mime, 2000, true);
+    if (img.data.empty()) return make_tool_error("Failed to read image file: " + path_str);
+    std::string note = "Read image file [" + img.mime_type + "]";
+    if (img.width > 0 && img.height > 0) {
+      note += " (" + std::to_string(img.width) + "x" + std::to_string(img.height) + (img.resized ? ", resized" : "") + ")";
+    }
     return {
         .content = {
-            {.type = "text", .text = "Read image file [" + mime + "]"},
-            {.type = "image", .data = base64_encode(bytes), .mime_type = mime}
+            {.type = "text", .text = note},
+            {.type = "image", .data = base64_encode(img.data), .mime_type = img.mime_type}
         },
         .is_error = false
     };
