@@ -297,6 +297,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   std::vector<std::string> input_history = prompt_history_load(history_file);
   int history_idx = -1;
   std::string history_draft;
+  bool ctrl_c_armed = false;
 
   // Selector panel state (epsilon-style bordered panel above footer with live search)
   bool picker_active = false;
@@ -1828,11 +1829,21 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       return true;
     }
     if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.clear", key_spec)) {
-      editor_text.clear();
-      editor_cursor = 0;
-      refresh_autocomplete();
+      if (!editor_text.empty()) {
+        editor_text.clear();
+        editor_cursor = 0;
+        refresh_autocomplete();
+        ctrl_c_armed = false;
+      } else if (ctrl_c_armed) {
+        screen.Exit();
+      } else {
+        ctrl_c_armed = true;
+        toast_notice = "Press Ctrl+C again to exit";
+        toast_until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+      }
       return true;
     }
+    ctrl_c_armed = false;
 
     if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.interrupt", key_spec)) {
       if (!ac_dismissed && !ac_mode.empty()) {
