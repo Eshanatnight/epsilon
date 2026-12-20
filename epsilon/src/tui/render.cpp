@@ -894,14 +894,81 @@ ftxui::Element render_user_message(const TranscriptItem& item, const Theme& them
          ftxui::bgcolor(to_ftxui_color(theme, "userMessageBg"));
 }
 
-ftxui::Element render_assistant_message(const TranscriptItem& item, const Theme& theme, bool show_thinking) {
+ThinkingPreview truncate_thinking_preview(
+    std::string_view thinking,
+    bool expand_thinking,
+    std::size_t max_lines,
+    std::size_t max_chars) {
+  if (expand_thinking || thinking.empty()) {
+    return {std::string(thinking), false, 0};
+  }
+  const auto lines = split_lines(thinking);
+  std::string out;
+  bool truncated = false;
+  std::size_t shown_lines = 0;
+
+  for (std::size_t i = 0; i < lines.size() && i < max_lines; ++i) {
+    const std::size_t sep = (i > 0) ? 1 : 0;
+    if (out.size() + sep + lines[i].size() <= max_chars) {
+      if (sep) out.push_back('\n');
+      out += lines[i];
+      shown_lines = i + 1;
+      continue;
+    }
+    std::size_t budget = (max_chars > out.size()) ? (max_chars - out.size()) : 0;
+    if (sep && budget > 0) {
+      out.push_back('\n');
+      --budget;
+    }
+    std::size_t take = std::min(budget, lines[i].size());
+    while (take > 0 && (static_cast<unsigned char>(lines[i][take]) & 0xC0) == 0x80) {
+      --take;
+    }
+    out.append(lines[i].substr(0, take));
+    shown_lines = i + 1;
+    truncated = true;
+    break;
+  }
+
+  if (!truncated && lines.size() > max_lines) {
+    truncated = true;
+  }
+  const std::size_t remaining = (lines.size() > shown_lines) ? (lines.size() - shown_lines) : 0;
+  if (truncated) {
+    out += "...";
+  }
+  return {std::move(out), truncated, remaining};
+}
+
+static void append_thinking_elements(
+    ftxui::Elements& parts,
+    std::string_view thinking,
+    const Theme& theme,
+    bool show_thinking,
+    bool expand_thinking) {
+  const auto think_col = to_ftxui_color(theme, "thinkingText");
+  if (!show_thinking) {
+    parts.push_back(ftxui::text("Thinking...") | ftxui::dim | ftxui::color(think_col));
+    return;
+  }
+  const ThinkingPreview preview = truncate_thinking_preview(thinking, expand_thinking);
+  parts.push_back(ftxui::paragraph(preview.text) | ftxui::dim | ftxui::color(think_col));
+  if (preview.truncated) {
+    const std::string prefix = preview.remaining_lines > 0
+                                   ? ("... (" + std::to_string(preview.remaining_lines) + " more lines, ")
+                                   : "... (";
+    parts.push_back(ftxui::hbox({
+        ftxui::text(prefix) | ftxui::color(to_ftxui_color(theme, "muted")),
+        render_key_hint(theme, "ctrl+o", "to expand"),
+        ftxui::text(")") | ftxui::color(to_ftxui_color(theme, "muted")),
+    }));
+  }
+}
+
+ftxui::Element render_assistant_message(const TranscriptItem& item, const Theme& theme, bool show_thinking, bool expand_thinking) {
   ftxui::Elements parts;
   if (!item.thinking.empty()) {
-    if (show_thinking) {
-      parts.push_back(ftxui::paragraph(item.thinking) | ftxui::dim | ftxui::color(to_ftxui_color(theme, "thinkingText")));
-    } else {
-      parts.push_back(ftxui::text("Thinking...") | ftxui::dim | ftxui::color(to_ftxui_color(theme, "thinkingText")));
-    }
+    append_thinking_elements(parts, item.thinking, theme, show_thinking, expand_thinking);
     if (!item.text.empty()) parts.push_back(ftxui::text(""));
   }
   if (!item.text.empty()) {
@@ -1098,7 +1165,7 @@ ftxui::Element render_system_message(const TranscriptItem& item, const Theme& th
 
 ftxui::Element render_transcript_item(const TranscriptItem& item, const Theme& theme, bool show_thinking, bool expand_tools, std::int64_t now_ms_val) {
   if (item.role == "user") return render_user_message(item, theme);
-  if (item.role == "assistant") return render_assistant_message(item, theme, show_thinking);
+  if (item.role == "assistant") return render_assistant_message(item, theme, show_thinking, expand_tools);
   if (item.role == "tool") return render_tool_execution(item, theme, expand_tools, now_ms_val);
   if (item.role == "bash") return render_bash_execution(item, theme, expand_tools);
   return render_system_message(item, theme);
@@ -1108,14 +1175,11 @@ ftxui::Element render_streaming_block(
     std::string_view streaming_text,
     std::string_view streaming_thinking,
     const Theme& theme,
-    bool show_thinking) {
+    bool show_thinking,
+    bool expand_thinking) {
   ftxui::Elements parts;
   if (!streaming_thinking.empty()) {
-    if (show_thinking) {
-      parts.push_back(ftxui::paragraph(std::string(streaming_thinking)) | ftxui::dim | ftxui::color(to_ftxui_color(theme, "thinkingText")));
-    } else {
-      parts.push_back(ftxui::text("Thinking...") | ftxui::dim | ftxui::color(to_ftxui_color(theme, "thinkingText")));
-    }
+    append_thinking_elements(parts, streaming_thinking, theme, show_thinking, expand_thinking);
     if (!streaming_text.empty()) parts.push_back(ftxui::text(""));
   }
   if (!streaming_text.empty()) {

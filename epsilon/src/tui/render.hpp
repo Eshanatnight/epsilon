@@ -72,9 +72,21 @@ ftxui::Element render_inline_markdown(std::string_view line, const Theme& theme,
 std::string render_latex_text(std::string_view expr);
 std::vector<std::string> render_mermaid_ascii(std::string_view src);
 
+struct ThinkingPreview {
+  std::string text;
+  bool truncated = false;
+  std::size_t remaining_lines = 0;
+};
+
+ThinkingPreview truncate_thinking_preview(
+    std::string_view thinking,
+    bool expand_thinking,
+    std::size_t max_lines = 5,
+    std::size_t max_chars = 400);
+
 ftxui::Element render_markdown(std::string_view text, const Theme& theme, std::string_view base_color_token = "text");
 ftxui::Element render_user_message(const TranscriptItem& item, const Theme& theme);
-ftxui::Element render_assistant_message(const TranscriptItem& item, const Theme& theme, bool show_thinking);
+ftxui::Element render_assistant_message(const TranscriptItem& item, const Theme& theme, bool show_thinking, bool expand_thinking = false);
 ftxui::Element render_tool_execution(const TranscriptItem& item, const Theme& theme, bool expand_tools, std::int64_t now_ms_val = 0);
 ftxui::Element render_bash_execution(const TranscriptItem& item, const Theme& theme, bool expand_tools);
 ftxui::Element render_system_message(const TranscriptItem& item, const Theme& theme);
@@ -83,7 +95,8 @@ ftxui::Element render_streaming_block(
     std::string_view streaming_text,
     std::string_view streaming_thinking,
     const Theme& theme,
-    bool show_thinking);
+    bool show_thinking,
+    bool expand_thinking = false);
 ftxui::Element render_pending_messages(
     const std::vector<std::string>& steering,
     const std::vector<std::string>& follow_up,

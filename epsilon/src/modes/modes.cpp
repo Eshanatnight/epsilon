@@ -170,23 +170,30 @@ int run_rpc_mode(AgentContext& agent) {
       send_resp(id, cmd, true, {{"messages", arr}});
     } else if (cmd == "set_model") {
       if (auto m = models_get(agent.models, req.value("provider", ""), req.value("modelId", ""))) {
-        agent_set_model(agent, *m);
-        send_resp(id, cmd, true, model_to_json(*m));
+        if (agent_set_model(agent, *m)) send_resp(id, cmd, true, model_to_json(*m));
+        else send_resp(id, cmd, false, nullptr, agent.acp.last_error.empty() ? "Failed to set model" : agent.acp.last_error);
       } else send_resp(id, cmd, false, nullptr, "Model not found");
     } else if (cmd == "cycle_model") {
       const auto scoped = models_resolved_scoped(agent.models);
       std::vector<Model> pool;
       const bool is_scoped = !scoped.empty();
       if (is_scoped) for (const auto& sm : scoped) pool.push_back(sm.model);
-      else pool = agent.models.models;
+      else if (agent.config.use_acp && agent.model.api == "acp") {
+        for (const auto& m : agent.models.models) {
+          if (m.api == "acp") pool.push_back(m);
+        }
+      } else pool = agent.models.models;
       if (pool.empty()) send_resp(id, cmd, true, nullptr);
       else {
         size_t idx = 0;
         for (size_t i = 0; i < pool.size(); ++i) {
           if (pool[i].provider == agent.model.provider && pool[i].id == agent.model.id) { idx = (i + 1) % pool.size(); break; }
         }
-        agent_set_model(agent, pool[idx]);
-        send_resp(id, cmd, true, {{"model", model_to_json(pool[idx])}, {"thinkingLevel", thinking_to_string(agent.thinking_level)}, {"isScoped", is_scoped}});
+        if (agent_set_model(agent, pool[idx])) {
+          send_resp(id, cmd, true, {{"model", model_to_json(pool[idx])}, {"thinkingLevel", thinking_to_string(agent.thinking_level)}, {"isScoped", is_scoped}});
+        } else {
+          send_resp(id, cmd, false, nullptr, agent.acp.last_error.empty() ? "Failed to set model" : agent.acp.last_error);
+        }
       }
     } else if (cmd == "get_available_models") {
       nlohmann::json arr = nlohmann::json::array();

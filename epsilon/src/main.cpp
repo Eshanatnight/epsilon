@@ -254,7 +254,19 @@ int main(int argc, char* argv[]) {
   ModelCatalog models = models_load(agent_dir);
 
   if (opt_list_models) {
+    if (opt_use_acp) {
+      AcpState acp;
+      acp.config.cwd = cwd;
+      if (!acp_ensure_session(acp, cwd)) {
+        std::cerr << "Failed to query ACP models: " << acp.last_error << "\n";
+        return 1;
+      }
+      const auto acp_models = acp_catalog_models(acp);
+      acp_stop(acp);
+      if (!acp_models.empty()) models = models_set_acp_models(std::move(models), acp_models);
+    }
     for (const auto& m : models_find(models, opt_list_models_filter)) {
+      if (opt_use_acp && m.provider != "acp") continue;
       std::cout << m.provider << "/" << m.id << "  (" << m.name << ", ctx=" << m.context_window << ")\n";
     }
     return 0;
@@ -367,7 +379,10 @@ int main(int argc, char* argv[]) {
   if (opt_model) {
     const std::string pat = opt_provider ? (*opt_provider + "/" + *opt_model) : *opt_model;
     if (auto match = models_resolve_pattern(agent->models, pat)) {
-      agent_set_model(*agent, match->model);
+      if (!agent_set_model(*agent, match->model)) {
+        std::cerr << "Failed to set model " << pat << ": " << agent->acp.last_error << "\n";
+        return 1;
+      }
       if (match->thinking) agent_set_thinking_level(*agent, *match->thinking);
     } else {
       std::cerr << "Model not found: " << pat << "\n";

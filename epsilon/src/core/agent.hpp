@@ -90,7 +90,8 @@ std::shared_ptr<AgentContext> agent_create(
 void agent_add_listener(AgentContext& ctx, EventListener listener);
 void agent_emit_event(AgentContext& ctx, const nlohmann::json& ev);
 
-void agent_set_model(AgentContext& ctx, const Model& m);
+bool agent_refresh_acp_models(AgentContext& ctx);
+bool agent_set_model(AgentContext& ctx, const Model& m);
 void agent_set_thinking_level(AgentContext& ctx, ThinkingLevel lvl);
 void agent_steer(AgentContext& ctx, const std::string& text, const std::vector<ContentBlock>& images = {});
 void agent_follow_up(AgentContext& ctx, const std::string& text, const std::vector<ContentBlock>& images = {});

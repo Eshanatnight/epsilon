@@ -43,6 +43,7 @@ std::shared_ptr<AgentContext> agent_create(
   }
   if (ctx->config.use_acp) {
     if (auto acp_m = models_get(ctx->models, "acp", "agy")) ctx->model = *acp_m;
+    agent_refresh_acp_models(*ctx);
   }
   ctx->last_activity_ms.store(now_ms());
 
@@ -89,6 +90,7 @@ std::shared_ptr<AgentContext> agent_create(
 AgentContext::~AgentContext() {
   warmer_stop.store(true);
   if (warmer_thread.joinable()) warmer_thread.join();
+  acp_stop(acp);
 }
 
 void agent_add_listener(AgentContext& ctx, EventListener listener) {
@@ -105,11 +107,32 @@ void agent_emit_event(AgentContext& ctx, const nlohmann::json& ev) {
   for (const auto& fn : copy) if (fn) fn(ev);
 }
 
-void agent_set_model(AgentContext& ctx, const Model& m) {
+bool agent_refresh_acp_models(AgentContext& ctx) {
+  if (!acp_ensure_session(ctx.acp, ctx.config.cwd)) return false;
+  const auto acp_models = acp_catalog_models(ctx.acp);
+  if (acp_models.empty()) return false;
+  std::lock_guard<std::mutex> lock(ctx.state_mutex);
+  ctx.models = models_set_acp_models(std::move(ctx.models), acp_models);
+  if (ctx.model.api == "acp") {
+    if (auto cur = models_get(ctx.models, "acp", ctx.acp.current_model_id)) {
+      ctx.model = *cur;
+    } else {
+      ctx.model = acp_models.front();
+    }
+    ctx.thinking_level = clamp_thinking_level(ctx.model, ctx.thinking_level);
+  }
+  return true;
+}
+
+bool agent_set_model(AgentContext& ctx, const Model& m) {
+  if (m.api == "acp" && (!ctx.acp.available_models.empty() || m.id != "agy")) {
+    if (!acp_set_model(ctx.acp, m.id)) return false;
+  }
   std::lock_guard<std::mutex> lock(ctx.state_mutex);
   ctx.model = m;
   ctx.thinking_level = clamp_thinking_level(ctx.model, ctx.thinking_level);
   ctx.session = session_append_model_change(std::move(ctx.session), ctx.model.provider, ctx.model.id);
+  return true;
 }
 
 void agent_set_thinking_level(AgentContext& ctx, ThinkingLevel lvl) {

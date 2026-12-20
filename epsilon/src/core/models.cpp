@@ -194,6 +194,18 @@ std::vector<ModelMatch> models_resolved_scoped(const ModelCatalog& cat) {
   return out;
 }
 
+ModelCatalog models_set_acp_models(ModelCatalog cat, const std::vector<Model>& acp_models) {
+  if (acp_models.empty()) return cat;
+  std::vector<Model> next;
+  next.reserve(acp_models.size() + cat.models.size());
+  for (const auto& m : acp_models) next.push_back(m);
+  for (auto& m : cat.models) {
+    if (m.provider != "acp") next.push_back(std::move(m));
+  }
+  cat.models = std::move(next);
+  return cat;
+}
+
 std::vector<ThinkingLevel> available_thinking_levels(const Model& m) {
   if (!m.reasoning) return {ThinkingLevel::Off};
   if (m.api == "anthropic-messages") {

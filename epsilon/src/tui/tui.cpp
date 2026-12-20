@@ -75,6 +75,19 @@ static std::string format_read_range_from_args(const nlohmann::json& args) {
   return ":" + std::to_string(start) + "-" + std::to_string(end);
 }
 
+bool dispatch_input_event(const ftxui::Component& input, const ftxui::Event& ev, const KeybindingMap& kb) {
+  const std::string key_spec = ftxui_event_to_key_spec(ev);
+  if (!key_spec.empty() && keybindings_match(kb, "tui.editor.cursorWordLeft", key_spec)) {
+    input->OnEvent(ftxui::Event::ArrowLeftCtrl);
+    return true;
+  }
+  if (!key_spec.empty() && keybindings_match(kb, "tui.editor.cursorWordRight", key_spec)) {
+    input->OnEvent(ftxui::Event::ArrowRightCtrl);
+    return true;
+  }
+  return input->OnEvent(ev);
+}
+
 int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   auto screen = (opts.mode == TuiMode::Fullscreen)
                     ? ftxui::ScreenInteractive::Fullscreen()
@@ -544,22 +557,37 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       return false;
     }
     if (cmd == "/model") {
+      if (agent.config.use_acp && agent.acp.available_models.empty() && !agent.streaming.load()) {
+        agent_refresh_acp_models(agent);
+      }
       if (!arg.empty()) {
         if (auto m = models_resolve_pattern(agent.models, arg)) {
-          agent_set_model(agent, m->model);
-          if (m->thinking) agent_set_thinking_level(agent, *m->thinking);
-          add_system_msg("Model set to " + m->model.provider + "/" + m->model.id);
+          if (agent.streaming.load() && m->model.api == "acp") {
+            add_system_msg("Cannot change ACP model while a response is streaming.", true);
+            return false;
+          }
+          if (agent_set_model(agent, m->model)) {
+            if (m->thinking) agent_set_thinking_level(agent, *m->thinking);
+            add_system_msg("Model set to " + m->model.provider + "/" + m->model.id);
+          } else {
+            const std::string err = agent.acp.last_error.empty() ? "Failed to set model" : agent.acp.last_error;
+            add_system_msg("Failed to set model: " + err, true);
+          }
         } else add_system_msg("Model not found: " + arg, true);
       } else {
-        auto build_model_items = [&](bool scoped_only) {
+        const bool has_scoped = !agent.models.scoped_patterns.empty();
+        const bool use_acp_filter = !has_scoped && agent.config.use_acp;
+        auto build_model_items = [&, has_scoped, use_acp_filter](bool filtered) {
           std::vector<PickerItem> items;
           int cur_idx = 0;
           for (const auto& m : agent.models.models) {
             const std::string key = m.provider + "/" + m.id;
-            if (scoped_only && !agent.models.scoped_patterns.empty()) {
+            if (filtered && has_scoped) {
               const bool in_scope = std::any_of(agent.models.scoped_patterns.begin(), agent.models.scoped_patterns.end(),
                                                 [&](const std::string& p) { return key.find(p) != std::string::npos || m.id.find(p) != std::string::npos; });
               if (!in_scope) continue;
+            } else if (filtered && use_acp_filter) {
+              if (m.api != "acp") continue;
             }
             const bool is_cur = (m.provider == agent.model.provider && m.id == agent.model.id);
             if (is_cur) cur_idx = static_cast<int>(items.size());
@@ -575,30 +603,44 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           return std::pair{std::move(items), cur_idx};
         };
 
-        auto scope_flag = std::make_shared<bool>(!agent.models.scoped_patterns.empty());
-        auto [items, cur_idx] = build_model_items(*scope_flag);
-        const std::string hint = agent.models.scoped_patterns.empty()
-                                     ? "Only showing models from configured providers. Use /login to add providers."
-                                     : "Scope: scoped (Tab to toggle all/scoped)";
+        auto filter_flag = std::make_shared<bool>(has_scoped || use_acp_filter);
+        auto [items, cur_idx] = build_model_items(*filter_flag);
+        const std::string hint = has_scoped
+                                     ? "Scope: scoped (Tab to toggle all/scoped)"
+                                     : (use_acp_filter
+                                            ? "Showing ACP models (Tab to toggle all/ACP)"
+                                            : "Only showing models from configured providers. Use /login to add providers.");
         open_picker(
             "Select Model",
             hint,
             std::move(items),
             [&](const std::string& val) {
               if (auto m = models_resolve_pattern(agent.models, val)) {
-                agent_set_model(agent, m->model);
-                add_system_msg("Model set to " + m->model.provider + "/" + m->model.id);
+                if (agent.streaming.load() && m->model.api == "acp") {
+                  add_system_msg("Cannot change ACP model while a response is streaming.", true);
+                  return;
+                }
+                if (agent_set_model(agent, m->model)) {
+                  add_system_msg("Model set to " + m->model.provider + "/" + m->model.id);
+                } else {
+                  const std::string err = agent.acp.last_error.empty() ? "Failed to set model" : agent.acp.last_error;
+                  add_system_msg("Failed to set model: " + err, true);
+                }
               }
             },
             true,
             cur_idx,
             false,
-            [&, scope_flag, build_model_items]() {
-              if (agent.models.scoped_patterns.empty()) return;
-              *scope_flag = !*scope_flag;
-              auto [next_items, next_cur] = build_model_items(*scope_flag);
+            [&, has_scoped, use_acp_filter, filter_flag, build_model_items]() {
+              if (!has_scoped && !use_acp_filter) return;
+              *filter_flag = !*filter_flag;
+              auto [next_items, next_cur] = build_model_items(*filter_flag);
               picker_all_items = std::move(next_items);
-              picker_hint = *scope_flag ? "Scope: scoped (Tab to toggle all/scoped)" : "Scope: all (Tab to toggle all/scoped)";
+              if (has_scoped) {
+                picker_hint = *filter_flag ? "Scope: scoped (Tab to toggle all/scoped)" : "Scope: all (Tab to toggle all/scoped)";
+              } else {
+                picker_hint = *filter_flag ? "Showing ACP models (Tab to toggle all/ACP)" : "Showing all models (Tab to toggle all/ACP)";
+              }
               picker_selected = next_cur;
               filter_picker_items();
             });
@@ -1071,7 +1113,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     }
 
     if (agent.streaming.load()) {
-      items_dom.push_back(render_streaming_block(streaming_text, streaming_thinking, theme, show_thinking));
+      items_dom.push_back(render_streaming_block(streaming_text, streaming_thinking, theme, show_thinking, expand_tools));
     }
 
     if (auto_follow) scroll_ratio = 1.0f;
@@ -1187,7 +1229,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         }
         return true;
       }
-      return login_key_input->OnEvent(ev);
+      return dispatch_input_event(login_key_input, ev, agent.ext.keybindings);
     }
 
     if (trust_active) {
@@ -1251,7 +1293,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         return true;
       }
       if (picker_show_search) {
-        const bool handled = picker_search_input->OnEvent(ev);
+        const bool handled = dispatch_input_event(picker_search_input, ev, agent.ext.keybindings);
         filter_picker_items();
         return handled;
       }
@@ -1366,28 +1408,31 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       handle_slash_command("/model");
       return true;
     }
-    if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.model.cycle", key_spec)) {
-      const auto& all = agent.models.models;
-      if (!all.empty()) {
-        size_t idx = 0;
-        for (size_t i = 0; i < all.size(); ++i) {
-          if (all[i].provider == agent.model.provider && all[i].id == agent.model.id) { idx = (i + 1) % all.size(); break; }
+    if (!key_spec.empty() && (keybindings_match(agent.ext.keybindings, "app.model.cycle", key_spec) ||
+                              keybindings_match(agent.ext.keybindings, "app.model.cycleReverse", key_spec))) {
+      const bool reverse = keybindings_match(agent.ext.keybindings, "app.model.cycleReverse", key_spec);
+      std::vector<Model> pool;
+      if (agent.config.use_acp && agent.model.api == "acp") {
+        for (const auto& m : agent.models.models) {
+          if (m.api == "acp") pool.push_back(m);
         }
-        agent_set_model(agent, all[idx]);
+      } else {
+        pool = agent.models.models;
       }
-      return true;
-    }
-    if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.model.cycleReverse", key_spec)) {
-      const auto& all = agent.models.models;
-      if (!all.empty()) {
+      if (!pool.empty()) {
         size_t idx = 0;
-        for (size_t i = 0; i < all.size(); ++i) {
-          if (all[i].provider == agent.model.provider && all[i].id == agent.model.id) {
-            idx = (i == 0) ? (all.size() - 1) : (i - 1);
+        for (size_t i = 0; i < pool.size(); ++i) {
+          if (pool[i].provider == agent.model.provider && pool[i].id == agent.model.id) {
+            idx = reverse ? ((i == 0) ? (pool.size() - 1) : (i - 1)) : ((i + 1) % pool.size());
             break;
           }
         }
-        agent_set_model(agent, all[idx]);
+        if (agent.streaming.load() && pool[idx].api == "acp") {
+          add_system_msg("Cannot change ACP model while a response is streaming.", true);
+        } else if (!agent_set_model(agent, pool[idx])) {
+          const std::string err = agent.acp.last_error.empty() ? "Failed to set model" : agent.acp.last_error;
+          add_system_msg("Failed to set model: " + err, true);
+        }
       }
       return true;
     }
@@ -1611,7 +1656,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       return true;
     }
 
-    const bool handled = editor_input->OnEvent(ev);
+    const bool handled = dispatch_input_event(editor_input, ev, agent.ext.keybindings);
     refresh_autocomplete();
     return handled;
   });
@@ -1681,6 +1726,8 @@ std::string ftxui_event_to_key_spec(const ftxui::Event& ev) {
   if (ev == ftxui::Event::TabReverse) return "shift+tab";
   if (ev == ftxui::Event::Tab) return "tab";
   if (ev == ftxui::Event::Return) return "enter";
+  if (ev == ftxui::Event::ArrowLeftCtrl) return "ctrl+left";
+  if (ev == ftxui::Event::ArrowRightCtrl) return "ctrl+right";
   const std::string& in = ev.input();
   if (in.size() == 1) {
     const unsigned char ch = static_cast<unsigned char>(in[0]);
@@ -1692,6 +1739,10 @@ std::string ftxui_event_to_key_spec(const ftxui::Event& ev) {
   if (in == "\x1b\r" || in == "\x1b\n") return "alt+enter";
   if (in == "\x1b[1;3A") return "alt+up";
   if (in == "\x1b[1;3B") return "alt+down";
+  if (in == "\x1b[1;3D" || in == "\x1b[1;9D" || in == "\x1b\x1b[D") return "alt+left";
+  if (in == "\x1b[1;3C" || in == "\x1b[1;9C" || in == "\x1b\x1b[C") return "alt+right";
+  if (in == "\x1b" "b" || in == "\x1b" "B") return "alt+b";
+  if (in == "\x1b" "f" || in == "\x1b" "F") return "alt+f";
   if (in == "\x1b[80;6u" || in == "\x1b[112;6u") return "shift+ctrl+p";
   if (in == "\x1b[13;2u" || in == "\x1b[27;2;13~") return "shift+enter";
   return "";

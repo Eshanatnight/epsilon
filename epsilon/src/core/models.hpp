@@ -47,6 +47,7 @@ Model models_default(const ModelCatalog& cat);
 std::optional<std::string> models_provider_api_key(const ModelCatalog& cat, const std::string& provider);
 ModelCatalog models_set_scoped(ModelCatalog cat, std::vector<std::string> patterns);
 std::vector<ModelMatch> models_resolved_scoped(const ModelCatalog& cat);
+ModelCatalog models_set_acp_models(ModelCatalog cat, const std::vector<Model>& acp_models);
 
 ModelCatalog models_register_virtual(ModelCatalog cat, VirtualModelDefinition def);
 std::optional<VirtualModelRoute> models_resolve_virtual_route(

@@ -1044,15 +1044,106 @@ TEST_CASE("Configurable keybindings event-to-spec mapping and dispatch") {
   CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x18")) == "ctrl+x");
   CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[112;6u")) == "shift+ctrl+p");
   CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[1;3A")) == "alt+up");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[1;3D")) == "alt+left");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[1;3C")) == "alt+right");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[1;9D")) == "alt+left");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[1;9C")) == "alt+right");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b\x1b[D")) == "alt+left");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b\x1b[C")) == "alt+right");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b" "b")) == "alt+b");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b" "f")) == "alt+f");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::ArrowLeftCtrl) == "ctrl+left");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::ArrowRightCtrl) == "ctrl+right");
 
   CHECK(keybindings_match(kb, "app.message.copy", ftxui_event_to_key_spec(ftxui::Event::Special("\x18"))));
   CHECK(keybindings_match(kb, "app.model.cycleReverse", ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[112;6u"))));
   CHECK(keybindings_match(kb, "app.thinking.cycle", ftxui_event_to_key_spec(ftxui::Event::TabReverse)));
+  CHECK(keybindings_match(kb, "tui.editor.cursorWordLeft", ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[1;3D"))));
+  CHECK(keybindings_match(kb, "tui.editor.cursorWordLeft", ftxui_event_to_key_spec(ftxui::Event::Special("\x1b" "b"))));
+  CHECK(keybindings_match(kb, "tui.editor.cursorWordRight", ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[1;3C"))));
+  CHECK(keybindings_match(kb, "tui.editor.cursorWordRight", ftxui_event_to_key_spec(ftxui::Event::Special("\x1b" "f"))));
 
   KeybindingMap custom = kb;
   custom["app.message.copy"] = {"ctrl+y"};
   CHECK_FALSE(keybindings_match(custom, "app.message.copy", ftxui_event_to_key_spec(ftxui::Event::Special("\x18"))));
   CHECK(keybindings_match(custom, "app.message.copy", ftxui_event_to_key_spec(ftxui::Event::Special("\x19"))));
+}
+
+TEST_CASE("Editor Option+Left and Option+Right word jumping") {
+  const auto kb = keybindings_defaults();
+  std::string text = "hello world foo";
+  int cursor = static_cast<int>(text.size());
+  ftxui::InputOption opt;
+  opt.cursor_position = &cursor;
+  auto input = ftxui::Input(&text, "", opt);
+
+  CHECK(dispatch_input_event(input, ftxui::Event::Special("\x1b[1;3D"), kb));
+  CHECK(cursor == 12);
+  CHECK(dispatch_input_event(input, ftxui::Event::Special("\x1b" "b"), kb));
+  CHECK(cursor == 6);
+  CHECK(dispatch_input_event(input, ftxui::Event::Special("\x1b\x1b[D"), kb));
+  CHECK(cursor == 0);
+
+  CHECK(dispatch_input_event(input, ftxui::Event::Special("\x1b[1;3C"), kb));
+  CHECK(cursor == 5);
+  CHECK(dispatch_input_event(input, ftxui::Event::Special("\x1b" "f"), kb));
+  CHECK(cursor == 11);
+  CHECK(dispatch_input_event(input, ftxui::Event::Special("\x1b[1;9C"), kb));
+  CHECK(cursor == 15);
+}
+
+TEST_CASE("Thinking text truncation and ctrl+o expansion") {
+  const std::string short_think = "line 1\nline 2";
+  const auto short_res = truncate_thinking_preview(short_think, false);
+  CHECK_FALSE(short_res.truncated);
+  CHECK(short_res.remaining_lines == 0);
+  CHECK(short_res.text == short_think);
+
+  const std::string many_lines = "l1\nl2\nl3\nl4\nl5\nl6\nl7";
+  const auto collapsed_lines = truncate_thinking_preview(many_lines, false);
+  CHECK(collapsed_lines.truncated);
+  CHECK(collapsed_lines.remaining_lines == 2);
+  CHECK(collapsed_lines.text == "l1\nl2\nl3\nl4\nl5...");
+
+  const auto expanded_lines = truncate_thinking_preview(many_lines, true);
+  CHECK_FALSE(expanded_lines.truncated);
+  CHECK(expanded_lines.remaining_lines == 0);
+  CHECK(expanded_lines.text == many_lines);
+
+  const std::string long_single(600, 'a');
+  const auto collapsed_chars = truncate_thinking_preview(long_single, false);
+  CHECK(collapsed_chars.truncated);
+  CHECK(collapsed_chars.remaining_lines == 0);
+  CHECK(collapsed_chars.text.size() == 403);
+  CHECK(collapsed_chars.text.ends_with("..."));
+
+  const Theme theme = theme_builtin_dark();
+  TranscriptItem item;
+  item.role = "assistant";
+  item.thinking = many_lines;
+  item.text = "answer";
+
+  auto render_to_str = [](ftxui::Element el) {
+    auto screen = ftxui::Screen::Create(ftxui::Dimension::Fixed(80), ftxui::Dimension::Fixed(20));
+    ftxui::Render(screen, el);
+    return screen.ToString();
+  };
+
+  const std::string collapsed_render = render_to_str(render_assistant_message(item, theme, true, false));
+  CHECK(collapsed_render.find("ctrl+o") != std::string::npos);
+  CHECK(collapsed_render.find("l6") == std::string::npos);
+
+  const std::string expanded_render = render_to_str(render_assistant_message(item, theme, true, true));
+  CHECK(expanded_render.find("ctrl+o") == std::string::npos);
+  CHECK(expanded_render.find("l7") != std::string::npos);
+
+  const std::string streaming_collapsed = render_to_str(render_streaming_block("", many_lines, theme, true, false));
+  CHECK(streaming_collapsed.find("ctrl+o") != std::string::npos);
+  CHECK(streaming_collapsed.find("l7") == std::string::npos);
+
+  const std::string streaming_expanded = render_to_str(render_streaming_block("", many_lines, theme, true, true));
+  CHECK(streaming_expanded.find("ctrl+o") == std::string::npos);
+  CHECK(streaming_expanded.find("l7") != std::string::npos);
 }
 
 TEST_CASE("Image dimension detection, terminal protocol detection, and Kitty/iTerm2 escapes") {
@@ -1208,4 +1299,201 @@ TEST_CASE("tool_find and @file respect .gitignore and tool_read streams large fi
   const std::string rtxt = tool_result_plain_text(rres);
   CHECK(rtxt.find("l2\nl3") != std::string::npos);
   CHECK(rtxt.find("3 more lines in file") != std::string::npos);
+}
+
+TEST_CASE("ACP model parsing from session/new models and configOptions") {
+  AcpState st;
+  const nlohmann::json session_with_models = {
+      {"sessionId", "s1"},
+      {"models", {
+          {"currentModelId", "gemini-helium-high"},
+          {"availableModels", nlohmann::json::array({
+              {{"modelId", "gemini-helium-high"}, {"name", "Gemini Helium (High)"}},
+              {{"modelId", "gemini-4-hydrogen-medium"}, {"name", "Gemini Hydrogen (Medium)"}},
+          })},
+      }},
+      {"configOptions", nlohmann::json::array({
+          {{"id", "model"}, {"category", "model"}, {"currentValue", "gemini-helium"},
+           {"options", nlohmann::json::array({
+               {{"value", "gemini-helium"}, {"name", "Gemini Helium"}},
+           })}},
+      })},
+  };
+  acp_apply_session_models(st, session_with_models);
+  REQUIRE(st.available_models.size() == 2);
+  CHECK(st.current_model_id == "gemini-helium-high");
+  CHECK_FALSE(st.use_config_option_for_model);
+
+  const auto cat_models = acp_catalog_models(st);
+  REQUIRE(cat_models.size() == 2);
+  CHECK(cat_models[0].provider == "acp");
+  CHECK(cat_models[0].api == "acp");
+  CHECK(cat_models[0].id == "gemini-helium-high");
+  CHECK(cat_models[1].name == "Gemini Hydrogen (Medium)");
+
+  TempDir tmp;
+  ModelCatalog cat = models_load(tmp.path);
+  cat = models_set_acp_models(std::move(cat), cat_models);
+  REQUIRE(cat.models.size() >= 2);
+  CHECK(cat.models[0].provider == "acp");
+  CHECK(cat.models[0].id == "gemini-helium-high");
+  CHECK_FALSE(models_get(cat, "acp", "agy").has_value());
+  CHECK(models_get(cat, "acp", "gemini-4-hydrogen-medium").has_value());
+
+  AcpState st2;
+  const nlohmann::json session_with_config_only = {
+      {"sessionId", "s2"},
+      {"configOptions", nlohmann::json::array({
+          {{"id", "model_sel"}, {"category", "model"}, {"currentValue", "claude-b"},
+           {"options", nlohmann::json::array({
+               {{"group", "A"}, {"name", "Group A"}, {"options", nlohmann::json::array({
+                   {{"value", "claude-a"}, {"name", "Claude A"}},
+                   {{"value", "claude-b"}, {"name", "Claude B"}},
+               })}},
+           })}},
+      })},
+  };
+  acp_apply_session_models(st2, session_with_config_only);
+  REQUIRE(st2.available_models.size() == 2);
+  CHECK(st2.current_model_id == "claude-b");
+  CHECK(st2.use_config_option_for_model);
+  CHECK(st2.model_config_id == "model_sel");
+}
+
+TEST_CASE("ACP model selection end-to-end with mock stdio server") {
+  TempDir tmp;
+  const auto script_path = tmp.path / "mock_acp.py";
+  {
+    std::ofstream ofs(script_path);
+    ofs << R"(#!/usr/bin/env python3
+import json, sys
+mode = sys.argv[1] if len(sys.argv) > 1 else "models"
+cur = "model-alpha"
+for line in sys.stdin:
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method", "")
+    params = msg.get("params", {})
+    if method == "initialize":
+        resp = {"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}}
+    elif method == "session/new":
+        if mode == "config":
+            resp = {"jsonrpc": "2.0", "id": mid, "result": {
+                "sessionId": "mock-sess",
+                "configOptions": [{
+                    "id": "model", "category": "model", "type": "select", "currentValue": cur,
+                    "options": [
+                        {"value": "model-alpha", "name": "Alpha"},
+                        {"value": "model-beta", "name": "Beta"},
+                    ]
+                }]
+            }}
+        else:
+            resp = {"jsonrpc": "2.0", "id": mid, "result": {
+                "sessionId": "mock-sess",
+                "models": {
+                    "currentModelId": cur,
+                    "availableModels": [
+                        {"modelId": "model-alpha", "name": "Alpha"},
+                        {"modelId": "model-beta", "name": "Beta"},
+                    ]
+                }
+            }}
+    elif method == "session/set_model":
+        want = params.get("modelId", "")
+        if want in ("model-alpha", "model-beta"):
+            cur = want
+            # Emit config_option_update with stripped family name to ensure it does not clobber currentModelId.
+            notif = {"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": "mock-sess",
+                "update": {"sessionUpdate": "config_option_update", "configOptions": [
+                    {"id": "model", "category": "model", "currentValue": "family-only",
+                     "options": [{"value": "family-only", "name": "Family"}]}
+                ]}
+            }}
+            sys.stdout.write(json.dumps(notif) + "\n")
+            sys.stdout.flush()
+            resp = {"jsonrpc": "2.0", "id": mid, "result": {}}
+        else:
+            resp = {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "Unknown model ID: " + want}}
+    elif method == "session/set_config_option":
+        want = params.get("value", "")
+        if want in ("model-alpha", "model-beta"):
+            cur = want
+            resp = {"jsonrpc": "2.0", "id": mid, "result": {"configOptions": [{
+                "id": "model", "category": "model", "type": "select", "currentValue": cur,
+                "options": [
+                    {"value": "model-alpha", "name": "Alpha"},
+                    {"value": "model-beta", "name": "Beta"},
+                ]
+            }]}}
+        else:
+            resp = {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "Invalid model option: " + want}}
+    elif method == "session/prompt":
+        notif = {"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "mock-sess",
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "active=" + cur}}
+        }}
+        sys.stdout.write(json.dumps(notif) + "\n")
+        sys.stdout.flush()
+        resp = {"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}
+    else:
+        resp = {"jsonrpc": "2.0", "id": mid, "result": {}}
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+)";
+  }
+
+  SUBCASE("models + session/set_model via AgentContext") {
+    AgentConfig cfg;
+    cfg.agent_dir = tmp.path;
+    cfg.cwd = tmp.path.string();
+    cfg.use_acp = true;
+    cfg.acp_command = "python3";
+    cfg.acp_args = {script_path.string(), "models"};
+    auto agent = agent_create(
+        std::move(cfg),
+        auth_load(tmp.path),
+        models_load(tmp.path),
+        session_create(tmp.path, tmp.path.string(), std::nullopt, false),
+        mcp_load(tmp.path, tmp.path.string(), false),
+        ext_load(tmp.path, tmp.path.string(), {.trust_project = false}));
+
+    CHECK(agent->model.provider == "acp");
+    CHECK(agent->model.id == "model-alpha");
+    REQUIRE(models_get(agent->models, "acp", "model-beta").has_value());
+
+    Model bad = agent->model;
+    bad.id = "does-not-exist";
+    CHECK_FALSE(agent_set_model(*agent, bad));
+    CHECK(agent->model.id == "model-alpha");
+
+    const auto beta = *models_get(agent->models, "acp", "model-beta");
+    CHECK(agent_set_model(*agent, beta));
+    CHECK(agent->model.id == "model-beta");
+    CHECK(agent->acp.current_model_id == "model-beta");
+
+    const AgentMessage reply = acp_prompt(agent->acp, "hi", {}, {});
+    CHECK(reply.stop_reason == "stop");
+    CHECK(reply.model == "model-beta");
+    CHECK(message_plain_text(reply) == "active=model-beta");
+  }
+
+  SUBCASE("configOptions + session/set_config_option") {
+    AcpState st;
+    st.config.command = "python3";
+    st.config.args = {script_path.string(), "config"};
+    st.config.cwd = tmp.path.string();
+
+    REQUIRE(acp_ensure_session(st, tmp.path.string()));
+    CHECK(st.use_config_option_for_model);
+    CHECK(st.current_model_id == "model-alpha");
+    REQUIRE(acp_set_model(st, "model-beta"));
+    CHECK(st.current_model_id == "model-beta");
+
+    const AgentMessage reply = acp_prompt(st, "hi", {}, {});
+    CHECK(reply.model == "model-beta");
+    CHECK(message_plain_text(reply) == "active=model-beta");
+    acp_stop(st);
+  }
 }

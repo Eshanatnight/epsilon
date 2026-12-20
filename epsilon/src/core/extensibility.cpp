@@ -268,7 +268,9 @@ KeybindingMap keybindings_defaults() {
       {"app.message.dequeue", {"alt+up"}},
       {"tui.editor.submit", {"enter"}},
       {"tui.editor.newline", {"shift+enter", "ctrl+j"}},
-      {"tui.editor.complete", {"tab"}}
+      {"tui.editor.complete", {"tab"}},
+      {"tui.editor.cursorWordLeft", {"alt+left", "ctrl+left", "alt+b"}},
+      {"tui.editor.cursorWordRight", {"alt+right", "ctrl+right", "alt+f"}}
   };
 }
 

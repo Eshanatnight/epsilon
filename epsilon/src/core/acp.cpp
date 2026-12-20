@@ -195,7 +195,108 @@ void acp_stop(AcpState& st) {
     st.pid = -1;
   }
   st.session_id.clear();
+  st.current_model_id.clear();
+  st.available_models.clear();
+  st.model_config_id.clear();
+  st.use_config_option_for_model = false;
   st.read_buf.clear();
+}
+
+static void append_config_select_options(const nlohmann::json& options, std::vector<AcpModelInfo>& out) {
+  if (!options.is_array()) return;
+  for (const auto& entry : options) {
+    if (!entry.is_object()) continue;
+    if (entry.contains("options") && entry["options"].is_array()) {
+      append_config_select_options(entry["options"], out);
+      continue;
+    }
+    const std::string val = entry.value("value", "");
+    if (val.empty()) continue;
+    const std::string name = entry.value("name", "");
+    out.push_back(AcpModelInfo{val, name.empty() ? val : name});
+  }
+}
+
+void acp_apply_config_options(AcpState& st, const nlohmann::json& config_options) {
+  if (!config_options.is_array()) return;
+  for (const auto& opt : config_options) {
+    if (!opt.is_object()) continue;
+    const std::string category = opt.value("category", "");
+    const std::string id = opt.value("id", "");
+    if (category != "model" && id != "model") continue;
+    if (!opt.contains("options") || !opt["options"].is_array()) continue;
+    std::vector<AcpModelInfo> parsed;
+    append_config_select_options(opt["options"], parsed);
+    if (!parsed.empty()) {
+      st.available_models = std::move(parsed);
+      st.model_config_id = id.empty() ? "model" : id;
+      st.use_config_option_for_model = true;
+      const std::string cur = opt.value("currentValue", "");
+      if (!cur.empty()) st.current_model_id = cur;
+      else if (st.current_model_id.empty()) st.current_model_id = st.available_models.front().id;
+    }
+    break;
+  }
+}
+
+void acp_apply_session_models(AcpState& st, const nlohmann::json& session_result) {
+  if (!session_result.is_object()) return;
+  if (session_result.contains("models") && session_result["models"].is_object()) {
+    const auto& models = session_result["models"];
+    if (models.contains("availableModels") && models["availableModels"].is_array()) {
+      std::vector<AcpModelInfo> parsed;
+      for (const auto& m : models["availableModels"]) {
+        if (!m.is_object()) continue;
+        const std::string id = m.value("modelId", "");
+        if (id.empty()) continue;
+        const std::string name = m.value("name", "");
+        parsed.push_back(AcpModelInfo{id, name.empty() ? id : name});
+      }
+      if (!parsed.empty()) {
+        st.available_models = std::move(parsed);
+        st.model_config_id.clear();
+        st.use_config_option_for_model = false;
+        const std::string cur = models.value("currentModelId", "");
+        st.current_model_id = cur.empty() ? st.available_models.front().id : cur;
+        return;
+      }
+    }
+  }
+  if (session_result.contains("configOptions")) {
+    acp_apply_config_options(st, session_result["configOptions"]);
+  }
+}
+
+std::vector<Model> acp_catalog_models(const AcpState& st) {
+  std::vector<Model> out;
+  out.reserve(st.available_models.size());
+  for (const auto& info : st.available_models) {
+    Model m;
+    m.id = info.id;
+    m.name = info.name.empty() ? info.id : info.name;
+    m.api = "acp";
+    m.provider = "acp";
+    m.base_url = "stdio://" + st.config.command;
+    m.reasoning = false;
+    m.input_types = {"text", "image"};
+    m.context_window = 1000000;
+    m.max_tokens = 65536;
+    out.push_back(std::move(m));
+  }
+  return out;
+}
+
+static void acp_handle_model_notification(AcpState& st, const nlohmann::json& notif) {
+  if (notif.value("method", "") != "session/update") return;
+  if (!notif.contains("params") || !notif["params"].contains("update")) return;
+  const auto& upd = notif["params"]["update"];
+  const std::string kind = upd.value("sessionUpdate", "");
+  if (kind == "current_model_update") {
+    const std::string cur = upd.value("currentModelId", "");
+    if (!cur.empty()) st.current_model_id = cur;
+  } else if (kind == "config_option_update" && st.use_config_option_for_model && upd.contains("configOptions")) {
+    acp_apply_config_options(st, upd["configOptions"]);
+  }
 }
 
 bool acp_ensure_session(AcpState& st, const std::string& cwd) {
@@ -210,6 +311,41 @@ bool acp_ensure_session(AcpState& st, const std::string& cwd) {
     return false;
   }
   st.session_id = (*res)["sessionId"].get<std::string>();
+  acp_apply_session_models(st, *res);
+  return true;
+}
+
+bool acp_set_model(AcpState& st, const std::string& model_id) {
+  if (model_id.empty()) {
+    st.last_error = "Model ID cannot be empty";
+    return false;
+  }
+  if (!acp_ensure_session(st, st.config.cwd)) return false;
+
+  if (st.use_config_option_for_model) {
+    const std::string cfg_id = st.model_config_id.empty() ? "model" : st.model_config_id;
+    const auto res = acp_call_sync(
+        st,
+        "session/set_config_option",
+        {{"sessionId", st.session_id}, {"configId", cfg_id}, {"value", model_id}},
+        [&](const nlohmann::json& notif) { acp_handle_model_notification(st, notif); },
+        nullptr,
+        30);
+    if (!res) return false;
+    st.current_model_id = model_id;
+    if (res->contains("configOptions")) acp_apply_config_options(st, (*res)["configOptions"]);
+    return true;
+  }
+
+  const auto res = acp_call_sync(
+      st,
+      "session/set_model",
+      {{"sessionId", st.session_id}, {"modelId", model_id}},
+      [&](const nlohmann::json& notif) { acp_handle_model_notification(st, notif); },
+      nullptr,
+      30);
+  if (!res) return false;
+  st.current_model_id = model_id;
   return true;
 }
 
@@ -237,6 +373,7 @@ AgentMessage acp_prompt(
     out.error_message = st.last_error;
     return out;
   }
+  out.model = st.current_model_id.empty() ? "agy" : st.current_model_id;
 
   nlohmann::json prompt_blocks = nlohmann::json::array();
   if (!text.empty()) prompt_blocks.push_back({{"type", "text"}, {"text", text}});
@@ -254,6 +391,11 @@ AgentMessage acp_prompt(
         if (!notif.contains("params") || !notif["params"].contains("update")) return;
         const auto& upd = notif["params"]["update"];
         const std::string kind = upd.value("sessionUpdate", "");
+        if (kind == "current_model_update" || kind == "config_option_update") {
+          acp_handle_model_notification(st, notif);
+          return;
+        }
+        if (kind != "agent_message_chunk" && kind != "agent_thought_chunk") return;
         if (!started) { started = true; if (cb.on_start) cb.on_start(); }
         if (kind == "agent_message_chunk") {
           std::string chunk = (upd.contains("content") && upd["content"].is_object())
