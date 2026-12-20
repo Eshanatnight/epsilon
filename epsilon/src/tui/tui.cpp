@@ -1447,6 +1447,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           attached_images.push_back(*img);
           std::error_code ec;
           std::filesystem::remove(clip_png, ec);
+          screen.WithRestoredIO([&]() { emit_inline_image_to_tty(img->data); })();
           add_system_msg("Pasted image from clipboard.");
           return true;
         }

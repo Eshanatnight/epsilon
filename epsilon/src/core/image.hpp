@@ -28,3 +28,5 @@ TerminalImageProtocol detect_terminal_image_protocol(
 
 std::string format_kitty_image_escape(const std::string& base64_data, int cols = 40, int rows = 12);
 std::string format_iterm2_image_escape(const std::string& base64_data, int cols = 40, int rows = 12);
+std::string format_inline_image_passthrough(const std::string& base64_data, TerminalImageProtocol proto, int cols = 40, int rows = 12);
+bool emit_inline_image_to_tty(const std::string& base64_data, int cols = 40, int rows = 12);

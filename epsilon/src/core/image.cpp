@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -153,4 +154,26 @@ std::string format_kitty_image_escape(const std::string& base64_data, int cols, 
 std::string format_iterm2_image_escape(const std::string& base64_data, int cols, int rows) {
   return "\x1b]1337;File=inline=1;width=" + std::to_string(cols) +
          ";height=" + std::to_string(rows) + ";preserveAspectRatio=1:" + base64_data + "\x07";
+}
+
+std::string format_inline_image_passthrough(const std::string& base64_data, TerminalImageProtocol proto, int cols, int rows) {
+  if (base64_data.empty()) return "";
+  if (proto == TerminalImageProtocol::Kitty) return format_kitty_image_escape(base64_data, cols, rows);
+  if (proto == TerminalImageProtocol::ITerm2) return format_iterm2_image_escape(base64_data, cols, rows);
+  return "";
+}
+
+bool emit_inline_image_to_tty(const std::string& base64_data, int cols, int rows) {
+  if (::isatty(STDOUT_FILENO) == 0) return false;
+  auto env_s = [](const char* k) -> std::string {
+    const char* v = std::getenv(k);
+    return (v && *v) ? std::string(v) : "";
+  };
+  const auto proto = detect_terminal_image_protocol(env_s("TERM_PROGRAM"), env_s("TERM"), env_s("KITTY_WINDOW_ID"));
+  const std::string seq = format_inline_image_passthrough(base64_data, proto, cols, rows);
+  if (seq.empty()) return false;
+  std::ofstream tty("/dev/tty", std::ios::binary | std::ios::app);
+  if (!tty) return false;
+  tty << seq << "\n" << std::flush;
+  return true;
 }

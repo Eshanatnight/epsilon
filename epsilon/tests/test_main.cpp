@@ -1074,6 +1074,10 @@ TEST_CASE("Image dimension detection, terminal protocol detection, and Kitty/iTe
 
   const std::string iterm = format_iterm2_image_escape("AAAA", 20, 10);
   CHECK(iterm.find("\x1b]1337;File=inline=1;width=20;height=10;preserveAspectRatio=1:AAAA\x07") != std::string::npos);
+
+  CHECK(format_inline_image_passthrough("AAAA", TerminalImageProtocol::Kitty, 20, 10) == kitty);
+  CHECK(format_inline_image_passthrough("AAAA", TerminalImageProtocol::ITerm2, 20, 10) == iterm);
+  CHECK(format_inline_image_passthrough("AAAA", TerminalImageProtocol::None, 20, 10).empty());
 }
 
 TEST_CASE("Mermaid and LaTeX rendering in markdown") {
