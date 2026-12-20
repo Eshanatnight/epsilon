@@ -4,12 +4,30 @@
 #include "core/types.hpp"
 
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
 
+enum class CliSubcommand { None, Auth, Mcp };
+
+struct McpAddOptions {
+  std::string name;
+  std::string type;
+  std::string command;
+  std::vector<std::string> args;
+  std::string url;
+  std::map<std::string, std::string> env;
+  std::map<std::string, std::string> headers;
+  bool enabled = true;
+  std::optional<std::string> error;
+};
+
 struct CliOptions {
   std::filesystem::path agent_dir;
+
+  CliSubcommand subcommand = CliSubcommand::None;
+  std::vector<std::string> subcommand_args;
 
   bool show_help = false;
   bool show_version = false;
@@ -52,4 +70,5 @@ struct CliOptions {
 };
 
 CliOptions parse_cli_args(const std::vector<std::string>& args, const std::filesystem::path& default_agent_dir_val);
+McpAddOptions parse_mcp_add_args(const std::vector<std::string>& args);
 ExecutionMode resolve_execution_mode(const CliOptions& opts, bool stdin_tty, bool stdout_tty);

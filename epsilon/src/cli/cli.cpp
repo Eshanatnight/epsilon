@@ -26,6 +26,18 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
   bool stop_opts = false;
   for (size_t i = 0; i < args.size(); ++i) {
     const std::string& raw = args[i];
+    if (opts.subcommand != CliSubcommand::None) {
+      if (raw == "--agent-dir" && i + 1 < args.size()) {
+        opts.agent_dir = std::filesystem::path(args[++i]);
+        continue;
+      }
+      if (raw.starts_with("--agent-dir=")) {
+        opts.agent_dir = std::filesystem::path(raw.substr(12));
+        continue;
+      }
+      opts.subcommand_args.push_back(raw);
+      continue;
+    }
     if (!stop_opts && raw == "--") {
       stop_opts = true;
       continue;
@@ -292,10 +304,115 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
       return opts;
     }
 
+    if (!stop_opts && opts.positional.empty()) {
+      if (raw == "auth") {
+        opts.subcommand = CliSubcommand::Auth;
+        continue;
+      }
+      if (raw == "mcp") {
+        opts.subcommand = CliSubcommand::Mcp;
+        continue;
+      }
+    }
+
     opts.positional.push_back(raw);
   }
 
   return opts;
+}
+
+McpAddOptions parse_mcp_add_args(const std::vector<std::string>& args) {
+  McpAddOptions out;
+  bool stop_opts = false;
+  for (size_t i = 0; i < args.size(); ++i) {
+    const std::string& raw = args[i];
+    if (!stop_opts && raw == "--") {
+      stop_opts = true;
+      continue;
+    }
+    if (stop_opts) {
+      if (out.command.empty()) out.command = raw;
+      else out.args.push_back(raw);
+      continue;
+    }
+    if (raw.starts_with("-") && raw != "-") {
+      std::string flag = raw;
+      std::optional<std::string> eq_val;
+      if (raw.starts_with("--")) {
+        const size_t eq = raw.find('=');
+        if (eq != std::string::npos) {
+          flag = raw.substr(0, eq);
+          eq_val = raw.substr(eq + 1);
+        }
+      }
+      auto take_val = [&](std::string& dst) -> bool {
+        if (eq_val.has_value()) { dst = *eq_val; return true; }
+        if (i + 1 >= args.size()) { out.error = "Missing value for " + flag; return false; }
+        dst = args[++i];
+        return true;
+      };
+      if (flag == "--type") { if (!take_val(out.type)) return out; continue; }
+      if (flag == "--command") { if (!take_val(out.command)) return out; continue; }
+      if (flag == "--url") { if (!take_val(out.url)) return out; continue; }
+      if (flag == "--args") {
+        std::string v;
+        if (!take_val(v)) return out;
+        for (const auto& item : split_csv(v)) out.args.push_back(item);
+        continue;
+      }
+      if (flag == "--arg") {
+        std::string v;
+        if (!take_val(v)) return out;
+        out.args.push_back(std::move(v));
+        continue;
+      }
+      if (flag == "--env" || flag == "--header") {
+        std::string v;
+        if (!take_val(v)) return out;
+        const size_t eq = v.find('=');
+        if (eq == std::string::npos || eq == 0) {
+          out.error = flag + " expects KEY=VALUE";
+          return out;
+        }
+        const std::string k = v.substr(0, eq);
+        const std::string val = v.substr(eq + 1);
+        if (flag == "--env") out.env[k] = val;
+        else out.headers[k] = val;
+        continue;
+      }
+      if (flag == "--disabled") {
+        if (eq_val.has_value()) { out.error = "Option does not take a value: " + flag; return out; }
+        out.enabled = false;
+        continue;
+      }
+      out.error = "Unknown option for mcp add: " + flag;
+      return out;
+    }
+    if (out.name.empty()) out.name = raw;
+    else out.error = "Unexpected argument for mcp add: " + raw;
+    if (out.error) return out;
+  }
+
+  if (out.name.empty()) {
+    out.error = "Usage: epsilon mcp add <name> [--type stdio|http] [--command <cmd> | --url <url>] [--args <csv>] [--env K=V] [--header K=V] [--disabled] [-- <cmd> [args...]]";
+    return out;
+  }
+  if (out.type.empty()) {
+    out.type = out.url.empty() ? "stdio" : "http";
+  }
+  if (out.type != "stdio" && out.type != "http" && out.type != "streamable-http") {
+    out.error = "Invalid MCP server type \"" + out.type + "\". Valid values: stdio, http, streamable-http";
+    return out;
+  }
+  if (out.type == "stdio" && out.command.empty()) {
+    out.error = "stdio MCP server requires --command or -- <cmd>";
+    return out;
+  }
+  if ((out.type == "http" || out.type == "streamable-http") && out.url.empty()) {
+    out.error = out.type + " MCP server requires --url";
+    return out;
+  }
+  return out;
 }
 
 ExecutionMode resolve_execution_mode(const CliOptions& opts, bool stdin_tty, bool stdout_tty) {

@@ -438,3 +438,45 @@ TEST_CASE("CLI -r and --resume") {
     CHECK(opts.error->find("does not take a value") != std::string::npos);
   }
 }
+
+TEST_CASE("CLI subcommands (auth, mcp) and mcp add parsing") {
+  const std::filesystem::path def_dir = "/tmp/epsilon-agent";
+
+  {
+    const auto opts = parse_cli_args({"--agent-dir", "/tmp/custom", "auth", "check", "openai"}, def_dir);
+    CHECK_FALSE(opts.error.has_value());
+    CHECK(opts.subcommand == CliSubcommand::Auth);
+    CHECK(opts.agent_dir == "/tmp/custom");
+    CHECK(opts.subcommand_args == std::vector<std::string>{"check", "openai"});
+  }
+  {
+    const auto opts = parse_cli_args({"mcp", "list", "--agent-dir=/tmp/custom2"}, def_dir);
+    CHECK_FALSE(opts.error.has_value());
+    CHECK(opts.subcommand == CliSubcommand::Mcp);
+    CHECK(opts.agent_dir == "/tmp/custom2");
+    CHECK(opts.subcommand_args == std::vector<std::string>{"list"});
+  }
+  {
+    const auto add = parse_mcp_add_args({"fs", "--env", "FOO=bar", "--disabled", "--", "npx", "-y", "@mcp/fs"});
+    CHECK_FALSE(add.error.has_value());
+    CHECK(add.name == "fs");
+    CHECK(add.type == "stdio");
+    CHECK(add.command == "npx");
+    CHECK(add.args == std::vector<std::string>{"-y", "@mcp/fs"});
+    CHECK(add.env.at("FOO") == "bar");
+    CHECK_FALSE(add.enabled);
+  }
+  {
+    const auto add = parse_mcp_add_args({"remote", "--url", "https://mcp.example.com", "--header", "X-Key=123"});
+    CHECK_FALSE(add.error.has_value());
+    CHECK(add.name == "remote");
+    CHECK(add.type == "http");
+    CHECK(add.url == "https://mcp.example.com");
+    CHECK(add.headers.at("X-Key") == "123");
+  }
+  {
+    const auto add = parse_mcp_add_args({"broken"});
+    REQUIRE(add.error.has_value());
+    CHECK(add.error->find("requires --command") != std::string::npos);
+  }
+}

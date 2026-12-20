@@ -81,67 +81,12 @@ static std::string read_text_or_file(const std::string& arg) {
 
 int main(int argc, char* argv[]) {
   const std::string cwd = std::filesystem::current_path().string();
-  std::filesystem::path agent_dir = default_agent_dir();
-
-  if (argc >= 2) {
-    const std::string sub = argv[1];
-    if (sub == "auth") {
-      AuthState auth = auth_load(agent_dir);
-      const std::string action = argc >= 3 ? argv[2] : "";
-      const std::string prov = argc >= 4 ? argv[3] : "";
-      if (action == "login" && !prov.empty()) {
-        std::string key;
-        for (int i = 4; i < argc; ++i) if (std::string(argv[i]) == "--api-key" && i + 1 < argc) key = argv[++i];
-        if (key.empty()) { std::cout << "Enter API key for " << prov << ": "; std::getline(std::cin, key); }
-        auth_set_api_key(std::move(auth), prov, trim_str(key));
-        std::cout << "Saved credentials for " << prov << "\n";
-        return 0;
-      }
-      if (action == "logout" && !prov.empty()) {
-        const auto [_, ok] = auth_remove_credential(std::move(auth), prov);
-        std::cout << (ok ? "Removed credentials for " : "No credentials for ") << prov << "\n";
-        return 0;
-      }
-      if (action == "check" && !prov.empty()) {
-        const auto k = auth_resolve_api_key(auth, prov);
-        std::cout << prov << ": " << (k ? "configured" : "missing") << "\n";
-        return k ? 0 : 1;
-      }
-      std::cerr << "Usage: epsilon auth <login|logout|check> <provider> [--api-key <key>]\n";
-      return 1;
-    }
-    if (sub == "mcp") {
-      McpState mcp = mcp_load(agent_dir, cwd);
-      const std::string action = argc >= 3 ? argv[2] : "list";
-      if (action == "list") {
-        for (const auto& [_, s] : mcp.servers) {
-          std::cout << s.config.name << " (" << s.config.type << ") enabled=" << (s.config.enabled ? "true" : "false") << "\n";
-        }
-        return 0;
-      }
-      if (action == "remove" && argc >= 4) {
-        const auto [_, ok] = mcp_remove_server(std::move(mcp), argv[3]);
-        std::cout << (ok ? "Removed " : "Not found: ") << argv[3] << "\n";
-        return ok ? 0 : 1;
-      }
-      if (action == "login" && argc >= 5) {
-        mcp_set_bearer_token(std::move(mcp), argv[3], argv[4]);
-        std::cout << "Saved MCP token for " << argv[3] << "\n";
-        return 0;
-      }
-      if (action == "logout" && argc >= 4) {
-        mcp_clear_bearer_token(std::move(mcp), argv[3]);
-        std::cout << "Cleared MCP token for " << argv[3] << "\n";
-        return 0;
-      }
-    }
-  }
 
   std::vector<std::string> raw_args;
   raw_args.reserve(static_cast<size_t>(argc > 1 ? argc - 1 : 0));
   for (int i = 1; i < argc; ++i) raw_args.emplace_back(argv[i]);
 
-  const CliOptions opts = parse_cli_args(raw_args, agent_dir);
+  const CliOptions opts = parse_cli_args(raw_args, default_agent_dir());
   if (opts.error) {
     std::cerr << "Error: " << *opts.error << "\n";
     return 1;
@@ -149,7 +94,86 @@ int main(int argc, char* argv[]) {
   if (opts.show_help) { print_help(); return 0; }
   if (opts.show_version) { std::cout << "epsilon 0.1.0\n"; return 0; }
 
-  agent_dir = opts.agent_dir;
+  const std::filesystem::path agent_dir = opts.agent_dir;
+
+  if (opts.subcommand == CliSubcommand::Auth) {
+    AuthState auth = auth_load(agent_dir);
+    const auto& sargs = opts.subcommand_args;
+    const std::string action = !sargs.empty() ? sargs[0] : "";
+    const std::string prov = sargs.size() >= 2 ? sargs[1] : "";
+    if (action == "login" && !prov.empty()) {
+      std::string key;
+      for (size_t i = 2; i < sargs.size(); ++i) {
+        if (sargs[i] == "--api-key" && i + 1 < sargs.size()) key = sargs[++i];
+        else if (sargs[i].starts_with("--api-key=")) key = sargs[i].substr(10);
+      }
+      if (key.empty()) { std::cout << "Enter API key for " << prov << ": "; std::getline(std::cin, key); }
+      auth_set_api_key(std::move(auth), prov, trim_str(key));
+      std::cout << "Saved credentials for " << prov << "\n";
+      return 0;
+    }
+    if (action == "logout" && !prov.empty()) {
+      const auto [_, ok] = auth_remove_credential(std::move(auth), prov);
+      std::cout << (ok ? "Removed credentials for " : "No credentials for ") << prov << "\n";
+      return 0;
+    }
+    if (action == "check" && !prov.empty()) {
+      const auto k = auth_resolve_api_key(auth, prov);
+      std::cout << prov << ": " << (k ? "configured" : "missing") << "\n";
+      return k ? 0 : 1;
+    }
+    std::cerr << "Usage: epsilon auth <login|logout|check> <provider> [--api-key <key>]\n";
+    return 1;
+  }
+
+  if (opts.subcommand == CliSubcommand::Mcp) {
+    McpState mcp = mcp_load(agent_dir, cwd);
+    const auto& sargs = opts.subcommand_args;
+    const std::string action = !sargs.empty() ? sargs[0] : "list";
+    if (action == "list") {
+      for (const auto& [_, s] : mcp.servers) {
+        std::cout << s.config.name << " (" << s.config.type << ") enabled=" << (s.config.enabled ? "true" : "false") << "\n";
+      }
+      return 0;
+    }
+    if (action == "add") {
+      const std::vector<std::string> add_args(sargs.begin() + 1, sargs.end());
+      const McpAddOptions add = parse_mcp_add_args(add_args);
+      if (add.error) {
+        std::cerr << *add.error << "\n";
+        return 1;
+      }
+      McpServerConfig cfg;
+      cfg.name = add.name;
+      cfg.type = add.type;
+      cfg.command = add.command;
+      cfg.args = add.args;
+      cfg.url = add.url;
+      cfg.env = add.env;
+      cfg.headers = add.headers;
+      cfg.enabled = add.enabled;
+      mcp_add_server(std::move(mcp), std::move(cfg));
+      std::cout << "Added MCP server: " << add.name << " (" << add.type << ")\n";
+      return 0;
+    }
+    if (action == "remove" && sargs.size() >= 2) {
+      const auto [_, ok] = mcp_remove_server(std::move(mcp), sargs[1]);
+      std::cout << (ok ? "Removed " : "Not found: ") << sargs[1] << "\n";
+      return ok ? 0 : 1;
+    }
+    if (action == "login" && sargs.size() >= 3) {
+      mcp_set_bearer_token(std::move(mcp), sargs[1], sargs[2]);
+      std::cout << "Saved MCP token for " << sargs[1] << "\n";
+      return 0;
+    }
+    if (action == "logout" && sargs.size() >= 2) {
+      mcp_clear_bearer_token(std::move(mcp), sargs[1]);
+      std::cout << "Cleared MCP token for " << sargs[1] << "\n";
+      return 0;
+    }
+    std::cerr << "Usage: epsilon mcp <list|add|remove|login|logout> [...]\n";
+    return 1;
+  }
   const auto& opt_provider = opts.provider;
   const auto& opt_model = opts.model;
   const auto& opt_api_key = opts.api_key;
