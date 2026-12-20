@@ -12,6 +12,7 @@
 #include "core/plugins.hpp"
 #include "core/providers.hpp"
 #include "core/session.hpp"
+#include "core/settings.hpp"
 #include "core/tools.hpp"
 #include "core/trust.hpp"
 #include "core/truncate.hpp"
@@ -726,4 +727,59 @@ TEST_CASE("Project Trust Gating: store, resource gating, CLI flags, and Trust UI
     CHECK(prompt_ui.find("Trust (this session only)") != std::string::npos);
     CHECK(prompt_ui.find("Do not trust (this session only)") != std::string::npos);
   }
+}
+
+TEST_CASE("Settings: global + project override, trust gating, and patching") {
+  TempDir tmp;
+  const std::filesystem::path agent_dir = tmp.path / "agent";
+  const std::filesystem::path cwd = tmp.path / "proj";
+  std::filesystem::create_directories(agent_dir);
+  std::filesystem::create_directories(cwd / ".epsilon");
+
+  {
+    std::ofstream ofs(agent_dir / "settings.json");
+    ofs << R"({
+      "defaultProvider": "anthropic",
+      "defaultModel": "claude-sonnet-4-5",
+      "defaultThinkingLevel": "medium",
+      "defaultTools": ["read", "grep"],
+      "steeringMode": "one-at-a-time",
+      "followUpMode": "all",
+      "retry": {"enabled": true, "maxRetries": 5, "provider": {"timeoutMs": 90000}},
+      "compaction": {"enabled": false, "reserveTokens": 8192},
+      "sessionShareDestination": "radius",
+      "defaultProjectTrust": "always"
+    })";
+  }
+  {
+    std::ofstream ofs(cwd / ".epsilon" / "settings.json");
+    ofs << R"({"defaultThinkingLevel": "high", "theme": "light", "hideThinkingBlock": true})";
+  }
+
+  const EpsilonSettings untrusted = settings_load(agent_dir, cwd.string(), false);
+  CHECK(untrusted.default_provider == "anthropic");
+  CHECK(untrusted.default_thinking_level == ThinkingLevel::Medium);
+  CHECK_FALSE(untrusted.theme.has_value());
+  CHECK_FALSE(untrusted.hide_thinking_block);
+
+  const EpsilonSettings trusted = settings_load(agent_dir, cwd.string(), true);
+  CHECK(trusted.default_thinking_level == ThinkingLevel::High);
+  CHECK(trusted.theme == "light");
+  CHECK(trusted.hide_thinking_block);
+  REQUIRE(trusted.default_tools.has_value());
+  CHECK(*trusted.default_tools == std::vector<std::string>{"read", "grep"});
+  CHECK(trusted.steering_mode == QueueMode::OneAtATime);
+  CHECK(trusted.follow_up_mode == QueueMode::All);
+  CHECK(trusted.retry.max_retries == 5);
+  CHECK(trusted.retry.provider_timeout_ms == 90000);
+  CHECK_FALSE(trusted.compaction.enabled);
+  CHECK(trusted.compaction.reserve_tokens == 8192);
+  CHECK(trusted.session_share_destination == "radius");
+  CHECK(trusted.default_project_trust == DefaultProjectTrust::Always);
+
+  settings_patch_global(agent_dir, {{"hideThinkingBlock", true}, {"tuiMode", "regular"}});
+  const EpsilonSettings patched = settings_load(agent_dir, "", false);
+  CHECK(patched.hide_thinking_block);
+  CHECK(patched.tui_mode == TuiMode::Regular);
+  CHECK(patched.default_provider == "anthropic");
 }

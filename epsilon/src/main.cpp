@@ -7,6 +7,7 @@
 #include "core/models.hpp"
 #include "core/plugins.hpp"
 #include "core/session.hpp"
+#include "core/settings.hpp"
 #include "core/tools.hpp"
 #include "core/trust.hpp"
 #include "modes/modes.hpp"
@@ -287,6 +288,19 @@ int main(int argc, char* argv[]) {
   }
   ext_opts.trust_project = project_trusted;
 
+  const EpsilonSettings settings = settings_load(agent_dir, cwd, project_trusted);
+  if (ext_opts.use_theme.empty() && settings.theme) ext_opts.use_theme = *settings.theme;
+
+  const std::vector<std::string> effective_tools =
+      opts.enabled_tools.has_value()
+          ? *opts.enabled_tools
+          : settings.default_tools.value_or(coding_tool_names());
+  const TuiMode effective_tui_mode =
+      (std::find(raw_args.begin(), raw_args.end(), "--tui-mode") != raw_args.end() ||
+       std::any_of(raw_args.begin(), raw_args.end(), [](const std::string& s) { return s.starts_with("--tui-mode="); }))
+          ? tui_mode
+          : settings.tui_mode;
+
   const bool is_offline = opts.offline || (std::getenv("PI_OFFLINE") != nullptr && std::string(std::getenv("PI_OFFLINE")) == "1");
   PluginState plugins;
   if (!opts.no_plugins) plugins = plugins_discover(agent_dir, cwd, opts.extra_plugins, project_trusted);
@@ -311,11 +325,12 @@ int main(int argc, char* argv[]) {
   AgentConfig acfg;
   acfg.agent_dir = agent_dir;
   acfg.cwd = cwd;
-  acfg.enabled_tools = (no_tools || no_builtin_tools) ? std::vector<std::string>{} : enabled_tools;
+  acfg.enabled_tools = (no_tools || no_builtin_tools) ? std::vector<std::string>{} : effective_tools;
   acfg.excluded_tools = excluded_tools;
   acfg.custom_system_prompt = custom_sys_prompt;
   acfg.append_system_prompts = append_sys_prompts;
   acfg.project_trusted = project_trusted;
+  acfg.settings = settings;
   acfg.use_acp = opt_use_acp;
 
   auto agent = agent_create(std::move(acfg), std::move(auth), std::move(models), std::move(session), std::move(mcp), std::move(ext));
@@ -382,5 +397,5 @@ int main(int argc, char* argv[]) {
   if (mode == ExecutionMode::Json) return run_json_mode(*agent, initial_prompt, initial_images);
   if (mode == ExecutionMode::Print) return run_print_mode(*agent, initial_prompt, initial_images);
 
-  return run_interactive_tui(*agent, {.mode = tui_mode, .initial_prompt = initial_prompt, .initial_images = initial_images, .open_resume_picker = opts.resume});
+  return run_interactive_tui(*agent, {.mode = effective_tui_mode, .initial_prompt = initial_prompt, .initial_images = initial_images, .open_resume_picker = opts.resume});
 }

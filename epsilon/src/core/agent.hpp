@@ -9,6 +9,7 @@
 #include "core/models.hpp"
 #include "core/providers.hpp"
 #include "core/session.hpp"
+#include "core/settings.hpp"
 #include "core/tools.hpp"
 #include "core/types.hpp"
 
@@ -31,6 +32,7 @@ struct AgentConfig {
   bool auto_retry = true;
   int max_retries = 3;
   bool project_trusted = true;
+  EpsilonSettings settings;
   bool use_acp = false;
   std::string acp_command = "agy";
   std::vector<std::string> acp_args = {"acp", "--stdio"};

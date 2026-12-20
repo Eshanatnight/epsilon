@@ -22,7 +22,25 @@ std::shared_ptr<AgentContext> agent_create(
   ctx->ext = std::move(ext);
   ctx->acp.config = AcpConfig{ctx->config.acp_command, ctx->config.acp_args, ctx->config.cwd, true};
 
+  ctx->steering_mode = ctx->config.settings.steering_mode;
+  ctx->follow_up_mode = ctx->config.settings.follow_up_mode;
+  ctx->config.auto_compaction = ctx->config.settings.compaction.enabled;
+  ctx->config.auto_retry = ctx->config.settings.retry.enabled;
+  ctx->config.max_retries = ctx->config.settings.retry.max_retries;
+
   ctx->model = models_default(ctx->models);
+  if (ctx->config.settings.default_provider && ctx->config.settings.default_model) {
+    if (auto dm = models_get(ctx->models, *ctx->config.settings.default_provider, *ctx->config.settings.default_model)) {
+      ctx->model = *dm;
+    }
+  } else if (ctx->config.settings.default_model) {
+    if (auto rm = models_resolve_pattern(ctx->models, *ctx->config.settings.default_model)) {
+      ctx->model = rm->model;
+    }
+  }
+  if (ctx->config.settings.default_thinking_level) {
+    ctx->thinking_level = clamp_thinking_level(ctx->model, *ctx->config.settings.default_thinking_level);
+  }
   if (ctx->config.use_acp) {
     if (auto acp_m = models_get(ctx->models, "acp", "agy")) ctx->model = *acp_m;
   }

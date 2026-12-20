@@ -61,6 +61,7 @@ add_library(epsilon_core STATIC
   src/core/acp.cpp
   src/core/extensibility.cpp
   src/core/plugins.cpp
+  src/core/settings.cpp
   src/core/trust.cpp
   src/core/agent.cpp
   src/modes/modes.cpp
