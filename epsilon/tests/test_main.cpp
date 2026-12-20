@@ -1111,3 +1111,30 @@ TEST_CASE("Fullscreen ScrollView prompt navigation and scrollbar rendering") {
   CHECK(sb.find("┃") != std::string::npos);
   CHECK(sb.find("│") != std::string::npos);
 }
+
+TEST_CASE("Session tree filtering and entry labels") {
+  TempDir tmp;
+  SessionState st = session_create(tmp.path, tmp.path.string(), std::nullopt, false);
+  AgentMessage u;
+  u.role = "user";
+  u.content.push_back({.type = "text", .text = "hello"});
+  st = session_append_message(std::move(st), u);
+  const std::string uid = st.entries.back().id;
+
+  AgentMessage tr;
+  tr.role = "toolResult";
+  tr.tool_name = "read";
+  tr.content.push_back({.type = "text", .text = "data"});
+  st = session_append_message(std::move(st), tr);
+
+  st = session_append_label(std::move(st), uid, "checkpoint-1");
+  const auto labels = session_entry_labels(st);
+  REQUIRE(labels.contains(uid));
+  CHECK(labels.at(uid) == "checkpoint-1");
+
+  CHECK(session_filter_tree_entries(st, "default").size() == 2);
+  CHECK(session_filter_tree_entries(st, "no-tools").size() == 1);
+  CHECK(session_filter_tree_entries(st, "user-only").size() == 1);
+  CHECK(session_filter_tree_entries(st, "labeled-only").size() == 1);
+  CHECK(session_filter_tree_entries(st, "all").size() == 3);
+}

@@ -225,6 +225,11 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           {"/theme", "Select UI theme"},
           {"/mcp", "Manage MCP servers"},
           {"/skills", "Pick a skill"},
+          {"/settings", "Configure epsilon settings"},
+          {"/copy", "Copy last assistant message to clipboard"},
+          {"/session", "Show session info and stats"},
+          {"/changelog", "Show epsilon changelog"},
+          {"/bug", "Show bug report template"},
           {"/hotkeys", "Show keybindings"},
           {"/trust", "Manage project trust for this directory"},
           {"/reload", "Reload config, skills, themes, MCP"},
@@ -726,25 +731,168 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       }
       return false;
     }
+    if (cmd == "/settings") {
+      auto build_settings_items = [&]() {
+        return std::vector<PickerItem>{
+            {.value = "auto_compaction", .primary = "autoCompaction", .secondary = agent.config.auto_compaction ? "true" : "false"},
+            {.value = "auto_retry", .primary = "autoRetry", .secondary = agent.config.auto_retry ? "true" : "false"},
+            {.value = "hide_thinking", .primary = "hideThinkingBlock", .secondary = show_thinking ? "false" : "true"},
+            {.value = "steering_mode", .primary = "steeringMode", .secondary = (agent.steering_mode == QueueMode::All) ? "all" : "one-at-a-time"},
+            {.value = "follow_up_mode", .primary = "followUpMode", .secondary = (agent.follow_up_mode == QueueMode::All) ? "all" : "one-at-a-time"},
+            {.value = "tree_filter", .primary = "treeFilterMode", .secondary = agent.config.settings.tree_filter_mode},
+            {.value = "share_dest", .primary = "sessionShareDestination", .secondary = agent.config.settings.session_share_destination},
+        };
+      };
+      open_picker("Settings", "Enter to toggle setting · Esc to close", build_settings_items(), [&](const std::string& key) {
+        if (key == "auto_compaction") {
+          agent.config.auto_compaction = !agent.config.auto_compaction;
+          settings_patch_global(agent.config.agent_dir, {{"compaction", {{"enabled", agent.config.auto_compaction}}}});
+        } else if (key == "auto_retry") {
+          agent.config.auto_retry = !agent.config.auto_retry;
+          settings_patch_global(agent.config.agent_dir, {{"retry", {{"enabled", agent.config.auto_retry}}}});
+        } else if (key == "hide_thinking") {
+          show_thinking = !show_thinking;
+          settings_patch_global(agent.config.agent_dir, {{"hideThinkingBlock", !show_thinking}});
+        } else if (key == "steering_mode") {
+          agent.steering_mode = (agent.steering_mode == QueueMode::All) ? QueueMode::OneAtATime : QueueMode::All;
+          settings_patch_global(agent.config.agent_dir, {{"steeringMode", agent.steering_mode == QueueMode::All ? "all" : "one-at-a-time"}});
+        } else if (key == "follow_up_mode") {
+          agent.follow_up_mode = (agent.follow_up_mode == QueueMode::All) ? QueueMode::OneAtATime : QueueMode::All;
+          settings_patch_global(agent.config.agent_dir, {{"followUpMode", agent.follow_up_mode == QueueMode::All ? "all" : "one-at-a-time"}});
+        } else if (key == "tree_filter") {
+          static const char* kFilters[] = {"default", "no-tools", "user-only", "labeled-only", "all"};
+          int next_i = 0;
+          for (int i = 0; i < 5; ++i) {
+            if (agent.config.settings.tree_filter_mode == kFilters[i]) { next_i = (i + 1) % 5; break; }
+          }
+          agent.config.settings.tree_filter_mode = kFilters[next_i];
+          settings_patch_global(agent.config.agent_dir, {{"treeFilterMode", agent.config.settings.tree_filter_mode}});
+        } else if (key == "share_dest") {
+          static const char* kDests[] = {"auto", "gist", "radius"};
+          int next_i = 0;
+          for (int i = 0; i < 3; ++i) {
+            if (agent.config.settings.session_share_destination == kDests[i]) { next_i = (i + 1) % 3; break; }
+          }
+          agent.config.settings.session_share_destination = kDests[next_i];
+          settings_patch_global(agent.config.agent_dir, {{"sessionShareDestination", agent.config.settings.session_share_destination}});
+        }
+        picker_all_items = build_settings_items();
+        filter_picker_items();
+      }, false, 0, true);
+      return false;
+    }
+    if (cmd == "/copy") {
+      const auto sctx = session_build_context(agent.session);
+      std::string copied;
+      for (auto it = sctx.messages.rbegin(); it != sctx.messages.rend(); ++it) {
+        if (it->role == "assistant") {
+          for (const auto& b : it->content) {
+            if (b.type == "text" && !b.text.empty()) {
+              if (!copied.empty()) copied += "\n";
+              copied += b.text;
+            }
+          }
+          if (!copied.empty()) break;
+        }
+      }
+      if (!copied.empty() && clipboard_copy_text(copied)) add_system_msg("Copied last assistant message to clipboard.");
+      else add_system_msg("No assistant message to copy.", true);
+      return false;
+    }
+    if (cmd == "/session") {
+      const auto st = session_get_stats(agent.session);
+      std::ostringstream oss;
+      oss << "Session: " << st.session_id
+          << (agent.session.session_name.empty() ? "" : (" (" + agent.session.session_name + ")"))
+          << "\nFile: " << st.session_file
+          << "\nMessages: " << st.total_messages << " (user=" << st.user_messages << ", assistant=" << st.assistant_messages << ", tools=" << st.tool_calls << ")"
+          << "\nTokens: in=" << st.tokens.input << " out=" << st.tokens.output << " cache_read=" << st.tokens.cache_read
+          << " cost=$" << st.tokens.cost;
+      add_system_msg(oss.str());
+      return false;
+    }
+    if (cmd == "/changelog") {
+      add_system_msg("Epsilon 0.1.0: C++23 terminal coding agent with cpp-mcp, Agent Plugins, Project Trust Gating, OAuth, Virtual Models, Mermaid/LaTeX, and configurable keybindings.");
+      return false;
+    }
+    if (cmd == "/bug") {
+      std::ostringstream oss;
+      oss << "Bug report template:\n"
+          << "  Epsilon: 0.1.0\n"
+          << "  Model: " << agent.model.provider << "/" << agent.model.id << "\n"
+          << "  TUI Mode: " << (opts.mode == TuiMode::Fullscreen ? "fullscreen" : "regular") << "\n"
+          << "  Issue tracker: https://github.com/earendil-works/pi/issues/new";
+      add_system_msg(oss.str());
+      return false;
+    }
     if (cmd == "/tree") {
-      if (agent.session.entries.empty()) add_system_msg("Session tree is empty.");
-      else {
+      if (arg.starts_with("label ")) {
+        const std::string rest = trim_str(arg.substr(6));
+        const size_t sp2 = rest.find(' ');
+        if (sp2 != std::string::npos) {
+          const std::string tid = rest.substr(0, sp2);
+          const std::string lbl = trim_str(rest.substr(sp2 + 1));
+          std::lock_guard<std::mutex> lock(agent.state_mutex);
+          agent.session = session_append_label(std::move(agent.session), tid, lbl.empty() ? std::nullopt : std::optional<std::string>(lbl));
+          add_system_msg(lbl.empty() ? ("Cleared label on " + tid) : ("Labeled " + tid + " as \"" + lbl + "\""));
+        } else {
+          add_system_msg("Usage: /tree label <entryId> <label>", true);
+        }
+        return false;
+      }
+      static const char* kTreeFilters[] = {"default", "no-tools", "user-only", "labeled-only", "all"};
+      auto filter_idx_ptr = std::make_shared<int>(0);
+      if (!arg.empty()) {
+        for (int i = 0; i < 5; ++i) {
+          if (arg == kTreeFilters[i]) { *filter_idx_ptr = i; break; }
+        }
+      } else {
+        for (int i = 0; i < 5; ++i) {
+          if (agent.config.settings.tree_filter_mode == kTreeFilters[i]) { *filter_idx_ptr = i; break; }
+        }
+      }
+      auto build_tree_items = [&](const std::string& fmode) {
+        const auto entries = session_filter_tree_entries(agent.session, fmode);
+        const auto labels = session_entry_labels(agent.session);
         std::vector<PickerItem> items;
-        for (const auto& e : agent.session.entries) {
+        for (const auto& e : entries) {
           std::string sec;
           if (e.message) sec = e.message->role + ": " + message_plain_text(*e.message).substr(0, 44);
+          std::string badge;
+          if (auto lit = labels.find(e.id); lit != labels.end()) badge = "[" + lit->second + "]";
           items.push_back(PickerItem{
               .value = e.id,
               .primary = e.id + " [" + e.type + "]",
               .secondary = sec,
+              .badge = badge,
+              .is_current = (agent.session.leaf_id && *agent.session.leaf_id == e.id),
           });
         }
-        open_picker("Navigate Session Tree", "", std::move(items), [&](const std::string& eid) {
-          std::lock_guard<std::mutex> lock(agent.state_mutex);
-          auto [next_sess, ok] = session_branch_to(std::move(agent.session), eid);
-          agent.session = std::move(next_sess);
-          if (ok) add_system_msg("Branched to entry " + eid);
-        });
+        return items;
+      };
+      auto items = build_tree_items(kTreeFilters[*filter_idx_ptr]);
+      if (items.empty()) add_system_msg("Session tree is empty for filter: " + std::string(kTreeFilters[*filter_idx_ptr]));
+      else {
+        open_picker(
+            "Navigate Session Tree",
+            std::string("Filter: ") + kTreeFilters[*filter_idx_ptr] + " · Tab to cycle filter · Enter to branch",
+            std::move(items),
+            [&](const std::string& eid) {
+              std::lock_guard<std::mutex> lock(agent.state_mutex);
+              auto [next_sess, ok] = session_branch_to(std::move(agent.session), eid);
+              agent.session = std::move(next_sess);
+              if (ok) add_system_msg("Branched to entry " + eid);
+            },
+            true,
+            0,
+            false,
+            [&, filter_idx_ptr, build_tree_items]() {
+              *filter_idx_ptr = (*filter_idx_ptr + 1) % 5;
+              const std::string fm = kTreeFilters[*filter_idx_ptr];
+              picker_hint = "Filter: " + fm + " · Tab to cycle filter · Enter to branch";
+              picker_all_items = build_tree_items(fm);
+              filter_picker_items();
+            });
       }
       return false;
     }
@@ -879,7 +1027,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       return false;
     }
     if (cmd == "/help") {
-      add_system_msg("Commands: /new /resume /name /fork /clone /import /export /share /tree /compact /login /logout /model /scoped-models /thinking /theme /mcp /skills /skill:name /hotkeys /trust /reload /quit");
+      add_system_msg("Commands: /new /resume /name /fork /clone /import /export /share /tree /compact /login /logout /model /scoped-models /thinking /theme /mcp /skills /skill:name /settings /copy /session /changelog /bug /hotkeys /trust /reload /quit");
       return false;
     }
 

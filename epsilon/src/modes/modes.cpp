@@ -333,6 +333,22 @@ int run_rpc_mode(AgentContext& agent) {
       std::lock_guard<std::mutex> lock(agent.state_mutex);
       agent.session = session_append_session_info(std::move(agent.session), req.value("name", ""));
       send_resp(id, cmd, true);
+    } else if (cmd == "set_label") {
+      const std::string target_id = req.value("targetId", "");
+      std::optional<std::string> label;
+      if (req.contains("label") && req["label"].is_string() && !req["label"].get<std::string>().empty()) {
+        label = req["label"].get<std::string>();
+      }
+      { std::lock_guard<std::mutex> lock(agent.state_mutex); agent.session = session_append_label(std::move(agent.session), target_id, label); }
+      send_resp(id, cmd, true);
+    } else if (cmd == "context_edit") {
+      const std::string target_id = req.value("targetId", "");
+      std::optional<std::string> repl;
+      if (req.contains("replacement") && req["replacement"].is_string()) {
+        repl = req["replacement"].get<std::string>();
+      }
+      { std::lock_guard<std::mutex> lock(agent.state_mutex); agent.session = session_append_context_edit(std::move(agent.session), target_id, repl); }
+      send_resp(id, cmd, true);
     } else if (cmd == "get_commands") {
       nlohmann::json arr = nlohmann::json::array();
       for (const auto& s : agent.ext.skills) {

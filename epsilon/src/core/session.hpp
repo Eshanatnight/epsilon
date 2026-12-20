@@ -142,6 +142,8 @@ std::optional<nlohmann::json> session_latest_custom_data(const SessionState& sta
 std::pair<SessionState, bool> session_branch_to(SessionState state, const std::string& entry_id);
 std::vector<SessionEntry> session_branch_path(const SessionState& state);
 std::vector<SessionTreeNode> session_get_tree(const SessionState& state);
+std::map<std::string, std::string> session_entry_labels(const SessionState& state);
+std::vector<SessionEntry> session_filter_tree_entries(const SessionState& state, const std::string& filter_mode);
 std::vector<std::pair<std::string, std::string>> session_get_fork_messages(const SessionState& state);
 
 std::optional<std::pair<SessionState, std::string>> session_fork_from(const SessionState& state, const std::string& entry_id);

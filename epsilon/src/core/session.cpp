@@ -456,6 +456,46 @@ std::vector<SessionTreeNode> session_get_tree(const SessionState& state) {
   return tree;
 }
 
+std::map<std::string, std::string> session_entry_labels(const SessionState& state) {
+  std::map<std::string, std::string> labels;
+  for (const auto& e : state.entries) {
+    if (e.type == "label" && !e.target_id.empty()) {
+      if (e.label_text && !e.label_text->empty()) labels[e.target_id] = *e.label_text;
+      else labels.erase(e.target_id);
+    }
+  }
+  return labels;
+}
+
+std::vector<SessionEntry> session_filter_tree_entries(const SessionState& state, const std::string& filter_mode) {
+  const auto labels = session_entry_labels(state);
+  std::vector<SessionEntry> out;
+  for (const auto& e : state.entries) {
+    if (filter_mode == "all") {
+      out.push_back(e);
+      continue;
+    }
+    if (filter_mode == "labeled-only") {
+      if (labels.contains(e.id)) out.push_back(e);
+      continue;
+    }
+    if (filter_mode == "user-only") {
+      if (e.type == "message" && e.message && e.message->role == "user") out.push_back(e);
+      continue;
+    }
+    if (filter_mode == "no-tools") {
+      if (e.type == "message" && e.message && e.message->role != "toolResult") out.push_back(e);
+      else if (e.type == "compaction" || e.type == "branch_summary" || e.type == "custom_message") out.push_back(e);
+      continue;
+    }
+    // "default"
+    if (e.type == "message" || e.type == "compaction" || e.type == "branch_summary" || e.type == "custom_message") {
+      out.push_back(e);
+    }
+  }
+  return out;
+}
+
 std::vector<std::pair<std::string, std::string>> session_get_fork_messages(const SessionState& state) {
   std::vector<std::pair<std::string, std::string>> out;
   for (const auto& e : state.entries) {
