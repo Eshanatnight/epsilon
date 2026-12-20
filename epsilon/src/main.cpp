@@ -22,7 +22,7 @@ static void print_help() {
 
 Usage:
   epsilon [options] [--] [@files...] [messages...]
-  epsilon auth <login|logout|check> [provider] [--api-key <key>]
+  epsilon auth <login|logout|check|print-api-key|print-bearer-token> [provider] [--api-key <key>]
   epsilon mcp <list|add|remove|login|logout> [...]
 
 Options:
@@ -124,7 +124,16 @@ int main(int argc, char* argv[]) {
       std::cout << prov << ": " << (k ? "configured" : "missing") << "\n";
       return k ? 0 : 1;
     }
-    std::cerr << "Usage: epsilon auth <login|logout|check> <provider> [--api-key <key>]\n";
+    if ((action == "print-api-key" || action == "print-bearer-token") && !prov.empty()) {
+      const auto k = auth_resolve_api_key(auth, prov);
+      if (!k || k->empty()) {
+        std::cerr << "No credentials configured for " << prov << "\n";
+        return 1;
+      }
+      std::cout << *k << "\n";
+      return 0;
+    }
+    std::cerr << "Usage: epsilon auth <login|logout|check|print-api-key|print-bearer-token> <provider> [--api-key <key>]\n";
     return 1;
   }
 

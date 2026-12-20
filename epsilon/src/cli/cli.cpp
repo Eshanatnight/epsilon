@@ -77,12 +77,30 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
       if (flag == "-h" || flag == "--help") {
         if (!no_value_allowed()) return opts;
         opts.show_help = true;
-        return opts;
+        if (opts.provider && !opts.model) {
+    opts.error = "--provider requires --model";
+    return opts;
+  }
+  if (opts.api_key && !opts.model) {
+    opts.error = "--api-key requires --model";
+    return opts;
+  }
+
+  return opts;
       }
       if (flag == "-v" || flag == "--version") {
         if (!no_value_allowed()) return opts;
         opts.show_version = true;
-        return opts;
+        if (opts.provider && !opts.model) {
+    opts.error = "--provider requires --model";
+    return opts;
+  }
+  if (opts.api_key && !opts.model) {
+    opts.error = "--api-key requires --model";
+    return opts;
+  }
+
+  return opts;
       }
       if (flag == "--provider") {
         std::string v;
@@ -105,7 +123,12 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
       if (flag == "--thinking") {
         std::string v;
         if (!take_value(v)) return opts;
-        opts.thinking = parse_thinking_level(v);
+        const auto lvl = parse_thinking_level(v);
+        if (!lvl) {
+          opts.error = "Invalid thinking level \"" + v + "\". Valid values: off, minimal, low, medium, high, xhigh, max";
+          return opts;
+        }
+        opts.thinking = *lvl;
         continue;
       }
       if (flag == "--models") {
@@ -281,7 +304,16 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
           opts.tui_mode = TuiMode::Fullscreen;
         } else {
           opts.error = "Invalid tui-mode \"" + v + "\". Valid values: fullscreen, regular";
-          return opts;
+          if (opts.provider && !opts.model) {
+    opts.error = "--provider requires --model";
+    return opts;
+  }
+  if (opts.api_key && !opts.model) {
+    opts.error = "--api-key requires --model";
+    return opts;
+  }
+
+  return opts;
         }
         continue;
       }
@@ -295,7 +327,16 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
         if (!take_value(v)) return opts;
         if (v != "text" && v != "json" && v != "rpc") {
           opts.error = "Invalid mode \"" + v + "\". Valid values: text, json, rpc";
-          return opts;
+          if (opts.provider && !opts.model) {
+    opts.error = "--provider requires --model";
+    return opts;
+  }
+  if (opts.api_key && !opts.model) {
+    opts.error = "--api-key requires --model";
+    return opts;
+  }
+
+  return opts;
         }
         opts.mode = std::move(v);
         continue;
@@ -311,7 +352,16 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
       }
 
       opts.error = "Unknown option: " + flag;
-      return opts;
+      if (opts.provider && !opts.model) {
+    opts.error = "--provider requires --model";
+    return opts;
+  }
+  if (opts.api_key && !opts.model) {
+    opts.error = "--api-key requires --model";
+    return opts;
+  }
+
+  return opts;
     }
 
     if (!stop_opts && opts.positional.empty()) {
@@ -326,6 +376,15 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
     }
 
     opts.positional.push_back(raw);
+  }
+
+  if (opts.provider && !opts.model) {
+    opts.error = "--provider requires --model";
+    return opts;
+  }
+  if (opts.api_key && !opts.model) {
+    opts.error = "--api-key requires --model";
+    return opts;
   }
 
   return opts;

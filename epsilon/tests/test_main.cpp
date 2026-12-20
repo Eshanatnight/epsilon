@@ -496,3 +496,30 @@ TEST_CASE("CLI --offline and --verbose flags") {
     CHECK(opts.error->find("does not take a value") != std::string::npos);
   }
 }
+
+TEST_CASE("CLI --thinking, --provider, and --api-key validation") {
+  const std::filesystem::path def_dir = "/tmp/epsilon-agent";
+
+  {
+    const auto opts = parse_cli_args({"--thinking", "turbo"}, def_dir);
+    REQUIRE(opts.error.has_value());
+    CHECK(opts.error->find("Invalid thinking level") != std::string::npos);
+  }
+  {
+    const auto opts = parse_cli_args({"--provider", "anthropic"}, def_dir);
+    REQUIRE(opts.error.has_value());
+    CHECK(opts.error->find("--provider requires --model") != std::string::npos);
+  }
+  {
+    const auto opts = parse_cli_args({"--api-key", "sk-123"}, def_dir);
+    REQUIRE(opts.error.has_value());
+    CHECK(opts.error->find("--api-key requires --model") != std::string::npos);
+  }
+  {
+    const auto opts = parse_cli_args({"--provider", "anthropic", "--model", "claude-sonnet-4-5", "--api-key", "sk-123"}, def_dir);
+    CHECK_FALSE(opts.error.has_value());
+    CHECK(opts.provider == "anthropic");
+    CHECK(opts.model == "claude-sonnet-4-5");
+    CHECK(opts.api_key == "sk-123");
+  }
+}
