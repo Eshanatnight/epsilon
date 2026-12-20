@@ -1,5 +1,6 @@
 #include "core/clipboard.hpp"
 #include "core/json_util.hpp"
+#include "core/process.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -89,26 +90,26 @@ static ClipboardCommands active_clipboard_commands() {
 bool clipboard_copy_text(const std::string& text) {
   const auto cmds = active_clipboard_commands();
   if (cmds.copy_text_cmd.empty()) return false;
-  FILE* pipe = ::popen(cmds.copy_text_cmd.c_str(), "w");
+  UniquePipe pipe(::popen(cmds.copy_text_cmd.c_str(), "w"));
   if (!pipe) return false;
   size_t off = 0;
   while (off < text.size()) {
-    const size_t n = std::fwrite(text.data() + off, 1, text.size() - off, pipe);
+    const size_t n = std::fwrite(text.data() + off, 1, text.size() - off, pipe.get());
     if (n == 0) break;
     off += n;
   }
-  return ::pclose(pipe) == 0 && off == text.size();
+  return ::pclose(pipe.release()) == 0 && off == text.size();
 }
 
 std::optional<std::string> clipboard_read_text() {
   const auto cmds = active_clipboard_commands();
   if (cmds.read_text_cmd.empty()) return std::nullopt;
-  FILE* pipe = ::popen(cmds.read_text_cmd.c_str(), "r");
+  UniquePipe pipe(::popen(cmds.read_text_cmd.c_str(), "r"));
   if (!pipe) return std::nullopt;
   std::string out;
   char buf[512];
-  while (std::fgets(buf, sizeof(buf), pipe) != nullptr) out.append(buf);
-  const int rc = ::pclose(pipe);
+  while (std::fgets(buf, sizeof(buf), pipe.get()) != nullptr) out.append(buf);
+  const int rc = ::pclose(pipe.release());
   if (rc != 0 && out.empty()) return std::nullopt;
   return out;
 }

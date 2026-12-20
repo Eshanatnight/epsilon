@@ -1,6 +1,7 @@
 #include "core/mcp.hpp"
 #include "core/http.hpp"
 #include "core/json_util.hpp"
+#include "core/process.hpp"
 
 #include "mcp_sse_client.h"
 #include "mcp_stdio_client.h"
@@ -16,13 +17,8 @@ static std::string resolve_mcp_env_expr(const std::string& val) {
     return "";
   }
   if (!val.empty() && val.front() == '!') {
-    FILE* pipe = ::popen(val.substr(1).c_str(), "r");
-    if (!pipe) return "";
-    std::string out;
-    char buf[256];
-    while (std::fgets(buf, sizeof(buf), pipe) != nullptr) out.append(buf);
-    ::pclose(pipe);
-    return trim_str(out);
+    if (auto out = run_shell_capture(val.substr(1))) return trim_str(*out);
+    return "";
   }
   return val;
 }
@@ -61,7 +57,7 @@ static std::optional<std::string> mcp_resolve_auth_token(McpState& state, const 
             ot.expires_at = now_ms() + j.value("expires_in", std::int64_t{3600}) * 1000;
             mcp_save_auth(state);
           }
-        } catch (...) {}
+        } catch (const nlohmann::json::exception&) {}
       }
     }
     if (!ot.access_token.empty()) return ot.access_token;
@@ -99,7 +95,7 @@ McpState mcp_load(const std::filesystem::path& agent_dir, const std::string& cwd
             }
           }
         }
-      } catch (...) {}
+      } catch (const nlohmann::json::exception&) {}
     }
   }
 
@@ -144,7 +140,7 @@ McpState mcp_load(const std::filesystem::path& agent_dir, const std::string& cwd
         srv.config = std::move(cfg);
         st.servers[name] = std::move(srv);
       }
-    } catch (...) {}
+    } catch (const nlohmann::json::exception&) {}
   };
 
   load_file(agent_dir / "mcp.json");
@@ -208,7 +204,7 @@ static std::optional<nlohmann::json> mcp_http_rpc_call(
     const auto j = nlohmann::json::parse(resp.body);
     if (j.contains("error")) { st.last_error = j["error"].dump(); return std::nullopt; }
     return j.contains("result") ? j["result"] : nlohmann::json::object();
-  } catch (...) {
+  } catch (const nlohmann::json::exception&) {
     st.last_error = "Invalid JSON response from MCP server";
     return std::nullopt;
   }
@@ -476,7 +472,8 @@ ToolResult mcp_read_resource(McpState& state, const std::string& server_name, co
   return {.content = {{.type = "text", .text = res->dump(2)}}};
 }
 
-std::vector<RegisteredTool> mcp_registered_tools(std::shared_ptr<std::mutex> state_mtx, McpState* state_ptr) {
+std::vector<RegisteredTool> mcp_registered_tools(std::shared_ptr<std::mutex> state_mtx, std::shared_ptr<McpState> state_ptr) {
+  if (!state_mtx || !state_ptr) return {};
   std::lock_guard<std::mutex> lock(*state_mtx);
   std::vector<RegisteredTool> out;
   bool any_connected = false;

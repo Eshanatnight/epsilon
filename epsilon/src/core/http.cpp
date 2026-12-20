@@ -2,8 +2,35 @@
 #include "core/json_util.hpp"
 
 #include <curl/curl.h>
+#include <memory>
 #include <mutex>
 #include <thread>
+
+namespace {
+
+struct CurlEasyDeleter {
+  void operator()(CURL* c) const noexcept {
+    if (c) curl_easy_cleanup(c);
+  }
+};
+using CurlHandle = std::unique_ptr<CURL, CurlEasyDeleter>;
+
+struct CurlSlistDeleter {
+  void operator()(curl_slist* l) const noexcept {
+    if (l) curl_slist_free_all(l);
+  }
+};
+using CurlSlist = std::unique_ptr<curl_slist, CurlSlistDeleter>;
+
+CurlSlist make_curl_headers(const std::map<std::string, std::string>& headers, const char* extra = nullptr) {
+  curl_slist* raw = extra ? curl_slist_append(nullptr, extra) : nullptr;
+  for (const auto& [k, v] : headers) {
+    raw = curl_slist_append(raw, (k + ": " + v).c_str());
+  }
+  return CurlSlist(raw);
+}
+
+} // namespace
 
 static std::mutex& proxy_mutex() {
   static std::mutex m;
@@ -120,45 +147,40 @@ HttpResponse http_request(
     long timeout_seconds) {
   ensure_curl_init();
   HttpResponse res;
-  CURL* curl = curl_easy_init();
+  CurlHandle curl(curl_easy_init());
   if (!curl) {
     res.error = "curl_easy_init failed";
     return res;
   }
 
-  curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-  apply_curl_proxy(curl);
-  curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_seconds);
-  curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-  curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_body_cb);
-  curl_easy_setopt(curl, CURLOPT_WRITEDATA, &res.body);
-  curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_cb);
-  curl_easy_setopt(curl, CURLOPT_HEADERDATA, &res.headers);
+  curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
+  apply_curl_proxy(curl.get());
+  curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT, timeout_seconds);
+  curl_easy_setopt(curl.get(), CURLOPT_FOLLOWLOCATION, 1L);
+  curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, write_body_cb);
+  curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &res.body);
+  curl_easy_setopt(curl.get(), CURLOPT_HEADERFUNCTION, header_cb);
+  curl_easy_setopt(curl.get(), CURLOPT_HEADERDATA, &res.headers);
 
   if (method == "POST") {
-    curl_easy_setopt(curl, CURLOPT_POST, 1L);
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
+    curl_easy_setopt(curl.get(), CURLOPT_POST, 1L);
+    curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDS, body.c_str());
+    curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
   } else if (method != "GET") {
-    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method.c_str());
+    curl_easy_setopt(curl.get(), CURLOPT_CUSTOMREQUEST, method.c_str());
     if (!body.empty()) {
-      curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
-      curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
+      curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDS, body.c_str());
+      curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
     }
   }
 
-  struct curl_slist* chunk = nullptr;
-  for (const auto& [k, v] : headers) {
-    chunk = curl_slist_append(chunk, (k + ": " + v).c_str());
-  }
-  if (chunk) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, chunk);
+  CurlSlist chunk = make_curl_headers(headers);
+  if (chunk) curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, chunk.get());
 
-  const CURLcode code = curl_easy_perform(curl);
+  const CURLcode code = curl_easy_perform(curl.get());
   if (code != CURLE_OK) res.error = curl_easy_strerror(code);
-  else curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &res.status_code);
+  else curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &res.status_code);
 
-  if (chunk) curl_slist_free_all(chunk);
-  curl_easy_cleanup(curl);
   return res;
 }
 
@@ -171,41 +193,38 @@ long http_stream_sse(
     std::atomic<bool>* cancel_flag,
     long timeout_seconds) {
   ensure_curl_init();
-  CURL* curl = curl_easy_init();
+  CurlHandle curl(curl_easy_init());
   if (!curl) {
     error_out = "curl_easy_init failed";
     return 0;
   }
 
   SseContext ctx;
-  ctx.curl = curl;
+  ctx.curl = curl.get();
   ctx.on_event = on_event;
   ctx.cancel_flag = cancel_flag;
 
-  curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-  apply_curl_proxy(curl);
-  curl_easy_setopt(curl, CURLOPT_POST, 1L);
-  curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
-  curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
-  curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_seconds);
-  curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, sse_write_cb);
-  curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
+  curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
+  apply_curl_proxy(curl.get());
+  curl_easy_setopt(curl.get(), CURLOPT_POST, 1L);
+  curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDS, body.c_str());
+  curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
+  curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT, timeout_seconds);
+  curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, sse_write_cb);
+  curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &ctx);
 
   if (cancel_flag) {
-    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, xfer_info_cb);
-    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, cancel_flag);
+    curl_easy_setopt(curl.get(), CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl.get(), CURLOPT_XFERINFOFUNCTION, xfer_info_cb);
+    curl_easy_setopt(curl.get(), CURLOPT_XFERINFODATA, cancel_flag);
   }
 
-  struct curl_slist* chunk = curl_slist_append(nullptr, "Accept: text/event-stream");
-  for (const auto& [k, v] : headers) {
-    chunk = curl_slist_append(chunk, (k + ": " + v).c_str());
-  }
-  curl_easy_setopt(curl, CURLOPT_HTTPHEADER, chunk);
+  CurlSlist chunk = make_curl_headers(headers, "Accept: text/event-stream");
+  curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, chunk.get());
 
-  const CURLcode code = curl_easy_perform(curl);
+  const CURLcode code = curl_easy_perform(curl.get());
   long status = 0;
-  curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+  curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status);
 
   if (code == CURLE_OK && status < 400) {
     if (!ctx.buffer.empty()) sse_dispatch_line(ctx, ctx.buffer);
@@ -218,8 +237,6 @@ long http_stream_sse(
     error_out = !ctx.error_body.empty() ? ctx.error_body : ("HTTP " + std::to_string(status));
   }
 
-  curl_slist_free_all(chunk);
-  curl_easy_cleanup(curl);
   return status;
 }
 
@@ -246,60 +263,50 @@ long http_stream_ws(
   const std::string ws_url = http_to_ws_url(url);
 
   static std::mutex ws_pool_mtx;
-  static std::map<std::string, CURL*> ws_pool;
+  static std::map<std::string, CurlHandle> ws_pool;
 
-  auto open_ws = [&](CURL*& out_curl) -> bool {
-    out_curl = curl_easy_init();
-    if (!out_curl) {
+  auto open_ws = [&]() -> CurlHandle {
+    CurlHandle h(curl_easy_init());
+    if (!h) {
       error_out = "curl_easy_init failed";
-      return false;
+      return nullptr;
     }
-    curl_easy_setopt(out_curl, CURLOPT_URL, ws_url.c_str());
-    apply_curl_proxy(out_curl);
-    curl_easy_setopt(out_curl, CURLOPT_CONNECT_ONLY, 2L);
-    curl_easy_setopt(out_curl, CURLOPT_TIMEOUT, timeout_seconds);
-    struct curl_slist* chunk = nullptr;
-    for (const auto& [k, v] : headers) {
-      chunk = curl_slist_append(chunk, (k + ": " + v).c_str());
-    }
-    if (chunk) curl_easy_setopt(out_curl, CURLOPT_HTTPHEADER, chunk);
-    const CURLcode rc = curl_easy_perform(out_curl);
-    if (chunk) curl_slist_free_all(chunk);
+    curl_easy_setopt(h.get(), CURLOPT_URL, ws_url.c_str());
+    apply_curl_proxy(h.get());
+    curl_easy_setopt(h.get(), CURLOPT_CONNECT_ONLY, 2L);
+    curl_easy_setopt(h.get(), CURLOPT_TIMEOUT, timeout_seconds);
+    CurlSlist chunk = make_curl_headers(headers);
+    if (chunk) curl_easy_setopt(h.get(), CURLOPT_HTTPHEADER, chunk.get());
+    const CURLcode rc = curl_easy_perform(h.get());
     if (rc != CURLE_OK) {
       error_out = curl_easy_strerror(rc);
-      curl_easy_cleanup(out_curl);
-      out_curl = nullptr;
-      return false;
+      return nullptr;
     }
-    return true;
+    return h;
   };
 
-  CURL* curl = nullptr;
+  CurlHandle curl;
   bool from_cache = false;
   if (cached) {
     std::lock_guard<std::mutex> lock(ws_pool_mtx);
     if (auto it = ws_pool.find(ws_url); it != ws_pool.end() && it->second) {
-      curl = it->second;
+      curl = std::move(it->second);
+      ws_pool.erase(it);
       from_cache = true;
     }
   }
-  if (!curl && !open_ws(curl)) return 0;
+  if (!curl) curl = open_ws();
+  if (!curl) return 0;
 
   size_t sent = 0;
-  CURLcode send_rc = curl_ws_send(curl, body.data(), body.size(), &sent, 0, CURLWS_TEXT);
+  CURLcode send_rc = curl_ws_send(curl.get(), body.data(), body.size(), &sent, 0, CURLWS_TEXT);
   if (send_rc != CURLE_OK && from_cache) {
-    curl_easy_cleanup(curl);
-    curl = nullptr;
-    {
-      std::lock_guard<std::mutex> lock(ws_pool_mtx);
-      ws_pool.erase(ws_url);
-    }
-    if (!open_ws(curl)) return 0;
-    send_rc = curl_ws_send(curl, body.data(), body.size(), &sent, 0, CURLWS_TEXT);
+    curl = open_ws();
+    if (!curl) return 0;
+    send_rc = curl_ws_send(curl.get(), body.data(), body.size(), &sent, 0, CURLWS_TEXT);
   }
   if (send_rc != CURLE_OK) {
     error_out = curl_easy_strerror(send_rc);
-    curl_easy_cleanup(curl);
     return 0;
   }
 
@@ -313,7 +320,7 @@ long http_stream_ws(
     }
     size_t rlen = 0;
     const struct curl_ws_frame* meta = nullptr;
-    const CURLcode rrc = curl_ws_recv(curl, buf, sizeof(buf), &rlen, &meta);
+    const CURLcode rrc = curl_ws_recv(curl.get(), buf, sizeof(buf), &rlen, &meta);
     if (rrc == CURLE_AGAIN) {
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
       continue;
@@ -328,8 +335,8 @@ long http_stream_ws(
     }
     if (rlen > 0) frame_buf.append(buf, rlen);
     if (meta && meta->bytesleft == 0 && !frame_buf.empty()) {
-      if (frame_buf == "[DONE]" || frame_buf.find("\"response.completed\"") != std::string::npos ||
-          frame_buf.find("\"response.failed\"") != std::string::npos) {
+      if (frame_buf == "[DONE]" || frame_buf.contains("\"response.completed\"") ||
+          frame_buf.contains("\"response.failed\"")) {
         done = true;
       }
       if (on_message) on_message(frame_buf);
@@ -339,13 +346,7 @@ long http_stream_ws(
 
   if (cached && error_out.empty()) {
     std::lock_guard<std::mutex> lock(ws_pool_mtx);
-    ws_pool[ws_url] = curl;
-  } else {
-    if (cached) {
-      std::lock_guard<std::mutex> lock(ws_pool_mtx);
-      ws_pool.erase(ws_url);
-    }
-    curl_easy_cleanup(curl);
+    ws_pool[ws_url] = std::move(curl);
   }
   return error_out.empty() ? 200 : 0;
 #endif

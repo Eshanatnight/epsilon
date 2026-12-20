@@ -1089,9 +1089,10 @@ TEST_CASE("MCP OAuth tokens, deferred/codemode exposure, tool_search, and resour
   st.servers["cm"] = s_cm;
 
   auto mtx = std::make_shared<std::mutex>();
-  auto tools = mcp_registered_tools(mtx, &st);
+  auto st_ptr = std::make_shared<McpState>(std::move(st));
+  auto tools = mcp_registered_tools(mtx, st_ptr);
   auto has_tool = [&](const std::string& n) {
-    return std::any_of(tools.begin(), tools.end(), [&](const RegisteredTool& rt) { return rt.definition.name == n; });
+    return std::ranges::any_of(tools, [&](const RegisteredTool& rt) { return rt.definition.name == n; });
   };
   CHECK(has_tool("tool_search"));
   CHECK(has_tool("list_mcp_resources"));
@@ -1100,12 +1101,12 @@ TEST_CASE("MCP OAuth tokens, deferred/codemode exposure, tool_search, and resour
   CHECK_FALSE(has_tool("mcp__def__ping"));
   CHECK_FALSE(has_tool("mcp__cm__eval"));
 
-  auto ts = std::find_if(tools.begin(), tools.end(), [](const RegisteredTool& rt) { return rt.definition.name == "tool_search"; });
+  auto ts = std::ranges::find_if(tools, [](const RegisteredTool& rt) { return rt.definition.name == "tool_search"; });
   REQUIRE(ts != tools.end());
   ToolContext tctx;
   const auto res = ts->execute({{"query", "ping"}}, tctx);
   CHECK_FALSE(res.is_error);
-  tools = mcp_registered_tools(mtx, &st);
+  tools = mcp_registered_tools(mtx, st_ptr);
   CHECK(has_tool("mcp__def__ping"));
 }
 

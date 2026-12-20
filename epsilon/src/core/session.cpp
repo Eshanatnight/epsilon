@@ -1,6 +1,7 @@
 #include "core/session.hpp"
 #include "core/http.hpp"
 #include "core/json_util.hpp"
+#include "core/process.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -216,7 +217,7 @@ std::optional<SessionState> session_load_file(
 
       last_id = e.id;
       st.entries.push_back(std::move(e));
-    } catch (...) {}
+    } catch (const nlohmann::json::exception&) {}
   }
 
   if (!has_hdr) return std::nullopt;
@@ -301,12 +302,12 @@ std::vector<SessionInfoSummary> session_list(const SessionState& state, bool all
               if (m.role == "user") info.first_message = message_plain_text(m);
             }
           }
-        } catch (...) {}
+        } catch (const nlohmann::json::exception&) {}
       }
       if (!info.id.empty()) out.push_back(std::move(info));
     }
   }
-  std::sort(out.begin(), out.end(), [](const SessionInfoSummary& a, const SessionInfoSummary& b) {
+  std::ranges::sort(out, [](const SessionInfoSummary& a, const SessionInfoSummary& b) {
     return a.timestamp > b.timestamp;
   });
   return out;
@@ -629,20 +630,15 @@ std::pair<bool, std::string> session_share(
       try {
         const auto j = nlohmann::json::parse(resp.body);
         if (j.contains("url") && j["url"].is_string()) return {true, j["url"].get<std::string>()};
-      } catch (...) {}
+      } catch (const nlohmann::json::exception&) {}
       return {true, trim_str(resp.body)};
     }
     return {false, !resp.error.empty() ? resp.error : ("Radius upload failed: HTTP " + std::to_string(resp.status_code))};
   }
 
-  const std::string cmd = "command -v gh >/dev/null 2>&1 && gh gist create \"" + written + "\" 2>&1";
-  if (FILE* pipe = ::popen(cmd.c_str(), "r")) {
-    std::string out;
-    char buf[512];
-    while (std::fgets(buf, sizeof(buf), pipe) != nullptr) out.append(buf);
-    const int rc = ::pclose(pipe);
-    out = trim_str(out);
-    if (rc == 0 && out.find("https://") != std::string::npos) {
+  if (auto res = run_argv_capture({"gh", "gist", "create", written})) {
+    const std::string out = trim_str(*res);
+    if (out.contains("https://")) {
       if (const char* viewer = std::getenv("PI_SHARE_VIEWER_URL"); viewer && *viewer) {
         const size_t slash = out.rfind('/');
         if (slash != std::string::npos) return {true, std::string(viewer) + "?" + out.substr(slash + 1)};
@@ -769,7 +765,7 @@ std::vector<std::string> prompt_history_load(const std::filesystem::path& path, 
           out.push_back(prompt);
         }
       }
-    } catch (...) {
+    } catch (const nlohmann::json::exception&) {
     }
   }
 

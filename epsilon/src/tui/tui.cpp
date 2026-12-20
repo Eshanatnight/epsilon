@@ -1,4 +1,5 @@
 #include "tui/tui.hpp"
+#include "core/process.hpp"
 #include "core/clipboard.hpp"
 #include "core/image.hpp"
 #include "core/json_util.hpp"
@@ -45,13 +46,8 @@ static void disable_tty_iexten() {
 }
 
 static std::string detect_git_branch(const std::string& cwd) {
-  const std::string cmd = "git -C \"" + cwd + "\" rev-parse --abbrev-ref HEAD 2>/dev/null";
-  if (FILE* pipe = ::popen(cmd.c_str(), "r")) {
-    std::string out;
-    char buf[128];
-    while (std::fgets(buf, sizeof(buf), pipe) != nullptr) out.append(buf);
-    const int rc = ::pclose(pipe);
-    if (rc == 0) return trim_str(out);
+  if (auto out = run_argv_capture({"git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"})) {
+    return trim_str(*out);
   }
   return "";
 }
@@ -800,7 +796,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         for (size_t i = 0; i < levels.size(); ++i) {
           const bool is_cur = (levels[i] == agent.thinking_level);
           if (is_cur) cur_idx = static_cast<int>(i);
-          const std::string s = thinking_to_string(levels[i]);
+          const std::string s(thinking_to_string(levels[i]));
           items.push_back(PickerItem{.value = s, .primary = s, .is_current = is_cur});
         }
         open_picker(
@@ -810,14 +806,14 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
             [&](const std::string& val) {
               if (auto lvl = parse_thinking_level(val)) {
                 agent_set_thinking_level(agent, *lvl);
-                add_system_msg("Thinking level: " + thinking_to_string(agent.thinking_level));
+                add_system_msg(std::format("Thinking level: {}", thinking_to_string(agent.thinking_level)));
               }
             },
             false,
             cur_idx);
       } else if (auto lvl = parse_thinking_level(arg)) {
         agent_set_thinking_level(agent, *lvl);
-        add_system_msg("Thinking level: " + thinking_to_string(agent.thinking_level));
+        add_system_msg(std::format("Thinking level: {}", thinking_to_string(agent.thinking_level)));
       } else add_system_msg("Invalid thinking level: " + arg, true);
       return false;
     }

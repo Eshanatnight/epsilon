@@ -356,7 +356,7 @@ static AgentMessage stream_anthropic(const CompletionRequest& req, const StreamC
                 if (cb.on_thinking_end) cb.on_thinking_end(idx, st.text);
               } else if (st.type == "tool_use") {
                 nlohmann::json args = nlohmann::json::object();
-                if (!st.partial_json.empty()) { try { args = nlohmann::json::parse(st.partial_json); } catch (...) {} }
+                if (!st.partial_json.empty()) { try { args = nlohmann::json::parse(st.partial_json); } catch (const nlohmann::json::exception&) {} }
                 ContentBlock tc{.type = "toolCall", .id = st.id, .name = st.name, .arguments = args};
                 out.content.push_back(tc);
                 if (cb.on_toolcall_end) cb.on_toolcall_end(idx, tc);
@@ -375,7 +375,7 @@ static AgentMessage stream_anthropic(const CompletionRequest& req, const StreamC
             out.stop_reason = "error";
             out.error_message = j.contains("error") ? j["error"].dump() : ev.data;
           }
-        } catch (...) {}
+        } catch (const nlohmann::json::exception&) {}
       },
       err, req.cancel_flag);
 
@@ -447,7 +447,7 @@ void process_openai_completions_sse_data(const std::string& data, OpenAIStreamSt
       const std::string fr = ch["finish_reason"].get<std::string>();
       state.out.stop_reason = (fr == "tool_calls") ? "toolUse" : (fr == "length" ? "length" : "stop");
     }
-  } catch (...) {}
+  } catch (const nlohmann::json::exception&) {}
 }
 
 void process_openai_responses_sse_data(
@@ -505,7 +505,7 @@ void process_openai_responses_sse_data(
       state.out.stop_reason = "error";
       state.out.error_message = j.dump();
     }
-  } catch (...) {}
+  } catch (const nlohmann::json::exception&) {}
 }
 
 void finalize_openai_stream_state(const Model& model, OpenAIStreamState& state, const StreamCallbacks& cb) {
@@ -524,7 +524,7 @@ void finalize_openai_stream_state(const Model& model, OpenAIStreamState& state, 
     if (model.api == "openai-responses") state.out.stop_reason = "toolUse";
     for (const auto& [idx, st] : state.tool_calls) {
       nlohmann::json args = nlohmann::json::object();
-      if (!st.args_str.empty()) { try { args = nlohmann::json::parse(st.args_str); } catch (...) {} }
+      if (!st.args_str.empty()) { try { args = nlohmann::json::parse(st.args_str); } catch (const nlohmann::json::exception&) {} }
       ContentBlock b{.type = "toolCall", .id = st.id, .name = st.name, .arguments = args};
       state.out.content.push_back(b);
       if (cb.on_toolcall_end) cb.on_toolcall_end(idx + (model.api == "openai-completions" ? 1 : 0), b);
@@ -673,7 +673,7 @@ static AgentMessage stream_google(const CompletionRequest& req, const StreamCall
           if (cand.contains("finishReason") && cand["finishReason"].is_string() && cand["finishReason"].get<std::string>() == "MAX_TOKENS") {
             out.stop_reason = "length";
           }
-        } catch (...) {}
+        } catch (const nlohmann::json::exception&) {}
       },
       err, req.cancel_flag);
 
@@ -945,7 +945,7 @@ static AgentMessage stream_google_bearer(const CompletionRequest& req, const Str
               }
             }
           }
-        } catch (...) {}
+        } catch (const nlohmann::json::exception&) {}
       },
       err, req.cancel_flag);
   if (req.cancel_flag && req.cancel_flag->load()) return make_provider_error(req.model, "Aborted", true);

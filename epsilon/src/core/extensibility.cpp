@@ -94,7 +94,7 @@ static std::optional<RgbColor> parse_color_val(const nlohmann::json& val, const 
               static_cast<std::uint8_t>(std::stoi(hex.substr(4, 2), nullptr, 16)),
               false
           };
-        } catch (...) {}
+        } catch (const std::exception&) {}
       }
     }
     if (s.starts_with("okhsl(") && s.back() == ')') {
@@ -293,7 +293,7 @@ KeybindingMap keybindings_load(const std::filesystem::path& agent_dir) {
         kb[k] = std::move(arr);
       }
     }
-  } catch (...) {}
+  } catch (const nlohmann::json::exception&) {}
   return kb;
 }
 
@@ -301,7 +301,7 @@ bool keybindings_match(const KeybindingMap& kb, const std::string& action_id, co
   auto it = kb.find(action_id);
   if (it == kb.end()) return false;
   const std::string norm = to_lower_str(key_spec);
-  return std::find(it->second.begin(), it->second.end(), norm) != it->second.end();
+  return std::ranges::find(it->second, norm) != it->second.end();
 }
 
 std::vector<Skill> load_skills_from_dir(const std::filesystem::path& dir, const std::string& source) {
@@ -446,7 +446,7 @@ static std::vector<Theme> discover_themes(const std::filesystem::path& agent_dir
         }
       }
       out.push_back(std::move(t));
-    } catch (...) {}
+    } catch (const nlohmann::json::exception&) {}
   };
   auto scan_dir = [&](const std::filesystem::path& dir) {
     std::error_code ec;

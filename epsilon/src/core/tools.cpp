@@ -1,6 +1,7 @@
 #include "core/tools.hpp"
 #include "core/image.hpp"
 #include "core/json_util.hpp"
+#include "core/process.hpp"
 #include "core/truncate.hpp"
 
 #include <algorithm>
@@ -438,7 +439,7 @@ ToolResult tool_edit(const nlohmann::json& args, ToolContext& ctx) {
     nlohmann::json edits_json = args["edits"];
     if (edits_json.is_string()) {
       try { edits_json = nlohmann::json::parse(edits_json.get<std::string>()); }
-      catch (...) { return make_tool_error("Invalid JSON in edits parameter"); }
+      catch (const nlohmann::json::exception&) { return make_tool_error("Invalid JSON in edits parameter"); }
     }
     if (edits_json.is_object()) {
       edits.push_back({edits_json.value("oldText", ""), edits_json.value("newText", "")});
@@ -537,11 +538,18 @@ ShellRunResult run_shell_command(
     res.output = "Failed to create pipe";
     return res;
   }
+  UniqueFd read_fd(pipefd[0]);
+  UniqueFd write_fd(pipefd[1]);
+
+  std::vector<char*> argv;
+  argv.reserve(shell_args.size() + 3);
+  argv.push_back(const_cast<char*>(shell_bin.c_str()));
+  for (const auto& a : shell_args) argv.push_back(const_cast<char*>(a.c_str()));
+  argv.push_back(const_cast<char*>(command.c_str()));
+  argv.push_back(nullptr);
 
   pid_t pid = ::fork();
   if (pid < 0) {
-    ::close(pipefd[0]);
-    ::close(pipefd[1]);
     res.exit_code = 1;
     res.output = "Failed to fork";
     return res;
@@ -549,10 +557,10 @@ ShellRunResult run_shell_command(
 
   if (pid == 0) {
     ::setpgid(0, 0);
-    ::close(pipefd[0]);
-    ::dup2(pipefd[1], STDOUT_FILENO);
-    ::dup2(pipefd[1], STDERR_FILENO);
-    ::close(pipefd[1]);
+    ::close(read_fd.get());
+    ::dup2(write_fd.get(), STDOUT_FILENO);
+    ::dup2(write_fd.get(), STDERR_FILENO);
+    ::close(write_fd.get());
 
     if (!ctx.cwd.empty()) ::chdir(ctx.cwd.c_str());
 
@@ -564,18 +572,13 @@ ShellRunResult run_shell_command(
       if (!ctx.thinking_level.empty()) ::setenv("PI_REASONING_LEVEL", ctx.thinking_level.c_str(), 1);
     }
 
-    std::vector<char*> argv;
-    argv.push_back(const_cast<char*>(shell_bin.c_str()));
-    for (const auto& a : shell_args) argv.push_back(const_cast<char*>(a.c_str()));
-    argv.push_back(const_cast<char*>(command.c_str()));
-    argv.push_back(nullptr);
-
     ::execvp(shell_bin.c_str(), argv.data());
     _exit(127);
   }
 
-  ::close(pipefd[1]);
-  ::fcntl(pipefd[0], F_SETFL, ::fcntl(pipefd[0], F_GETFL, 0) | O_NONBLOCK);
+  write_fd.reset();
+  const int rfd = read_fd.get();
+  ::fcntl(rfd, F_SETFL, ::fcntl(rfd, F_GETFL, 0) | O_NONBLOCK);
 
   std::string raw_output;
   const auto start_time = std::chrono::steady_clock::now();
@@ -597,9 +600,9 @@ ShellRunResult run_shell_command(
       }
     }
 
-    struct pollfd pfd{pipefd[0], POLLIN, 0};
+    struct pollfd pfd{rfd, POLLIN, 0};
     if (::poll(&pfd, 1, 50) > 0) {
-      const ssize_t n = ::read(pipefd[0], buf, sizeof(buf));
+      const ssize_t n = ::read(rfd, buf, sizeof(buf));
       if (n > 0) {
         raw_output.append(buf, static_cast<size_t>(n));
         if (ctx.on_stream_output) ctx.on_stream_output(std::string(buf, static_cast<size_t>(n)));
@@ -610,7 +613,7 @@ ShellRunResult run_shell_command(
       }
     }
   }
-  ::close(pipefd[0]);
+  read_fd.reset();
 
   int status = 0;
   ::waitpid(pid, &status, 0);
@@ -821,24 +824,25 @@ std::vector<std::string> find_workspace_files(const std::string& cwd, const std:
   std::vector<std::string> matches;
   const std::string q = to_lower_str(query);
   if (command_exists("fd")) {
-    const std::string cmd = "fd --type f --hidden --no-require-git --exclude .git --max-results " +
-        std::to_string(std::max<size_t>(max_items * 4, 64)) + " . \"" + cwd + "\" 2>/dev/null";
-    if (FILE* pipe = ::popen(cmd.c_str(), "r")) {
-      char buf[1024];
+    const std::vector<std::string> args = {
+        "fd", "--type", "f", "--hidden", "--no-require-git", "--exclude", ".git",
+        "--max-results", std::to_string(std::max<size_t>(max_items * 4, 64)), ".", cwd};
+    if (auto out = run_argv_capture(args)) {
+      std::istringstream iss(*out);
+      std::string line;
       std::error_code ec;
-      while (std::fgets(buf, sizeof(buf), pipe) != nullptr) {
-        std::string p = trim_str(buf);
+      while (std::getline(iss, line)) {
+        std::string p = trim_str(line);
         if (p.empty()) continue;
         std::string rel = std::filesystem::relative(p, cwd, ec).generic_string();
         if (rel.empty()) rel = p;
-        if (q.empty() || to_lower_str(rel).find(q) != std::string::npos) {
+        if (q.empty() || to_lower_str(rel).contains(q)) {
           matches.push_back(rel);
           if (matches.size() >= max_items) break;
         }
       }
-      ::pclose(pipe);
       if (!matches.empty()) {
-        std::sort(matches.begin(), matches.end());
+        std::ranges::sort(matches);
         return matches;
       }
     }
@@ -877,35 +881,34 @@ ToolResult tool_find(const nlohmann::json& args, ToolContext& ctx) {
   bool hit_limit = false;
 
   if (command_exists("fd")) {
-    const std::string full_flag = (pattern.find('/') != std::string::npos) ? "--full-path " : "";
-    const std::string cmd = "fd --glob " + full_flag + "--hidden --no-require-git --exclude .git --max-results " +
-        std::to_string(limit) + " \"" + pattern + "\" \"" + search_path + "\" 2>/dev/null";
-    if (FILE* pipe = ::popen(cmd.c_str(), "r")) {
-      char buf[1024];
-      while (std::fgets(buf, sizeof(buf), pipe) != nullptr) {
-        std::string p = trim_str(buf);
+    std::vector<std::string> fd_args = {"fd", "--glob"};
+    if (pattern.contains('/')) fd_args.emplace_back("--full-path");
+    fd_args.insert(fd_args.end(), {
+        "--hidden", "--no-require-git", "--exclude", ".git",
+        "--max-results", std::to_string(limit), pattern, search_path});
+    if (auto out = run_argv_capture(fd_args)) {
+      std::istringstream iss(*out);
+      std::string line;
+      while (std::getline(iss, line)) {
+        std::string p = trim_str(line);
         if (p.empty()) continue;
         std::string rel = std::filesystem::relative(p, search_path, ec).generic_string();
         if (rel.empty()) rel = p;
-        if (std::filesystem::is_directory(p, ec) && !rel.ends_with("/")) rel += "/";
+        if (std::filesystem::is_directory(p, ec) && !rel.ends_with('/')) rel += '/';
         results.push_back(rel);
         if (static_cast<int>(results.size()) >= limit) { hit_limit = true; break; }
       }
-      if (::pclose(pipe) == 0) {
-        if (results.empty()) return make_tool_text("No files found matching pattern");
-        std::sort(results.begin(), results.end());
-        std::string joined;
-        for (size_t i = 0; i < results.size(); ++i) {
-          if (i > 0) joined.push_back('\n');
-          joined.append(results[i]);
-        }
-        const auto trunc = truncate_head(joined, {.max_lines = SIZE_MAX, .max_bytes = DEFAULT_MAX_BYTES});
-        std::string out = trunc.content;
-        if (hit_limit || trunc.truncated) out += "\n\n[" + std::to_string(results.size()) + " results shown (limit reached)]";
-        return make_tool_text(out);
+      if (results.empty()) return make_tool_text("No files found matching pattern");
+      std::ranges::sort(results);
+      std::string joined;
+      for (size_t i = 0; i < results.size(); ++i) {
+        if (i > 0) joined.push_back('\n');
+        joined.append(results[i]);
       }
-      results.clear();
-      hit_limit = false;
+      const auto trunc = truncate_head(joined, {.max_lines = SIZE_MAX, .max_bytes = DEFAULT_MAX_BYTES});
+      std::string msg = trunc.content;
+      if (hit_limit || trunc.truncated) msg += "\n\n[" + std::to_string(results.size()) + " results shown (limit reached)]";
+      return make_tool_text(msg);
     }
   }
 

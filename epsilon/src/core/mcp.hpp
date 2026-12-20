@@ -79,7 +79,7 @@ McpState mcp_set_bearer_token(McpState state, const std::string& server_name, co
 McpState mcp_set_oauth_token(McpState state, const std::string& server_name, McpOAuthToken token);
 McpState mcp_clear_bearer_token(McpState state, const std::string& server_name);
 
-std::vector<RegisteredTool> mcp_registered_tools(std::shared_ptr<std::mutex> state_mtx, McpState* state_ptr);
+std::vector<RegisteredTool> mcp_registered_tools(std::shared_ptr<std::mutex> state_mtx, std::shared_ptr<McpState> state_ptr);
 ToolResult mcp_call_tool(McpState& state, const std::string& server_name, const std::string& tool_name, const nlohmann::json& args);
 ToolResult mcp_list_resources(McpState& state, const std::string& server_name, const std::string& cursor = "");
 ToolResult mcp_list_resource_templates(McpState& state, const std::string& server_name);

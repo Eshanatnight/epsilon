@@ -26,7 +26,7 @@ nlohmann::json read_trust_file(const std::filesystem::path& path) {
   try {
     auto j = nlohmann::json::parse(ifs);
     if (j.is_object()) return j;
-  } catch (...) {}
+  } catch (const nlohmann::json::exception&) {}
   return nlohmann::json::object();
 }
 
@@ -100,7 +100,7 @@ DefaultProjectTrust load_default_project_trust(const std::filesystem::path& agen
       if (v == "always") return DefaultProjectTrust::Always;
       if (v == "never") return DefaultProjectTrust::Never;
     }
-  } catch (...) {}
+  } catch (const nlohmann::json::exception&) {}
   return DefaultProjectTrust::Ask;
 }
 

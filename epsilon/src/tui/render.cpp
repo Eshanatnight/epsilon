@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <format>
 #include <sstream>
 
 namespace {
@@ -294,13 +295,11 @@ std::string thinking_border_token(ThinkingLevel lvl) {
 }
 
 std::string format_tokens_compact(std::int64_t count) {
-  char buf[32];
-  if (count < 1000) std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(count));
-  else if (count < 10000) std::snprintf(buf, sizeof(buf), "%.1fk", static_cast<double>(count) / 1000.0);
-  else if (count < 1000000) std::snprintf(buf, sizeof(buf), "%lldk", static_cast<long long>(std::llround(static_cast<double>(count) / 1000.0)));
-  else if (count < 10000000) std::snprintf(buf, sizeof(buf), "%.1fM", static_cast<double>(count) / 1000000.0);
-  else std::snprintf(buf, sizeof(buf), "%lldM", static_cast<long long>(std::llround(static_cast<double>(count) / 1000000.0)));
-  return buf;
+  if (count < 1000) return std::format("{}", count);
+  if (count < 10000) return std::format("{:.1f}k", static_cast<double>(count) / 1000.0);
+  if (count < 1000000) return std::format("{}k", std::llround(static_cast<double>(count) / 1000.0));
+  if (count < 10000000) return std::format("{:.1f}M", static_cast<double>(count) / 1000000.0);
+  return std::format("{}M", std::llround(static_cast<double>(count) / 1000000.0));
 }
 
 std::string format_cwd_tilde(std::string_view cwd) {
@@ -1537,38 +1536,29 @@ ftxui::Element render_footer(const FooterView& view, const Theme& theme) {
   if (view.tokens.cache_read > 0) stats_ss << "R" << format_tokens_compact(view.tokens.cache_read) << " ";
   if (view.tokens.cache_write > 0) stats_ss << "W" << format_tokens_compact(view.tokens.cache_write) << " ";
   if ((view.tokens.cache_read > 0 || view.tokens.cache_write > 0) && view.latest_cache_hit_rate >= 0.0) {
-    char hbuf[32];
-    std::snprintf(hbuf, sizeof(hbuf), "CH%.1f%% ", view.latest_cache_hit_rate);
-    stats_ss << hbuf;
+    stats_ss << std::format("CH{:.1f}% ", view.latest_cache_hit_rate);
   }
   if (view.tokens.cost > 0.0) {
-    char cbuf[32];
-    std::snprintf(cbuf, sizeof(cbuf), "$%.3f ", view.tokens.cost);
-    stats_ss << cbuf;
+    stats_ss << std::format("${:.3f} ", view.tokens.cost);
   }
 
   const double ctx_pct = (view.context_usage_known && view.context_window > 0)
                              ? (100.0 * static_cast<double>(view.estimated_context_tokens) / static_cast<double>(view.context_window))
                              : 0.0;
-  char pct_buf[64];
-  if (!view.context_usage_known) {
-    std::snprintf(pct_buf, sizeof(pct_buf), "?/%s%s",
-                  format_tokens_compact(view.context_window).c_str(),
-                  view.auto_compaction ? " (auto)" : "");
-  } else {
-    std::snprintf(pct_buf, sizeof(pct_buf), "%.1f%%/%s%s", ctx_pct,
-                  format_tokens_compact(view.context_window).c_str(),
-                  view.auto_compaction ? " (auto)" : "");
-  }
+  const std::string pct_buf = !view.context_usage_known
+                                  ? std::format("?/{}{}", format_tokens_compact(view.context_window),
+                                                view.auto_compaction ? " (auto)" : "")
+                                  : std::format("{:.1f}%/{}{}", ctx_pct, format_tokens_compact(view.context_window),
+                                                view.auto_compaction ? " (auto)" : "");
 
   const std::string ctx_tok = (!view.context_usage_known)
                                   ? "dim"
                                   : ((ctx_pct > 90.0) ? "error" : ((ctx_pct > 70.0) ? "warning" : "dim"));
-  const std::string think_str = (view.thinking_level == ThinkingLevel::Off)
-                                    ? "thinking off"
-                                    : thinking_to_string(view.thinking_level);
-  const std::string right_model = "(" + view.provider + ") " + view.model_id +
-                                  (view.model_reasoning ? (" • " + think_str) : "");
+  const std::string_view think_str = (view.thinking_level == ThinkingLevel::Off)
+                                         ? std::string_view("thinking off")
+                                         : thinking_to_string(view.thinking_level);
+  const std::string right_model = std::format("({}) {}{}", view.provider, view.model_id,
+                                              view.model_reasoning ? std::format(" • {}", think_str) : "");
 
   ftxui::Elements right_top;
   if (view.attached_images > 0) {

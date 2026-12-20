@@ -121,7 +121,7 @@ static std::optional<nlohmann::json> acp_call_sync(
           } else if (msg.contains("method")) {
             if (on_notification) on_notification(msg);
           }
-        } catch (...) {}
+        } catch (const nlohmann::json::exception&) {}
       }
       nl = st.read_buf.find('\n');
     }
@@ -148,6 +148,12 @@ bool acp_start(AcpState& st) {
   int in_pipe[2], out_pipe[2];
   if (::pipe(in_pipe) != 0 || ::pipe(out_pipe) != 0) { st.last_error = "pipe() failed"; return false; }
 
+  std::vector<char*> argv;
+  argv.reserve(st.config.args.size() + 2);
+  argv.push_back(const_cast<char*>(st.config.command.c_str()));
+  for (const auto& a : st.config.args) argv.push_back(const_cast<char*>(a.c_str()));
+  argv.push_back(nullptr);
+
   const pid_t pid = ::fork();
   if (pid < 0) {
     ::close(in_pipe[0]); ::close(in_pipe[1]);
@@ -167,10 +173,6 @@ bool acp_start(AcpState& st) {
     ::close(out_pipe[1]);
     if (!st.config.cwd.empty()) ::chdir(st.config.cwd.c_str());
 
-    std::vector<char*> argv;
-    argv.push_back(const_cast<char*>(st.config.command.c_str()));
-    for (const auto& a : st.config.args) argv.push_back(const_cast<char*>(a.c_str()));
-    argv.push_back(nullptr);
     ::execvp(st.config.command.c_str(), argv.data());
     _exit(127);
   }
@@ -287,7 +289,7 @@ struct AcpMcpBridge {
       nlohmann::json parsed;
       try {
         parsed = req.body.empty() ? nlohmann::json::object() : nlohmann::json::parse(req.body);
-      } catch (...) {
+      } catch (const nlohmann::json::exception&) {
         res.status = 400;
         res.set_content(R"({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}})", "application/json");
         return;

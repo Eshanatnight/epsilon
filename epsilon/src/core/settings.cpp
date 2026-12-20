@@ -119,7 +119,7 @@ void load_file_into(const std::filesystem::path& p, EpsilonSettings& s) {
   try {
     const auto j = nlohmann::json::parse(ifs);
     merge_settings_json(j, s);
-  } catch (...) {}
+  } catch (const nlohmann::json::exception&) {}
 }
 
 } // namespace
@@ -149,7 +149,7 @@ void settings_patch_global(const std::filesystem::path& agent_dir, const nlohman
       try {
         auto parsed = nlohmann::json::parse(ifs);
         if (parsed.is_object()) root = std::move(parsed);
-      } catch (...) {}
+      } catch (const nlohmann::json::exception&) {}
     }
   }
   for (const auto& [k, v] : patch.items()) {

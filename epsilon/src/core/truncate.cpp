@@ -2,7 +2,8 @@
 #include "core/json_util.hpp"
 
 #include <algorithm>
-#include <cstdio>
+#include <format>
+#include <ranges>
 #include <vector>
 
 static std::vector<std::string_view> split_lines_sv(std::string_view s) {
@@ -29,11 +30,9 @@ static std::vector<std::string_view> split_lines_sv(std::string_view s) {
 }
 
 std::string format_size(size_t bytes) {
-  char buf[64];
-  if (bytes < 1024) std::snprintf(buf, sizeof(buf), "%zuB", bytes);
-  else if (bytes < 1024 * 1024) std::snprintf(buf, sizeof(buf), "%.1fKB", static_cast<double>(bytes) / 1024.0);
-  else std::snprintf(buf, sizeof(buf), "%.1fMB", static_cast<double>(bytes) / (1024.0 * 1024.0));
-  return buf;
+  if (bytes < 1024) return std::format("{}B", bytes);
+  if (bytes < 1024 * 1024) return std::format("{:.1f}KB", static_cast<double>(bytes) / 1024.0);
+  return std::format("{:.1f}MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
 }
 
 TruncationResult truncate_head(std::string_view content, TruncateOptions opts) {
@@ -129,7 +128,7 @@ TruncationResult truncate_tail(std::string_view content, TruncateOptions opts) {
     bytes += add_bytes;
   }
 
-  std::reverse(kept.begin(), kept.end());
+  std::ranges::reverse(kept);
   std::string out;
   for (size_t i = 0; i < kept.size(); ++i) {
     if (i > 0) out.push_back('\n');

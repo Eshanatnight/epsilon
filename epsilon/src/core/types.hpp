@@ -6,6 +6,8 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 enum class ThinkingLevel {
@@ -18,7 +20,7 @@ enum class ThinkingLevel {
   Max
 };
 
-inline std::string thinking_to_string(ThinkingLevel lvl) {
+[[nodiscard]] constexpr std::string_view thinking_to_string(ThinkingLevel lvl) noexcept {
   switch (lvl) {
     case ThinkingLevel::Off: return "off";
     case ThinkingLevel::Minimal: return "minimal";
@@ -28,10 +30,10 @@ inline std::string thinking_to_string(ThinkingLevel lvl) {
     case ThinkingLevel::XHigh: return "xhigh";
     case ThinkingLevel::Max: return "max";
   }
-  return "off";
+  std::unreachable();
 }
 
-inline std::optional<ThinkingLevel> parse_thinking_level(const std::string& s) {
+[[nodiscard]] constexpr std::optional<ThinkingLevel> parse_thinking_level(std::string_view s) noexcept {
   if (s == "off") return ThinkingLevel::Off;
   if (s == "minimal") return ThinkingLevel::Minimal;
   if (s == "low") return ThinkingLevel::Low;
@@ -53,7 +55,7 @@ struct ContentBlock {
   nlohmann::json arguments = nlohmann::json::object();
 };
 
-inline nlohmann::json content_block_to_json(const ContentBlock& b) {
+[[nodiscard]] inline nlohmann::json content_block_to_json(const ContentBlock& b) {
   if (b.type == "text") return {{"type", "text"}, {"text", b.text}};
   if (b.type == "thinking") return {{"type", "thinking"}, {"thinking", b.thinking}};
   if (b.type == "image") return {{"type", "image"}, {"data", b.data}, {"mimeType", b.mime_type}};
@@ -61,7 +63,7 @@ inline nlohmann::json content_block_to_json(const ContentBlock& b) {
   return {{"type", b.type}};
 }
 
-inline ContentBlock content_block_from_json(const nlohmann::json& j) {
+[[nodiscard]] inline ContentBlock content_block_from_json(const nlohmann::json& j) {
   ContentBlock b;
   b.type = j.value("type", "text");
   if (b.type == "text") b.text = j.value("text", "");
@@ -86,7 +88,7 @@ struct Usage {
   double cost = 0.0;
 };
 
-inline nlohmann::json usage_to_json(const Usage& u) {
+[[nodiscard]] inline nlohmann::json usage_to_json(const Usage& u) {
   return {
       {"input", u.input},
       {"output", u.output},
@@ -97,7 +99,7 @@ inline nlohmann::json usage_to_json(const Usage& u) {
   };
 }
 
-inline Usage usage_from_json(const nlohmann::json& j) {
+[[nodiscard]] inline Usage usage_from_json(const nlohmann::json& j) {
   Usage u;
   u.input = j.value("input", std::int64_t{0});
   u.output = j.value("output", std::int64_t{0});
@@ -138,7 +140,7 @@ struct AgentMessage {
   bool display = true;
 };
 
-inline std::string message_plain_text(const AgentMessage& m) {
+[[nodiscard]] inline std::string message_plain_text(const AgentMessage& m) {
   std::string out;
   for (const auto& b : m.content) {
     if (b.type == "text") {
@@ -151,7 +153,7 @@ inline std::string message_plain_text(const AgentMessage& m) {
   return out;
 }
 
-inline nlohmann::json agent_message_to_json(const AgentMessage& m) {
+[[nodiscard]] inline nlohmann::json agent_message_to_json(const AgentMessage& m) {
   nlohmann::json j;
   j["role"] = m.role;
   j["timestamp"] = m.timestamp;
@@ -200,7 +202,7 @@ inline nlohmann::json agent_message_to_json(const AgentMessage& m) {
   return j;
 }
 
-inline AgentMessage agent_message_from_json(const nlohmann::json& j) {
+[[nodiscard]] inline AgentMessage agent_message_from_json(const nlohmann::json& j) {
   AgentMessage m;
   m.role = j.value("role", "user");
   m.timestamp = j.value("timestamp", std::int64_t{0});
@@ -269,7 +271,7 @@ struct Model {
   std::map<std::string, std::string> headers;
 };
 
-inline nlohmann::json model_to_json(const Model& m) {
+[[nodiscard]] inline nlohmann::json model_to_json(const Model& m) {
   return {
       {"id", m.id},
       {"name", m.name.empty() ? m.id : m.name},
@@ -296,7 +298,7 @@ struct ToolResult {
   bool is_error = false;
 };
 
-inline std::string tool_result_plain_text(const ToolResult& r) {
+[[nodiscard]] inline std::string tool_result_plain_text(const ToolResult& r) {
   std::string out;
   for (const auto& b : r.content) {
     if (b.type == "text") {
@@ -307,7 +309,7 @@ inline std::string tool_result_plain_text(const ToolResult& r) {
   return out;
 }
 
-inline nlohmann::json tool_result_to_json(const ToolResult& r) {
+[[nodiscard]] inline nlohmann::json tool_result_to_json(const ToolResult& r) {
   nlohmann::json arr = nlohmann::json::array();
   for (const auto& b : r.content) arr.push_back(content_block_to_json(b));
   nlohmann::json j = {{"content", arr}, {"isError", r.is_error}};

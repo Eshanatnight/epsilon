@@ -18,6 +18,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <vector>
@@ -50,7 +51,7 @@ struct QueuedMsg {
   std::vector<ContentBlock> images;
 };
 
-struct AgentContext {
+struct AgentContext : public std::enable_shared_from_this<AgentContext> {
   AgentConfig config;
   AuthState auth;
   ModelCatalog models;
@@ -69,9 +70,7 @@ struct AgentContext {
   std::atomic<bool> streaming{false};
   std::atomic<bool> compacting{false};
   std::atomic<bool> cancel_flag{false};
-  std::atomic<bool> warmer_stop{false};
   std::atomic<std::int64_t> last_activity_ms{0};
-  std::thread warmer_thread;
 
   ~AgentContext();
 
@@ -86,6 +85,8 @@ struct AgentContext {
 
   std::mutex listeners_mutex;
   std::vector<EventListener> listeners;
+
+  std::jthread warmer_thread;
 };
 
 std::shared_ptr<AgentContext> agent_create(

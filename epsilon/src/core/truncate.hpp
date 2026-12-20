@@ -28,7 +28,7 @@ struct TruncateOptions {
   size_t max_bytes = DEFAULT_MAX_BYTES;
 };
 
-TruncationResult truncate_head(std::string_view content, TruncateOptions opts = {});
-TruncationResult truncate_tail(std::string_view content, TruncateOptions opts = {});
-std::pair<std::string, bool> truncate_line(std::string_view line, size_t max_chars = GREP_MAX_LINE_LENGTH);
-std::string format_size(size_t bytes);
+[[nodiscard]] TruncationResult truncate_head(std::string_view content, TruncateOptions opts = {});
+[[nodiscard]] TruncationResult truncate_tail(std::string_view content, TruncateOptions opts = {});
+[[nodiscard]] std::pair<std::string, bool> truncate_line(std::string_view line, size_t max_chars = GREP_MAX_LINE_LENGTH);
+[[nodiscard]] std::string format_size(size_t bytes);

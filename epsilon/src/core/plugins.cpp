@@ -53,7 +53,7 @@ std::optional<nlohmann::json> read_json_file(const std::filesystem::path& p) {
   if (!ifs) return std::nullopt;
   try {
     return nlohmann::json::parse(ifs);
-  } catch (...) {
+  } catch (const nlohmann::json::exception&) {
     return std::nullopt;
   }
 }
@@ -154,8 +154,8 @@ bool matcher_matches(const std::string& matcher, const nlohmann::json& payload) 
   if (target.empty()) return true;
   try {
     return std::regex_search(target, std::regex(matcher));
-  } catch (...) {
-    return target.find(matcher) != std::string::npos;
+  } catch (const std::regex_error&) {
+    return target.contains(matcher);
   }
 }
 
@@ -172,6 +172,14 @@ ExecOutput run_hook_process(const PluginHook& hk, const std::string& stdin_paylo
     res.exit_code = -1;
     res.stderr_text = "pipe() failed";
     return res;
+  }
+
+  std::vector<char*> argv;
+  if (!hk.args.empty()) {
+    argv.reserve(hk.args.size() + 2);
+    argv.push_back(const_cast<char*>(hk.command.c_str()));
+    for (const auto& a : hk.args) argv.push_back(const_cast<char*>(a.c_str()));
+    argv.push_back(nullptr);
   }
 
   const pid_t pid = ::fork();
@@ -203,10 +211,6 @@ ExecOutput run_hook_process(const PluginHook& hk, const std::string& stdin_paylo
     if (hk.args.empty()) {
       ::execl("/bin/sh", "sh", "-c", hk.command.c_str(), nullptr);
     } else {
-      std::vector<char*> argv;
-      argv.push_back(const_cast<char*>(hk.command.c_str()));
-      for (const auto& a : hk.args) argv.push_back(const_cast<char*>(a.c_str()));
-      argv.push_back(nullptr);
       ::execvp(hk.command.c_str(), argv.data());
     }
     _exit(127);
@@ -400,7 +404,7 @@ HookResult plugins_run_hooks(
               out.additional_context += ctx;
             }
           }
-        } catch (...) {}
+        } catch (const nlohmann::json::exception&) {}
       }
 
       if (exec_res.exit_code != 0) {

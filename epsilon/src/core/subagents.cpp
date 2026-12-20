@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <format>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -127,12 +128,9 @@ void scan_agent_dir(
 }
 
 std::string random_run_id(int seq) {
-  std::random_device rd;
-  std::mt19937 gen(rd());
+  thread_local std::mt19937 gen(std::random_device{}());
   std::uniform_int_distribution<unsigned int> dist(0, 0xffff);
-  char buf[32];
-  std::snprintf(buf, sizeof(buf), "sub_%d_%04x", seq, dist(gen));
-  return std::string(buf);
+  return std::format("sub_{}_{:04x}", seq, dist(gen));
 }
 
 std::string make_default_label(const std::string& agent, const std::string& task) {

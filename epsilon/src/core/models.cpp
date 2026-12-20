@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <ranges>
 
 static bool glob_match_ci(std::string_view pat, std::string_view txt) {
   const std::string p = to_lower_str(pat);
@@ -82,7 +83,7 @@ ModelCatalog models_load(const std::filesystem::path& agent_dir) {
                 m.context_window = mcfg.value("contextWindow", 128000);
                 m.max_tokens = mcfg.value("maxTokens", 16384);
                 m.headers = extra.headers;
-                auto it = std::find_if(cat.models.begin(), cat.models.end(), [&](const Model& x) {
+                auto it = std::ranges::find_if(cat.models, [&](const Model& x) {
                   return x.provider == m.provider && x.id == m.id;
                 });
                 if (it != cat.models.end()) *it = std::move(m);
@@ -91,7 +92,7 @@ ModelCatalog models_load(const std::filesystem::path& agent_dir) {
             }
           }
         }
-      } catch (...) {}
+      } catch (const nlohmann::json::exception&) {}
     }
   }
 
@@ -106,7 +107,7 @@ ModelCatalog models_load(const std::filesystem::path& agent_dir) {
             if (item.is_string()) cat.scoped_patterns.push_back(item.get<std::string>());
           }
         }
-      } catch (...) {}
+      } catch (const nlohmann::json::exception&) {}
     }
   }
   return cat;
@@ -115,12 +116,10 @@ ModelCatalog models_load(const std::filesystem::path& agent_dir) {
 std::vector<Model> models_find(const ModelCatalog& cat, const std::string& filter) {
   if (filter.empty()) return cat.models;
   const std::string f = to_lower_str(filter);
-  std::vector<Model> out;
-  std::copy_if(cat.models.begin(), cat.models.end(), std::back_inserter(out), [&](const Model& m) {
+  return cat.models | std::views::filter([&](const Model& m) {
     const std::string combined = to_lower_str(m.provider + "/" + m.id + " " + m.name);
-    return combined.find(f) != std::string::npos || glob_match_ci(f, m.id) || glob_match_ci(f, m.provider + "/" + m.id);
-  });
-  return out;
+    return combined.contains(f) || glob_match_ci(f, m.id) || glob_match_ci(f, m.provider + "/" + m.id);
+  }) | std::ranges::to<std::vector>();
 }
 
 std::optional<Model> models_get(const ModelCatalog& cat, const std::string& provider, const std::string& id) {
@@ -151,7 +150,7 @@ std::optional<ModelMatch> models_resolve_pattern(const ModelCatalog& cat, const 
   }
   for (const auto& m : cat.models) {
     if (!prov_filter.empty() && to_lower_str(m.provider) != to_lower_str(prov_filter)) continue;
-    if (glob_match_ci(id_filter, m.id) || to_lower_str(m.id).find(to_lower_str(id_filter)) != std::string::npos) {
+    if (glob_match_ci(id_filter, m.id) || to_lower_str(m.id).contains(to_lower_str(id_filter))) {
       return ModelMatch{m, suffix_thinking};
     }
   }
@@ -176,7 +175,7 @@ ModelCatalog models_set_scoped(ModelCatalog cat, std::vector<std::string> patter
   std::error_code ec;
   if (std::filesystem::exists(p, ec)) {
     std::ifstream ifs(p);
-    if (ifs) { try { j = nlohmann::json::parse(ifs); } catch (...) {} }
+    if (ifs) { try { j = nlohmann::json::parse(ifs); } catch (const nlohmann::json::exception&) {} }
   } else if (p.has_parent_path()) {
     std::filesystem::create_directories(p.parent_path(), ec);
   }

@@ -1,59 +1,68 @@
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
-#include <iomanip>
+#include <format>
 #include <random>
+#include <ranges>
 #include <set>
-#include <sstream>
 #include <string>
 #include <string_view>
 
-inline std::int64_t now_ms() {
+template <class... Ts>
+struct Overloaded : Ts... {
+  using Ts::operator()...;
+};
+
+[[nodiscard]] inline std::int64_t now_ms() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
              std::chrono::system_clock::now().time_since_epoch())
       .count();
 }
 
-inline std::string now_iso8601() {
-  auto now = std::chrono::system_clock::now();
-  auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()) % 1000;
-  std::time_t t = std::chrono::system_clock::to_time_t(now);
+[[nodiscard]] inline std::string now_iso8601() {
+  const auto now = std::chrono::system_clock::now();
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()) % 1000;
+  const std::time_t t = std::chrono::system_clock::to_time_t(now);
   std::tm tm_utc{};
 #if defined(_WIN32)
   gmtime_s(&tm_utc, &t);
 #else
   gmtime_r(&t, &tm_utc);
 #endif
-  std::ostringstream oss;
-  oss << std::put_time(&tm_utc, "%Y-%m-%dT%H:%M:%S")
-      << '.' << std::setw(3) << std::setfill('0') << ms.count() << 'Z';
-  return oss.str();
+  return std::format(
+      "{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}.{:03d}Z",
+      tm_utc.tm_year + 1900,
+      tm_utc.tm_mon + 1,
+      tm_utc.tm_mday,
+      tm_utc.tm_hour,
+      tm_utc.tm_min,
+      tm_utc.tm_sec,
+      ms.count());
 }
 
-inline std::string generate_uuid_v4() {
-  std::random_device rd;
-  std::mt19937_64 gen(rd());
+[[nodiscard]] inline std::string generate_uuid_v4() {
+  thread_local std::mt19937_64 gen(std::random_device{}());
   std::uniform_int_distribution<std::uint64_t> dis;
   std::uint64_t a = dis(gen);
   std::uint64_t b = dis(gen);
   a = (a & 0xFFFFFFFFFFFF0FFFULL) | 0x0000000000004000ULL;
   b = (b & 0x3FFFFFFFFFFFFFFFULL) | 0x8000000000000000ULL;
 
-  std::ostringstream oss;
-  oss << std::hex << std::setfill('0')
-      << std::setw(8) << ((a >> 32) & 0xFFFFFFFF) << '-'
-      << std::setw(4) << ((a >> 16) & 0xFFFF) << '-'
-      << std::setw(4) << (a & 0xFFFF) << '-'
-      << std::setw(4) << ((b >> 48) & 0xFFFF) << '-'
-      << std::setw(12) << (b & 0xFFFFFFFFFFFFULL);
-  return oss.str();
+  return std::format(
+      "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+      (a >> 32) & 0xFFFFFFFFULL,
+      (a >> 16) & 0xFFFFULL,
+      a & 0xFFFFULL,
+      (b >> 48) & 0xFFFFULL,
+      b & 0xFFFFFFFFFFFFULL);
 }
 
-inline std::string generate_short_id(const std::set<std::string>& existing = {}) {
+[[nodiscard]] inline std::string generate_short_id(const std::set<std::string>& existing = {}) {
   for (int attempt = 0; attempt < 100; ++attempt) {
     std::string id = generate_uuid_v4().substr(0, 8);
     if (!existing.contains(id)) return id;
@@ -61,7 +70,7 @@ inline std::string generate_short_id(const std::set<std::string>& existing = {})
   return generate_uuid_v4();
 }
 
-inline std::string base64_encode(std::string_view input) {
+[[nodiscard]] inline std::string base64_encode(std::string_view input) {
   static constexpr char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   std::string out;
   out.reserve(((input.size() + 2) / 3) * 4);
@@ -80,27 +89,27 @@ inline std::string base64_encode(std::string_view input) {
   return out;
 }
 
-inline std::filesystem::path home_dir() {
+[[nodiscard]] inline std::filesystem::path home_dir() {
   if (const char* h = std::getenv("HOME"); h && *h) return std::filesystem::path(h);
   return std::filesystem::current_path();
 }
 
-inline std::filesystem::path default_agent_dir() {
+[[nodiscard]] inline std::filesystem::path default_agent_dir() {
   if (const char* d = std::getenv("PI_CODING_AGENT_DIR"); d && *d) {
     return std::filesystem::path(d);
   }
   return home_dir() / ".epsilon" / "agent";
 }
 
-inline std::string expand_tilde(const std::string& p) {
+[[nodiscard]] inline std::string expand_tilde(std::string_view p) {
   if (p == "~") return home_dir().string();
   if (p.size() >= 2 && p[0] == '~' && p[1] == '/') {
     return (home_dir() / p.substr(2)).string();
   }
-  return p;
+  return std::string(p);
 }
 
-inline std::string trim_str(std::string_view sv) {
+[[nodiscard]] inline std::string trim_str(std::string_view sv) {
   size_t b = 0;
   while (b < sv.size() && (sv[b] == ' ' || sv[b] == '\t' || sv[b] == '\r' || sv[b] == '\n')) ++b;
   size_t e = sv.size();
@@ -108,15 +117,13 @@ inline std::string trim_str(std::string_view sv) {
   return std::string(sv.substr(b, e - b));
 }
 
-inline std::string to_lower_str(std::string_view sv) {
-  std::string out(sv);
-  for (char& c : out) {
-    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-  }
-  return out;
+[[nodiscard]] inline std::string to_lower_str(std::string_view sv) {
+  return sv | std::views::transform([](unsigned char c) {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c);
+  }) | std::ranges::to<std::string>();
 }
 
-inline std::string utf8_tail_slice(std::string_view sv, size_t max_bytes) {
+[[nodiscard]] inline std::string utf8_tail_slice(std::string_view sv, size_t max_bytes) {
   if (sv.size() <= max_bytes) return std::string(sv);
   size_t start = sv.size() - max_bytes;
   while (start < sv.size() && (static_cast<unsigned char>(sv[start]) & 0xC0) == 0x80) ++start;

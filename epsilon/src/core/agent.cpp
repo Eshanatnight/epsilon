@@ -4,7 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstdio>
+#include <format>
 #include <sstream>
 #include <thread>
 
@@ -56,12 +56,14 @@ std::shared_ptr<AgentContext> agent_create(
   const std::string warm_mode = ctx->config.settings.cache_warming;
   if (warm_mode == "idle" || warm_mode == "streaming") {
     AgentContext* raw_ctx = ctx.get();
-    ctx->warmer_thread = std::thread([raw_ctx, warm_mode]() {
-      while (!raw_ctx->warmer_stop.load()) {
-        for (int i = 0; i < 10 && !raw_ctx->warmer_stop.load(); ++i) {
+    ctx->warmer_thread = std::jthread([raw_ctx, warm_mode](std::stop_token stoken) {
+      std::atomic<bool> cancel_req{false};
+      std::stop_callback stop_cb(stoken, [&cancel_req]() { cancel_req.store(true); });
+      while (!stoken.stop_requested()) {
+        for (int i = 0; i < 10 && !stoken.stop_requested(); ++i) {
           std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
-        if (raw_ctx->warmer_stop.load()) break;
+        if (stoken.stop_requested()) break;
         const bool is_streaming = raw_ctx->streaming.load();
         if (!cache_warmer_should_warm(warm_mode, is_streaming)) continue;
         const std::int64_t now = now_ms();
@@ -70,21 +72,25 @@ std::shared_ptr<AgentContext> agent_create(
         Model m;
         std::string key;
         std::vector<AgentMessage> msgs;
+        std::string sys_prompt;
+        std::string sess_id;
         {
           std::lock_guard<std::mutex> lock(raw_ctx->state_mutex);
           m = raw_ctx->model;
           key = auth_resolve_api_key_mut(raw_ctx->auth, m.provider, models_provider_api_key(raw_ctx->models, m.provider)).value_or("");
           msgs = session_build_context(raw_ctx->session).messages;
+          sys_prompt = agent_build_system_prompt(*raw_ctx);
+          sess_id = raw_ctx->session.header.id;
         }
         if (key.empty() || msgs.empty() || m.api == "acp" || m.api == "pi-virtual") continue;
         CompletionRequest wreq;
         wreq.model = m;
         wreq.api_key = key;
-        wreq.system_prompt = agent_build_system_prompt(*raw_ctx);
+        wreq.system_prompt = std::move(sys_prompt);
         wreq.messages = std::move(msgs);
-        wreq.session_id = raw_ctx->session.header.id;
+        wreq.session_id = std::move(sess_id);
         wreq.transport = raw_ctx->config.settings.transport;
-        wreq.cancel_flag = &raw_ctx->warmer_stop;
+        wreq.cancel_flag = &cancel_req;
         stream_completion(cache_warmer_build_request(wreq), {});
         raw_ctx->last_activity_ms.store(now_ms());
       }
@@ -94,8 +100,10 @@ std::shared_ptr<AgentContext> agent_create(
 }
 
 AgentContext::~AgentContext() {
-  warmer_stop.store(true);
-  if (warmer_thread.joinable()) warmer_thread.join();
+  if (warmer_thread.joinable()) {
+    warmer_thread.request_stop();
+    warmer_thread.join();
+  }
   subagent_manager_shutdown(subagents);
   acp_stop(acp);
 }
@@ -254,13 +262,20 @@ std::string agent_build_system_prompt(const AgentContext& ctx) {
   return oss.str();
 }
 
+static std::shared_ptr<McpState> mcp_state_handle(AgentContext& ctx) {
+  if (auto self = ctx.weak_from_this().lock()) {
+    return std::shared_ptr<McpState>(std::move(self), &ctx.mcp);
+  }
+  return std::shared_ptr<McpState>(&ctx.mcp, [](McpState*) {});
+}
+
 std::vector<RegisteredTool> agent_active_tools(AgentContext& ctx) {
   std::vector<RegisteredTool> all = create_builtin_tools(ctx.config.enabled_tools);
   if (ctx.config.subagent_depth < ctx.config.max_subagent_depth && !ctx.config.enabled_tools.empty()) {
     auto sub_tools = subagent_create_tools(ctx);
     all.insert(all.end(), sub_tools.begin(), sub_tools.end());
   }
-  auto mcp_tools = mcp_registered_tools(ctx.mcp_mutex, &ctx.mcp);
+  auto mcp_tools = mcp_registered_tools(ctx.mcp_mutex, mcp_state_handle(ctx));
   all.insert(all.end(), mcp_tools.begin(), mcp_tools.end());
   if (ctx.config.excluded_tools.empty()) return all;
 
@@ -405,7 +420,7 @@ ContextBreakdown agent_context_breakdown(AgentContext& ctx) {
     b.builtin_tools.emplace_back(t.definition.name, tok);
     b.tools_tokens += tok;
   }
-  for (const auto& t : mcp_registered_tools(ctx.mcp_mutex, &ctx.mcp)) {
+  for (const auto& t : mcp_registered_tools(ctx.mcp_mutex, mcp_state_handle(ctx))) {
     if (is_excluded_tool(ctx.config, t.definition.name)) continue;
     const std::int64_t tok = estimate_tool_tokens(t.definition);
     b.mcp_tools.emplace_back(t.definition.name, tok);
@@ -415,12 +430,10 @@ ContextBreakdown agent_context_breakdown(AgentContext& ctx) {
 }
 
 static std::string format_ctx_tokens(std::int64_t count) {
-  char buf[32];
-  if (count < 1000) std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(count));
-  else if (count < 10000) std::snprintf(buf, sizeof(buf), "%.1fk", static_cast<double>(count) / 1000.0);
-  else if (count < 1000000) std::snprintf(buf, sizeof(buf), "%lldk", static_cast<long long>(count / 1000));
-  else std::snprintf(buf, sizeof(buf), "%.1fM", static_cast<double>(count) / 1000000.0);
-  return buf;
+  if (count < 1000) return std::format("{}", count);
+  if (count < 10000) return std::format("{:.1f}k", static_cast<double>(count) / 1000.0);
+  if (count < 1000000) return std::format("{}k", count / 1000);
+  return std::format("{:.1f}M", static_cast<double>(count) / 1000000.0);
 }
 
 static std::string shorten_ctx_path(const std::string& p, const std::string& cwd) {
@@ -447,15 +460,12 @@ std::string format_context_breakdown(const ContextBreakdown& b, const std::strin
   for (int i = 0; i < kBarWidth; ++i) bar += (i < filled) ? "█" : "░";
   bar += "]";
 
-  char pct_buf[32];
-  std::snprintf(pct_buf, sizeof(pct_buf), "%.1f%%", pct);
-
   std::ostringstream oss;
   oss << "Context Usage";
   if (!b.model_provider.empty() || !b.model_id.empty()) {
     oss << " · " << b.model_provider << (b.model_provider.empty() ? "" : "/") << b.model_id;
   }
-  oss << "\n" << bar << " " << pct_buf << " (" << format_ctx_tokens(total)
+  oss << "\n" << bar << " " << std::format("{:.1f}%", pct) << " (" << format_ctx_tokens(total)
       << " / " << format_ctx_tokens(b.context_window) << " tokens)\n";
 
   if (b.auto_compaction && b.context_window > 0) {

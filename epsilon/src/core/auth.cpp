@@ -1,6 +1,7 @@
 #include "core/auth.hpp"
 #include "core/http.hpp"
 #include "core/json_util.hpp"
+#include "core/process.hpp"
 #include "core/types.hpp"
 
 #include <array>
@@ -155,17 +156,13 @@ static std::optional<std::string> resolve_key_expr(const std::string& expr) {
       std::lock_guard<std::mutex> lock(cache_mtx);
       if (auto it = cmd_cache.find(cmd); it != cmd_cache.end()) return it->second;
     }
-    FILE* pipe = ::popen(cmd.c_str(), "r");
-    if (!pipe) return std::nullopt;
-    std::string out;
-    char buf[512];
-    while (std::fgets(buf, sizeof(buf), pipe) != nullptr) out.append(buf);
-    const int rc = ::pclose(pipe);
-    out = trim_str(out);
-    if (rc == 0 && !out.empty()) {
-      std::lock_guard<std::mutex> lock(cache_mtx);
-      cmd_cache[cmd] = out;
-      return out;
+    if (auto captured = run_shell_capture(cmd)) {
+      const std::string out = trim_str(*captured);
+      if (!out.empty()) {
+        std::lock_guard<std::mutex> lock(cache_mtx);
+        cmd_cache[cmd] = out;
+        return out;
+      }
     }
     return std::nullopt;
   }
@@ -203,7 +200,7 @@ AuthState auth_load(const std::filesystem::path& agent_dir) {
       }
       st.credentials[prov] = std::move(c);
     }
-  } catch (...) {}
+  } catch (const nlohmann::json::exception&) {}
   return st;
 }
 
@@ -300,7 +297,7 @@ OAuthStartResult auth_start_oauth(const OAuthProviderConfig& cfg) {
   const std::string verifier = random_urlsafe(32);
   const std::string state = random_urlsafe(16);
   const std::string challenge = auth_pkce_challenge_s256(verifier);
-  const std::string sep = (cfg.authorize_url.find('?') == std::string::npos) ? "?" : "&";
+  const std::string sep = cfg.authorize_url.contains('?') ? "&" : "?";
   const std::string url = cfg.authorize_url + sep +
       "response_type=code" +
       "&client_id=" + url_encode(cfg.client_id) +
