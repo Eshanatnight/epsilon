@@ -2,13 +2,13 @@
 #include "core/http.hpp"
 #include "core/json_util.hpp"
 
+#include "mcp_sse_client.h"
+#include "mcp_stdio_client.h"
+
 #include <csignal>
 #include <cstdlib>
-#include <fcntl.h>
 #include <fstream>
-#include <poll.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#include <stdexcept>
 
 static std::string resolve_mcp_env_expr(const std::string& val) {
   if (val.size() >= 4 && val.starts_with("${") && val.back() == '}') {
@@ -37,7 +37,7 @@ static void mcp_save_auth(const McpState& state) {
   if (ofs) ofs << j.dump(2) << '\n';
 }
 
-McpState mcp_load(const std::filesystem::path& agent_dir, const std::string& cwd) {
+McpState mcp_load(const std::filesystem::path& agent_dir, const std::string& cwd, bool trust_project) {
   McpState st;
   st.agent_dir = agent_dir;
   st.cwd = cwd;
@@ -106,7 +106,9 @@ McpState mcp_load(const std::filesystem::path& agent_dir, const std::string& cwd
   };
 
   load_file(agent_dir / "mcp.json");
-  load_file(std::filesystem::path(cwd) / ".epsilon" / "mcp.json");
+  if (trust_project) {
+    load_file(std::filesystem::path(cwd) / ".epsilon" / "mcp.json");
+  }
   return st;
 }
 
@@ -118,8 +120,8 @@ void mcp_save_user_config(const McpState& state) {
   for (const auto& [name, st] : state.servers) {
     const auto& c = st.config;
     nlohmann::json item = {{"enabled", c.enabled}, {"exposure", c.exposure}};
-    if (c.type == "http") {
-      item["type"] = "http";
+    if (c.type == "http" || c.type == "sse") {
+      item["type"] = c.type;
       item["url"] = c.url;
       if (!c.headers.empty()) item["headers"] = c.headers;
     } else {
@@ -135,90 +137,46 @@ void mcp_save_user_config(const McpState& state) {
   if (ofs) ofs << nlohmann::json{{"mcpServers", mcp_servers}}.dump(2) << '\n';
 }
 
-static std::optional<nlohmann::json> mcp_rpc_call(
+static std::pair<std::string, std::string> split_sse_url(const std::string& url) {
+  const size_t scheme_end = url.find("://");
+  const size_t host_start = (scheme_end == std::string::npos) ? 0 : scheme_end + 3;
+  const size_t path_start = url.find('/', host_start);
+  if (path_start == std::string::npos) return {url, "/sse"};
+  return {url.substr(0, path_start), url.substr(path_start)};
+}
+
+static std::optional<nlohmann::json> mcp_http_rpc_call(
     const McpState& state, McpServerState& st, const std::string& method, const nlohmann::json& params) {
-  if (st.config.type == "http") {
-    const int id = st.http_next_id++;
-    const nlohmann::json req = {{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", params}};
-    std::map<std::string, std::string> hdrs = {{"Content-Type", "application/json"}, {"Accept", "application/json, text/event-stream"}};
-    for (const auto& [hk, hv] : st.config.headers) hdrs[hk] = resolve_mcp_env_expr(hv);
-    if (auto it = state.auth_tokens.find(st.config.name); it != state.auth_tokens.end() && !it->second.empty()) {
-      hdrs["Authorization"] = "Bearer " + it->second;
-    }
-    if (!st.http_session_id.empty()) hdrs["Mcp-Session-Id"] = st.http_session_id;
-
-    const auto resp = http_request("POST", st.config.url, hdrs, req.dump(), st.config.timeout_seconds);
-    if (!resp.error.empty() || resp.status_code >= 400) {
-      st.last_error = !resp.error.empty() ? resp.error : ("HTTP " + std::to_string(resp.status_code));
-      return std::nullopt;
-    }
-    if (auto it = resp.headers.find("mcp-session-id"); it != resp.headers.end()) st.http_session_id = it->second;
-    try {
-      const auto j = nlohmann::json::parse(resp.body);
-      if (j.contains("error")) { st.last_error = j["error"].dump(); return std::nullopt; }
-      return j.contains("result") ? j["result"] : nlohmann::json::object();
-    } catch (...) {
-      st.last_error = "Invalid JSON response from MCP server";
-      return std::nullopt;
-    }
+  const int id = st.http_next_id++;
+  const nlohmann::json req = {{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", params}};
+  std::map<std::string, std::string> hdrs = {{"Content-Type", "application/json"}, {"Accept", "application/json, text/event-stream"}};
+  for (const auto& [hk, hv] : st.config.headers) hdrs[hk] = resolve_mcp_env_expr(hv);
+  if (auto it = state.auth_tokens.find(st.config.name); it != state.auth_tokens.end() && !it->second.empty()) {
+    hdrs["Authorization"] = "Bearer " + it->second;
   }
+  if (!st.http_session_id.empty()) hdrs["Mcp-Session-Id"] = st.http_session_id;
 
-  if (!st.stdio || st.stdio->write_fd < 0) {
-    st.last_error = "Stdio process not running";
+  const auto resp = http_request("POST", st.config.url, hdrs, req.dump(), st.config.timeout_seconds);
+  if (!resp.error.empty() || resp.status_code >= 400) {
+    st.last_error = !resp.error.empty() ? resp.error : ("HTTP " + std::to_string(resp.status_code));
     return std::nullopt;
   }
-  std::lock_guard<std::mutex> io_lock(st.stdio->io_mutex);
-  const int id = st.stdio->next_id++;
-  const std::string line = nlohmann::json{{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", params}}.dump() + "\n";
-  if (::write(st.stdio->write_fd, line.data(), line.size()) < 0) {
-    st.last_error = "Failed to write to MCP stdio";
+  if (auto it = resp.headers.find("mcp-session-id"); it != resp.headers.end()) st.http_session_id = it->second;
+  try {
+    const auto j = nlohmann::json::parse(resp.body);
+    if (j.contains("error")) { st.last_error = j["error"].dump(); return std::nullopt; }
+    return j.contains("result") ? j["result"] : nlohmann::json::object();
+  } catch (...) {
+    st.last_error = "Invalid JSON response from MCP server";
     return std::nullopt;
   }
-
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(st.config.timeout_seconds);
-  char buf[4096];
-  while (std::chrono::steady_clock::now() < deadline) {
-    size_t nl = st.stdio->read_buf.find('\n');
-    while (nl != std::string::npos) {
-      std::string msg_line = st.stdio->read_buf.substr(0, nl);
-      st.stdio->read_buf.erase(0, nl + 1);
-      if (!msg_line.empty() && msg_line.back() == '\r') msg_line.pop_back();
-      if (!msg_line.empty()) {
-        try {
-          const auto j = nlohmann::json::parse(msg_line);
-          if (j.contains("id") && j["id"].is_number_integer() && j["id"].get<int>() == id) {
-            if (j.contains("error")) { st.last_error = j["error"].dump(); return std::nullopt; }
-            return j.contains("result") ? j["result"] : nlohmann::json::object();
-          }
-        } catch (...) {}
-      }
-      nl = st.stdio->read_buf.find('\n');
-    }
-    struct pollfd pfd{st.stdio->read_fd, POLLIN, 0};
-    if (::poll(&pfd, 1, 100) > 0) {
-      const ssize_t n = ::read(st.stdio->read_fd, buf, sizeof(buf));
-      if (n > 0) st.stdio->read_buf.append(buf, static_cast<size_t>(n));
-      else if (n == 0) { st.last_error = "MCP server closed stdout"; return std::nullopt; }
-    }
-  }
-  st.last_error = "MCP request timed out";
-  return std::nullopt;
 }
 
 McpState mcp_disconnect_server(McpState state, const std::string& name) {
   auto it = state.servers.find(name);
   if (it == state.servers.end()) return state;
   auto& st = it->second;
-  if (st.stdio) {
-    if (st.stdio->write_fd >= 0) ::close(st.stdio->write_fd);
-    if (st.stdio->read_fd >= 0) ::close(st.stdio->read_fd);
-    if (st.stdio->pid > 0) {
-      ::kill(st.stdio->pid, SIGTERM);
-      int status = 0;
-      ::waitpid(st.stdio->pid, &status, WNOHANG);
-    }
-    st.stdio.reset();
-  }
+  st.client.reset();
   st.connected = false;
   st.tools.clear();
   return state;
@@ -241,57 +199,82 @@ McpState mcp_connect_server(McpState state, const std::string& name) {
   if (!st.config.enabled) return state;
 
   if (st.config.type == "stdio") {
+    std::signal(SIGPIPE, SIG_IGN);
     if (st.config.command.empty()) { st.last_error = "Missing command"; return state; }
-    int in_pipe[2], out_pipe[2];
-    if (::pipe(in_pipe) != 0 || ::pipe(out_pipe) != 0) { st.last_error = "pipe() failed"; return state; }
-    const pid_t pid = ::fork();
-    if (pid < 0) {
-      ::close(in_pipe[0]); ::close(in_pipe[1]);
-      ::close(out_pipe[0]); ::close(out_pipe[1]);
-      st.last_error = "fork() failed";
-      return state;
+    std::string cmd = st.config.command;
+    for (const auto& a : st.config.args) {
+      cmd += " ";
+      cmd += a;
     }
-    if (pid == 0) {
-      ::close(in_pipe[1]);
-      ::close(out_pipe[0]);
-      ::dup2(in_pipe[0], STDIN_FILENO);
-      ::dup2(out_pipe[1], STDOUT_FILENO);
-      const int devnull = ::open("/dev/null", O_WRONLY);
-      if (devnull >= 0) { ::dup2(devnull, STDERR_FILENO); ::close(devnull); }
-      ::close(in_pipe[0]);
-      ::close(out_pipe[1]);
-      if (!st.config.cwd.empty()) ::chdir(st.config.cwd.c_str());
-      else if (!state.cwd.empty()) ::chdir(state.cwd.c_str());
-      for (const auto& [ek, ev] : st.config.env) ::setenv(ek.c_str(), resolve_mcp_env_expr(ev).c_str(), 1);
-      std::vector<char*> argv;
-      argv.push_back(const_cast<char*>(st.config.command.c_str()));
-      for (const auto& a : st.config.args) argv.push_back(const_cast<char*>(a.c_str()));
-      argv.push_back(nullptr);
-      ::execvp(st.config.command.c_str(), argv.data());
-      _exit(127);
+    mcp::json env_json = mcp::json::object();
+    for (const auto& [ek, ev] : st.config.env) env_json[ek] = resolve_mcp_env_expr(ev);
+
+    try {
+      auto client = std::make_shared<mcp::stdio_client>(cmd, env_json);
+      if (!client->initialize("epsilon", "0.1.0")) {
+        st.last_error = "Failed to initialize stdio MCP server";
+        return state;
+      }
+      for (const auto& t : client->get_tools()) {
+        McpToolInfo info;
+        info.server_name = name;
+        info.tool_name = t.name;
+        info.registered_name = "mcp__" + name + "__" + t.name;
+        info.description = t.description;
+        info.input_schema = t.parameters_schema.is_object()
+            ? nlohmann::json::parse(t.parameters_schema.dump())
+            : nlohmann::json{{"type", "object"}};
+        if (!info.tool_name.empty()) st.tools.push_back(std::move(info));
+      }
+      st.client = std::move(client);
+      st.connected = true;
+    } catch (const std::exception& e) {
+      st.last_error = e.what();
     }
-    ::close(in_pipe[0]);
-    ::close(out_pipe[1]);
-    auto conn = std::make_shared<McpStdioConn>();
-    conn->pid = pid;
-    conn->write_fd = in_pipe[1];
-    conn->read_fd = out_pipe[0];
-    st.stdio = std::move(conn);
+    return state;
   }
 
-  const auto init_res = mcp_rpc_call(state, st, "initialize", {
+  if (st.config.type == "sse") {
+    if (st.config.url.empty()) { st.last_error = "Missing URL"; return state; }
+    try {
+      const auto [scheme_host_port, endpoint] = split_sse_url(st.config.url);
+      auto client = std::make_shared<mcp::sse_client>(scheme_host_port, endpoint);
+      client->set_timeout(st.config.timeout_seconds);
+      for (const auto& [hk, hv] : st.config.headers) client->set_header(hk, resolve_mcp_env_expr(hv));
+      if (auto auth_it = state.auth_tokens.find(st.config.name); auth_it != state.auth_tokens.end() && !auth_it->second.empty()) {
+        client->set_auth_token(auth_it->second);
+      }
+      if (!client->initialize("epsilon", "0.1.0")) {
+        st.last_error = "Failed to initialize SSE MCP server";
+        return state;
+      }
+      for (const auto& t : client->get_tools()) {
+        McpToolInfo info;
+        info.server_name = name;
+        info.tool_name = t.name;
+        info.registered_name = "mcp__" + name + "__" + t.name;
+        info.description = t.description;
+        info.input_schema = t.parameters_schema.is_object()
+            ? nlohmann::json::parse(t.parameters_schema.dump())
+            : nlohmann::json{{"type", "object"}};
+        if (!info.tool_name.empty()) st.tools.push_back(std::move(info));
+      }
+      st.client = std::move(client);
+      st.connected = true;
+    } catch (const std::exception& e) {
+      st.last_error = e.what();
+    }
+    return state;
+  }
+
+  const auto init_res = mcp_http_rpc_call(state, st, "initialize", {
       {"protocolVersion", "2024-11-05"},
       {"capabilities", nlohmann::json::object()},
       {"clientInfo", {{"name", "epsilon"}, {"version", "0.1.0"}}}
   });
   if (!init_res) return state;
 
-  if (st.config.type == "stdio" && st.stdio) {
-    const std::string line = nlohmann::json{{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}}.dump() + "\n";
-    ::write(st.stdio->write_fd, line.data(), line.size());
-  }
-
-  const auto list_res = mcp_rpc_call(state, st, "tools/list", nlohmann::json::object());
+  const auto list_res = mcp_http_rpc_call(state, st, "tools/list", nlohmann::json::object());
   if (list_res && list_res->contains("tools") && (*list_res)["tools"].is_array()) {
     for (const auto& t : (*list_res)["tools"]) {
       McpToolInfo info;
@@ -360,7 +343,19 @@ ToolResult mcp_call_tool(McpState& state, const std::string& server_name, const 
   if (it == state.servers.end() || !it->second.connected) {
     return {.content = {{.type = "text", .text = "MCP server not connected: " + server_name}}, .is_error = true};
   }
-  const auto res = mcp_rpc_call(state, it->second, "tools/call", {{"name", tool_name}, {"arguments", args}});
+  std::optional<nlohmann::json> res;
+  if (it->second.client) {
+    try {
+      const mcp::json mcp_args = mcp::json::parse(args.dump());
+      const mcp::json mcp_res = it->second.client->call_tool(tool_name, mcp_args);
+      res = nlohmann::json::parse(mcp_res.dump());
+    } catch (const std::exception& e) {
+      it->second.last_error = e.what();
+      return {.content = {{.type = "text", .text = "MCP tool error: " + it->second.last_error}}, .is_error = true};
+    }
+  } else {
+    res = mcp_http_rpc_call(state, it->second, "tools/call", {{"name", tool_name}, {"arguments", args}});
+  }
   if (!res) {
     return {.content = {{.type = "text", .text = "MCP tool error: " + it->second.last_error}}, .is_error = true};
   }

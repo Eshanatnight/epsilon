@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/extensibility.hpp"
+#include "core/trust.hpp"
 #include "core/types.hpp"
 
 #include <cstdint>
@@ -119,4 +120,16 @@ ftxui::Element render_inline_autocomplete(
 ftxui::Element render_selector_panel(
     const PickerView& view,
     ftxui::Element search_el,
+    const Theme& theme);
+ftxui::Element render_trust_selector(
+    const std::string& cwd,
+    const std::optional<ProjectTrustStoreEntry>& saved_decision,
+    bool project_trusted,
+    const std::vector<ProjectTrustOption>& options,
+    int selected,
+    const Theme& theme);
+ftxui::Element render_trust_prompt(
+    const std::string& cwd,
+    const std::vector<ProjectTrustOption>& options,
+    int selected,
     const Theme& theme);

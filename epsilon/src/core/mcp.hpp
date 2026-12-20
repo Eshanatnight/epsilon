@@ -9,6 +9,10 @@
 #include <string>
 #include <vector>
 
+namespace mcp {
+class client;
+}
+
 struct McpServerConfig {
   std::string name;
   std::string type = "stdio";
@@ -32,21 +36,12 @@ struct McpToolInfo {
   nlohmann::json input_schema;
 };
 
-struct McpStdioConn {
-  int pid = -1;
-  int write_fd = -1;
-  int read_fd = -1;
-  int next_id = 1;
-  std::string read_buf;
-  std::mutex io_mutex;
-};
-
 struct McpServerState {
   McpServerConfig config;
   bool connected = false;
   std::string last_error;
   std::vector<McpToolInfo> tools;
-  std::shared_ptr<McpStdioConn> stdio;
+  std::shared_ptr<mcp::client> client;
   std::string http_session_id;
   int http_next_id = 1;
 };
@@ -58,7 +53,7 @@ struct McpState {
   std::map<std::string, std::string> auth_tokens;
 };
 
-McpState mcp_load(const std::filesystem::path& agent_dir, const std::string& cwd);
+McpState mcp_load(const std::filesystem::path& agent_dir, const std::string& cwd, bool trust_project = true);
 void mcp_save_user_config(const McpState& state);
 McpState mcp_connect_all(McpState state);
 McpState mcp_connect_server(McpState state, const std::string& name);

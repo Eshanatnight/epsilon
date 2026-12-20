@@ -1174,3 +1174,90 @@ ftxui::Element render_selector_panel(
 
   return ftxui::vbox(std::move(rows));
 }
+
+ftxui::Element render_trust_selector(
+    const std::string& cwd,
+    const std::optional<ProjectTrustStoreEntry>& saved_decision,
+    bool project_trusted,
+    const std::vector<ProjectTrustOption>& options,
+    int selected,
+    const Theme& theme) {
+  const auto border_col = to_ftxui_color(theme, "border");
+  const auto accent_col = to_ftxui_color(theme, "accent");
+  const auto text_col = to_ftxui_color(theme, "text");
+  const auto muted_col = to_ftxui_color(theme, "muted");
+  const auto dim_col = to_ftxui_color(theme, "dim");
+
+  const std::optional<std::string> primary_saved_path =
+      options.empty() ? std::nullopt : options.front().saved_path;
+
+  ftxui::Elements rows;
+  rows.push_back(ftxui::separatorLight() | ftxui::color(border_col));
+  rows.push_back(ftxui::text(""));
+  rows.push_back(ftxui::text(" Project trust") | ftxui::bold | ftxui::color(accent_col));
+  rows.push_back(ftxui::text(" " + cwd) | ftxui::color(muted_col));
+  rows.push_back(ftxui::text(""));
+  rows.push_back(ftxui::text(" Saved decision: " + format_trust_decision(primary_saved_path, saved_decision)) | ftxui::color(muted_col));
+  rows.push_back(ftxui::text(std::string(" Current session: ") + (project_trusted ? "trusted" : "untrusted")) | ftxui::color(muted_col));
+  rows.push_back(ftxui::text(""));
+
+  const int total = static_cast<int>(options.size());
+  const int clamped = total > 0 ? std::clamp(selected, 0, total - 1) : 0;
+  for (int i = 0; i < total; ++i) {
+    const auto& opt = options[static_cast<std::size_t>(i)];
+    const bool is_sel = (i == clamped);
+    const bool is_current = opt.saved_path.has_value() && saved_decision.has_value() &&
+                            saved_decision->decision == opt.trusted && saved_decision->path == *opt.saved_path;
+    ftxui::Elements line;
+    line.push_back(ftxui::text(is_sel ? " → " : "   ") | ftxui::color(is_sel ? accent_col : text_col));
+    line.push_back(ftxui::text(is_current ? "✓ " : "  ") | ftxui::color(accent_col));
+    line.push_back(ftxui::text(opt.label) | ftxui::color(is_sel ? accent_col : text_col));
+    rows.push_back(ftxui::hbox(std::move(line)));
+  }
+
+  rows.push_back(ftxui::text(""));
+  rows.push_back(ftxui::text(" ↑↓ navigate  Enter save  Esc cancel") | ftxui::color(dim_col));
+  rows.push_back(ftxui::text(""));
+  rows.push_back(ftxui::separatorLight() | ftxui::color(border_col));
+
+  return ftxui::vbox(std::move(rows));
+}
+
+ftxui::Element render_trust_prompt(
+    const std::string& cwd,
+    const std::vector<ProjectTrustOption>& options,
+    int selected,
+    const Theme& theme) {
+  const auto border_col = to_ftxui_color(theme, "border");
+  const auto accent_col = to_ftxui_color(theme, "accent");
+  const auto text_col = to_ftxui_color(theme, "text");
+  const auto muted_col = to_ftxui_color(theme, "muted");
+  const auto dim_col = to_ftxui_color(theme, "dim");
+
+  ftxui::Elements rows;
+  rows.push_back(ftxui::separatorLight() | ftxui::color(border_col));
+  rows.push_back(ftxui::text(""));
+  rows.push_back(ftxui::text(" Trust project folder?") | ftxui::bold | ftxui::color(accent_col));
+  rows.push_back(ftxui::text(" " + cwd) | ftxui::color(muted_col));
+  rows.push_back(ftxui::text(""));
+  rows.push_back(ftxui::paragraph(" This allows epsilon to load .epsilon settings and resources, install missing project packages, and execute project extensions.") | ftxui::color(text_col));
+  rows.push_back(ftxui::text(""));
+
+  const int total = static_cast<int>(options.size());
+  const int clamped = total > 0 ? std::clamp(selected, 0, total - 1) : 0;
+  for (int i = 0; i < total; ++i) {
+    const auto& opt = options[static_cast<std::size_t>(i)];
+    const bool is_sel = (i == clamped);
+    ftxui::Elements line;
+    line.push_back(ftxui::text(is_sel ? " → " : "   ") | ftxui::color(is_sel ? accent_col : text_col));
+    line.push_back(ftxui::text(opt.label) | ftxui::color(is_sel ? accent_col : text_col));
+    rows.push_back(ftxui::hbox(std::move(line)));
+  }
+
+  rows.push_back(ftxui::text(""));
+  rows.push_back(ftxui::text(" ↑↓ navigate  Enter select  Esc cancel") | ftxui::color(dim_col));
+  rows.push_back(ftxui::text(""));
+  rows.push_back(ftxui::separatorLight() | ftxui::color(border_col));
+
+  return ftxui::vbox(std::move(rows));
+}

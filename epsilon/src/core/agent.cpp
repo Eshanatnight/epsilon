@@ -224,7 +224,13 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
   if (ctx.streaming.exchange(true)) return;
   ctx.cancel_flag.store(false);
 
-  const std::string text = ext_try_expand_input(ctx.ext, raw_text).value_or(raw_text);
+  std::string text = ext_try_expand_input(ctx.ext, raw_text).value_or(raw_text);
+  if (auto h = plugins_run_hooks(ctx.plugins, "UserPromptSubmit",
+          {{"event", "UserPromptSubmit"}, {"sessionId", ctx.session.header.id}, {"cwd", ctx.config.cwd}, {"prompt", text}},
+          ctx.config.cwd);
+      !h.additional_context.empty()) {
+    text += "\n\n<hook-context>\n" + h.additional_context + "\n</hook-context>";
+  }
   const AgentMessage initial_user = make_user_message(text, images);
   {
     std::lock_guard<std::mutex> lock(ctx.state_mutex);
@@ -350,7 +356,13 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
       const auto t0 = std::chrono::steady_clock::now();
       ToolResult tr;
       auto it = std::find_if(tools_list.begin(), tools_list.end(), [&](const RegisteredTool& rt) { return rt.definition.name == tc.name; });
-      if (it != tools_list.end()) {
+      const auto pre_hook = plugins_run_hooks(ctx.plugins, "PreToolUse",
+          {{"event", "PreToolUse"}, {"sessionId", ctx.session.header.id}, {"cwd", ctx.config.cwd},
+           {"toolName", tc.name}, {"toolInput", tc.arguments}},
+          ctx.config.cwd);
+      if (pre_hook.blocked) {
+        tr = {.content = {{.type = "text", .text = pre_hook.reason}}, .is_error = true};
+      } else if (it != tools_list.end()) {
         ToolContext tctx;
         tctx.cwd = ctx.config.cwd;
         tctx.session_id = ctx.session.header.id;
@@ -366,6 +378,15 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
         tr = it->execute(tc.arguments, tctx);
       } else {
         tr = {.content = {{.type = "text", .text = "Unknown tool: " + tc.name}}, .is_error = true};
+      }
+      if (!pre_hook.blocked) {
+        const auto post_hook = plugins_run_hooks(ctx.plugins, "PostToolUse",
+            {{"event", "PostToolUse"}, {"sessionId", ctx.session.header.id}, {"cwd", ctx.config.cwd},
+             {"toolName", tc.name}, {"toolInput", tc.arguments}, {"toolResult", tool_result_to_json(tr)}},
+            ctx.config.cwd);
+        if (!post_hook.additional_context.empty()) {
+          tr.content.push_back({.type = "text", .text = post_hook.additional_context});
+        }
       }
       const auto dur_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
 
@@ -426,6 +447,9 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
     break;
   }
 
+  plugins_run_hooks(ctx.plugins, "Stop",
+      {{"event", "Stop"}, {"sessionId", ctx.session.header.id}, {"cwd", ctx.config.cwd}},
+      ctx.config.cwd);
   nlohmann::json msgs_json = nlohmann::json::array();
   for (const auto& m : run_messages) msgs_json.push_back(agent_message_to_json(m));
   agent_emit_event(ctx, {{"type", "agent_end"}, {"messages", msgs_json}, {"willRetry", false}});

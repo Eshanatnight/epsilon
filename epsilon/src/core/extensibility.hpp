@@ -50,6 +50,7 @@ struct ExtOptions {
   bool load_templates = true;
   bool load_themes = true;
   bool load_context_files = true;
+  bool trust_project = true;
 };
 
 struct ExtState {
@@ -64,6 +65,7 @@ struct ExtState {
 };
 
 ExtState ext_load(const std::filesystem::path& agent_dir, const std::string& cwd, const ExtOptions& opts = {});
+std::vector<Skill> load_skills_from_dir(const std::filesystem::path& dir, const std::string& source);
 Theme theme_builtin_dark();
 Theme theme_builtin_light();
 Theme theme_builtin_system();

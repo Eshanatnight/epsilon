@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/agent.hpp"
+#include "core/trust.hpp"
 #include "core/types.hpp"
 
 #include <string>
@@ -14,3 +15,4 @@ struct TuiOptions {
 };
 
 int run_interactive_tui(AgentContext& agent, const TuiOptions& opts);
+bool run_project_trust_prompt(const std::string& cwd, ProjectTrustStore& store, TuiMode mode = TuiMode::Fullscreen);

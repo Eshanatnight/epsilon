@@ -57,8 +57,11 @@ struct CliOptions {
   bool no_mcp = false;
   bool offline = false;
   bool verbose = false;
+  std::optional<bool> project_trust_override;
 
   ExtOptions ext_opts;
+  std::vector<std::string> extra_plugins;
+  bool no_plugins = false;
   std::optional<std::string> system_prompt_arg;
   std::vector<std::string> append_system_prompt_args;
   TuiMode tui_mode = TuiMode::Fullscreen;

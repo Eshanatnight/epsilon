@@ -239,10 +239,31 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
         opts.verbose = true;
         continue;
       }
+      if (flag == "-a" || flag == "--approve") {
+        if (!no_value_allowed()) return opts;
+        opts.project_trust_override = true;
+        continue;
+      }
+      if (flag == "-na" || flag == "--no-approve") {
+        if (!no_value_allowed()) return opts;
+        opts.project_trust_override = false;
+        continue;
+      }
       if (flag == "--skill") {
         std::string v;
         if (!take_value(v)) return opts;
         opts.ext_opts.extra_skills.push_back(std::move(v));
+        continue;
+      }
+      if (flag == "--plugin") {
+        std::string v;
+        if (!take_value(v)) return opts;
+        opts.extra_plugins.push_back(std::move(v));
+        continue;
+      }
+      if (flag == "--no-plugins") {
+        if (!no_value_allowed()) return opts;
+        opts.no_plugins = true;
         continue;
       }
       if (flag == "-ns" || flag == "--no-skills") {
@@ -469,15 +490,15 @@ McpAddOptions parse_mcp_add_args(const std::vector<std::string>& args) {
   if (out.type.empty()) {
     out.type = out.url.empty() ? "stdio" : "http";
   }
-  if (out.type != "stdio" && out.type != "http" && out.type != "streamable-http") {
-    out.error = "Invalid MCP server type \"" + out.type + "\". Valid values: stdio, http, streamable-http";
+  if (out.type != "stdio" && out.type != "sse" && out.type != "http" && out.type != "streamable-http") {
+    out.error = "Invalid MCP server type \"" + out.type + "\". Valid values: stdio, sse, http, streamable-http";
     return out;
   }
   if (out.type == "stdio" && out.command.empty()) {
     out.error = "stdio MCP server requires --command or -- <cmd>";
     return out;
   }
-  if ((out.type == "http" || out.type == "streamable-http") && out.url.empty()) {
+  if ((out.type == "sse" || out.type == "http" || out.type == "streamable-http") && out.url.empty()) {
     out.error = out.type + " MCP server requires --url";
     return out;
   }

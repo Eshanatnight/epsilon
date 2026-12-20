@@ -302,9 +302,43 @@ bool keybindings_match(const KeybindingMap& kb, const std::string& action_id, co
   return std::find(it->second.begin(), it->second.end(), norm) != it->second.end();
 }
 
-static std::vector<Skill> discover_skills(const std::filesystem::path& agent_dir, const std::string& cwd, const std::vector<std::string>& extra) {
+std::vector<Skill> load_skills_from_dir(const std::filesystem::path& dir, const std::string& source) {
+  std::vector<Skill> out;
+  std::error_code ec;
+  if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec)) return out;
+  for (auto it = std::filesystem::recursive_directory_iterator(dir, std::filesystem::directory_options::skip_permission_denied, ec);
+       it != std::filesystem::recursive_directory_iterator(); ++it) {
+    if (it->is_regular_file(ec) && it->path().filename() == "SKILL.md") {
+      std::ifstream ifs(it->path());
+      if (!ifs) continue;
+      std::ostringstream oss;
+      oss << ifs.rdbuf();
+      const auto fm = parse_frontmatter(oss.str());
+      Skill sk;
+      sk.path = it->path().string();
+      sk.base_dir = it->path().parent_path().string();
+      sk.body = fm.body;
+      sk.source = source;
+      sk.name = fm.meta.contains("name") ? fm.meta.at("name") : it->path().parent_path().filename().string();
+      sk.description = fm.meta.contains("description") ? fm.meta.at("description") : "";
+      if (fm.meta.contains("disable-model-invocation") && fm.meta.at("disable-model-invocation") == "true") {
+        sk.disable_model_invocation = true;
+      }
+      if (!sk.name.empty()) out.push_back(std::move(sk));
+    }
+  }
+  return out;
+}
+
+static std::vector<Skill> discover_skills(const std::filesystem::path& agent_dir, const std::string& cwd, const std::vector<std::string>& extra, bool trust_project) {
   std::vector<Skill> out;
   std::set<std::string> seen;
+  auto add_skill = [&](Skill sk) {
+    if (!sk.name.empty() && !seen.contains(sk.name)) {
+      seen.insert(sk.name);
+      out.push_back(std::move(sk));
+    }
+  };
   auto load_skill_file = [&](const std::filesystem::path& p, const std::string& source) {
     std::ifstream ifs(p);
     if (!ifs) return;
@@ -321,23 +355,17 @@ static std::vector<Skill> discover_skills(const std::filesystem::path& agent_dir
     if (fm.meta.contains("disable-model-invocation") && fm.meta.at("disable-model-invocation") == "true") {
       sk.disable_model_invocation = true;
     }
-    if (!sk.name.empty() && !seen.contains(sk.name)) {
-      seen.insert(sk.name);
-      out.push_back(std::move(sk));
-    }
+    add_skill(std::move(sk));
   };
   auto scan_dir = [&](const std::filesystem::path& dir, const std::string& source) {
-    std::error_code ec;
-    if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec)) return;
-    for (auto it = std::filesystem::recursive_directory_iterator(dir, std::filesystem::directory_options::skip_permission_denied, ec);
-         it != std::filesystem::recursive_directory_iterator(); ++it) {
-      if (it->is_regular_file(ec) && it->path().filename() == "SKILL.md") load_skill_file(it->path(), source);
-    }
+    for (auto& sk : load_skills_from_dir(dir, source)) add_skill(std::move(sk));
   };
   scan_dir(agent_dir / "skills", "user");
   scan_dir(home_dir() / ".agents" / "skills", "user");
-  scan_dir(std::filesystem::path(cwd) / ".epsilon" / "skills", "project");
-  scan_dir(std::filesystem::path(cwd) / ".agents" / "skills", "project");
+  if (trust_project) {
+    scan_dir(std::filesystem::path(cwd) / ".epsilon" / "skills", "project");
+    scan_dir(std::filesystem::path(cwd) / ".agents" / "skills", "project");
+  }
   for (const auto& p : extra) {
     const std::filesystem::path fp(expand_tilde(p));
     std::error_code ec;
@@ -347,7 +375,7 @@ static std::vector<Skill> discover_skills(const std::filesystem::path& agent_dir
   return out;
 }
 
-static std::vector<PromptTemplate> discover_templates(const std::filesystem::path& agent_dir, const std::string& cwd, const std::vector<std::string>& extra) {
+static std::vector<PromptTemplate> discover_templates(const std::filesystem::path& agent_dir, const std::string& cwd, const std::vector<std::string>& extra, bool trust_project) {
   std::vector<PromptTemplate> out;
   std::set<std::string> seen;
   auto load_tpl = [&](const std::filesystem::path& p, const std::string& source) {
@@ -382,7 +410,9 @@ static std::vector<PromptTemplate> discover_templates(const std::filesystem::pat
     }
   };
   scan_dir(agent_dir / "prompts", "user");
-  scan_dir(std::filesystem::path(cwd) / ".epsilon" / "prompts", "project");
+  if (trust_project) {
+    scan_dir(std::filesystem::path(cwd) / ".epsilon" / "prompts", "project");
+  }
   for (const auto& p : extra) {
     const std::filesystem::path fp(expand_tilde(p));
     std::error_code ec;
@@ -392,7 +422,7 @@ static std::vector<PromptTemplate> discover_templates(const std::filesystem::pat
   return out;
 }
 
-static std::vector<Theme> discover_themes(const std::filesystem::path& agent_dir, const std::string& cwd, const std::vector<std::string>& extra) {
+static std::vector<Theme> discover_themes(const std::filesystem::path& agent_dir, const std::string& cwd, const std::vector<std::string>& extra, bool trust_project) {
   std::vector<Theme> out = {theme_builtin_dark(), theme_builtin_light(), theme_builtin_system()};
   auto load_theme_file = [&](const std::filesystem::path& p) {
     if (p.extension() != ".json") return;
@@ -424,7 +454,9 @@ static std::vector<Theme> discover_themes(const std::filesystem::path& agent_dir
     }
   };
   scan_dir(agent_dir / "themes");
-  scan_dir(std::filesystem::path(cwd) / ".epsilon" / "themes");
+  if (trust_project) {
+    scan_dir(std::filesystem::path(cwd) / ".epsilon" / "themes");
+  }
   for (const auto& p : extra) load_theme_file(expand_tilde(p));
   return out;
 }
@@ -452,9 +484,9 @@ ExtState ext_load(const std::filesystem::path& agent_dir, const std::string& cwd
   st.cwd = cwd;
   st.active_theme = theme_builtin_dark();
   st.keybindings = keybindings_load(agent_dir);
-  if (opts.load_skills) st.skills = discover_skills(agent_dir, cwd, opts.extra_skills);
-  if (opts.load_templates) st.templates = discover_templates(agent_dir, cwd, opts.extra_templates);
-  if (opts.load_themes) st.themes = discover_themes(agent_dir, cwd, opts.extra_themes);
+  if (opts.load_skills) st.skills = discover_skills(agent_dir, cwd, opts.extra_skills, opts.trust_project);
+  if (opts.load_templates) st.templates = discover_templates(agent_dir, cwd, opts.extra_templates, opts.trust_project);
+  if (opts.load_themes) st.themes = discover_themes(agent_dir, cwd, opts.extra_themes, opts.trust_project);
   if (opts.load_context_files) st.context_files = discover_context_files(agent_dir, cwd);
 
   if (!opts.use_theme.empty()) {

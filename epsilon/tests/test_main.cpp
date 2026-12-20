@@ -7,10 +7,13 @@
 #include "core/compaction.hpp"
 #include "core/extensibility.hpp"
 #include "core/json_util.hpp"
+#include "core/mcp.hpp"
 #include "core/models.hpp"
+#include "core/plugins.hpp"
 #include "core/providers.hpp"
 #include "core/session.hpp"
 #include "core/tools.hpp"
+#include "core/trust.hpp"
 #include "core/truncate.hpp"
 #include "tui/render.hpp"
 
@@ -532,4 +535,195 @@ TEST_CASE("CLI @image MIME type detection") {
   CHECK(detect_image_mime_type("a.webp") == "image/webp");
   CHECK(detect_image_mime_type("a.bmp") == "image/bmp");
   CHECK_FALSE(detect_image_mime_type("a.txt").has_value());
+}
+
+TEST_CASE("MCP config persistence, sse type parsing, and cpp-mcp stdio failure handling") {
+  TempDir tmp;
+  const auto sse_add = parse_mcp_add_args({"events", "--type", "sse", "--url", "http://localhost:8080/sse"});
+  CHECK_FALSE(sse_add.error.has_value());
+  CHECK(sse_add.type == "sse");
+  CHECK(sse_add.url == "http://localhost:8080/sse");
+
+  McpState st = mcp_load(tmp.path, tmp.path.string());
+  McpServerConfig cfg;
+  cfg.name = "missing-stdio";
+  cfg.type = "stdio";
+  cfg.command = "/nonexistent-mcp-binary-12345";
+  st = mcp_add_server(std::move(st), std::move(cfg));
+  REQUIRE(st.servers.contains("missing-stdio"));
+  CHECK_FALSE(st.servers.at("missing-stdio").connected);
+  CHECK_FALSE(st.servers.at("missing-stdio").last_error.empty());
+
+  const McpState reloaded = mcp_load(tmp.path, tmp.path.string());
+  REQUIRE(reloaded.servers.contains("missing-stdio"));
+  CHECK(reloaded.servers.at("missing-stdio").config.type == "stdio");
+  CHECK(reloaded.servers.at("missing-stdio").config.command == "/nonexistent-mcp-binary-12345");
+}
+
+TEST_CASE("Agent Plugins: manifest, skills, mcp.json ${PLUGIN_ROOT}, and portable hooks") {
+  TempDir tmp;
+  const std::filesystem::path agent_dir = tmp.path / "agent";
+  const std::filesystem::path cwd = tmp.path / "project";
+  const std::filesystem::path pl_dir = cwd / ".epsilon" / "plugins" / "demo-plugin";
+  std::filesystem::create_directories(pl_dir / "skills" / "plugin-skill");
+
+  {
+    std::ofstream ofs(pl_dir / "plugin.json");
+    ofs << R"({"name":"demo-plugin","displayName":"Demo Plugin","version":"1.1.0"})";
+  }
+  {
+    std::ofstream ofs(pl_dir / "skills" / "plugin-skill" / "SKILL.md");
+    ofs << "---\nname: plugin-skill\ndescription: Skill from plugin\n---\nUse plugin workflow.\n";
+  }
+  {
+    std::ofstream ofs(pl_dir / "mcp.json");
+    ofs << R"({"mcpServers":{"demo-srv":{"type":"stdio","command":"node","args":["${PLUGIN_ROOT}/srv.js"],"env":{"ROOT":"${PLUGIN_ROOT}"}}}})";
+  }
+  {
+    std::ofstream ofs(pl_dir / "hooks.json");
+    ofs << R"({
+      "hooks": {
+        "UserPromptSubmit": [
+          {"command": "printf '{\"additionalContext\":\"plugin context\"}'"}
+        ],
+        "PreToolUse": [
+          {"matcher": "bash", "command": "printf '{\"decision\":\"block\",\"reason\":\"bash blocked by plugin\"}'"}
+        ]
+      }
+    })";
+  }
+
+  const PluginState plugins = plugins_discover(agent_dir, cwd.string());
+  REQUIRE(plugins.plugins.size() == 1);
+  const auto& pl = plugins.plugins[0];
+  CHECK(pl.name == "demo-plugin");
+  CHECK(pl.version == "1.1.0");
+  REQUIRE(pl.skills.size() == 1);
+  CHECK(pl.skills[0].name == "plugin-skill");
+  CHECK(pl.skills[0].source == "plugin:demo-plugin");
+
+  REQUIRE(pl.mcp_servers.contains("demo-srv"));
+  const auto& srv = pl.mcp_servers.at("demo-srv");
+  REQUIRE(srv.args.size() == 1);
+  CHECK(srv.args[0].find(pl.root_dir.string() + "/srv.js") == 0);
+  CHECK(srv.env.at("ROOT") == pl.root_dir.string());
+
+  const ExtState ext = plugins_merge_ext(ext_load(agent_dir, cwd.string()), plugins, true);
+  CHECK(std::any_of(ext.skills.begin(), ext.skills.end(), [](const Skill& s) { return s.name == "plugin-skill"; }));
+
+  const McpState mcp = plugins_merge_mcp(mcp_load(agent_dir, cwd.string()), plugins);
+  CHECK(mcp.servers.contains("demo-srv"));
+
+  const auto prompt_hook = plugins_run_hooks(plugins, "UserPromptSubmit", {{"event", "UserPromptSubmit"}}, cwd.string());
+  CHECK_FALSE(prompt_hook.blocked);
+  CHECK(prompt_hook.additional_context == "plugin context");
+
+  const auto bash_hook = plugins_run_hooks(plugins, "PreToolUse", {{"event", "PreToolUse"}, {"toolName", "bash"}}, cwd.string());
+  CHECK(bash_hook.blocked);
+  CHECK(bash_hook.reason == "bash blocked by plugin");
+
+  const auto read_hook = plugins_run_hooks(plugins, "PreToolUse", {{"event", "PreToolUse"}, {"toolName", "read"}}, cwd.string());
+  CHECK_FALSE(read_hook.blocked);
+
+  const auto cli_opts = parse_cli_args({"--plugin", pl_dir.string(), "--no-plugins"}, agent_dir);
+  CHECK_FALSE(cli_opts.error.has_value());
+  CHECK(cli_opts.extra_plugins == std::vector<std::string>{pl_dir.string()});
+  CHECK(cli_opts.no_plugins);
+}
+
+TEST_CASE("Project Trust Gating: store, resource gating, CLI flags, and Trust UI") {
+  TempDir tmp;
+  const std::filesystem::path agent_dir = tmp.path / "agent";
+  const std::filesystem::path parent_dir = tmp.path / "workspace";
+  const std::filesystem::path proj_dir = parent_dir / "repo";
+  std::filesystem::create_directories(proj_dir / ".epsilon" / "skills" / "proj-skill");
+  std::filesystem::create_directories(proj_dir / ".epsilon" / "plugins" / "proj-plugin");
+
+  {
+    std::ofstream ofs(proj_dir / ".epsilon" / "skills" / "proj-skill" / "SKILL.md");
+    ofs << "---\nname: proj-skill\ndescription: Project skill\n---\nBody\n";
+  }
+  {
+    std::ofstream ofs(proj_dir / ".epsilon" / "mcp.json");
+    ofs << R"({"mcpServers":{"proj-mcp":{"type":"stdio","command":"echo"}}})";
+  }
+  {
+    std::ofstream ofs(proj_dir / ".epsilon" / "plugins" / "proj-plugin" / "plugin.json");
+    ofs << R"({"name":"proj-plugin"})";
+  }
+
+  CHECK(has_trust_requiring_project_resources(proj_dir.string()));
+
+  // Untrusted: project skills, mcp.json, and plugins are ignored
+  {
+    const ExtState ext_untrusted = ext_load(agent_dir, proj_dir.string(), {.trust_project = false});
+    CHECK(ext_untrusted.skills.empty());
+    const McpState mcp_untrusted = mcp_load(agent_dir, proj_dir.string(), false);
+    CHECK_FALSE(mcp_untrusted.servers.contains("proj-mcp"));
+    const PluginState pl_untrusted = plugins_discover(agent_dir, proj_dir.string(), {}, false);
+    CHECK(pl_untrusted.plugins.empty());
+  }
+
+  // Trusted: project resources are loaded
+  {
+    const ExtState ext_trusted = ext_load(agent_dir, proj_dir.string(), {.trust_project = true});
+    CHECK(std::any_of(ext_trusted.skills.begin(), ext_trusted.skills.end(), [](const Skill& s) { return s.name == "proj-skill"; }));
+    const McpState mcp_trusted = mcp_load(agent_dir, proj_dir.string(), true);
+    CHECK(mcp_trusted.servers.contains("proj-mcp"));
+    const PluginState pl_trusted = plugins_discover(agent_dir, proj_dir.string(), {}, true);
+    CHECK(pl_trusted.plugins.size() == 1);
+  }
+
+  // Store persistence, parent inheritance, and defaultProjectTrust setting
+  ProjectTrustStore store(agent_dir);
+  CHECK_FALSE(store.get(proj_dir.string()).has_value());
+  store.set(proj_dir.string(), false);
+  CHECK(store.get(proj_dir.string()) == false);
+
+  const auto opts_parent = get_project_trust_options(proj_dir.string(), false);
+  REQUIRE(opts_parent.size() == 3);
+  store.set_many(opts_parent[1].updates); // Trust parent folder + clear child override
+  const auto inherited = store.get_entry(proj_dir.string());
+  REQUIRE(inherited.has_value());
+  CHECK(inherited->decision == true);
+  CHECK(inherited->path == opts_parent[1].saved_path);
+
+  std::filesystem::create_directories(agent_dir);
+  {
+    std::ofstream ofs(agent_dir / "settings.json");
+    ofs << R"({"defaultProjectTrust":"never"})";
+  }
+  CHECK(load_default_project_trust(agent_dir) == DefaultProjectTrust::Never);
+
+  // CLI --approve / --no-approve
+  {
+    const auto a1 = parse_cli_args({"-a"}, agent_dir);
+    CHECK_FALSE(a1.error.has_value());
+    CHECK(a1.project_trust_override == true);
+    const auto a2 = parse_cli_args({"--no-approve"}, agent_dir);
+    CHECK_FALSE(a2.error.has_value());
+    CHECK(a2.project_trust_override == false);
+  }
+
+  // Trust UI rendering matching pi
+  {
+    const Theme dark = theme_builtin_dark();
+    const std::string sel_ui = render_element_to_string(
+        render_trust_selector(proj_dir.string(), inherited, true, opts_parent, 1, dark),
+        100, 18);
+    CHECK(sel_ui.find("Project trust") != std::string::npos);
+    CHECK(sel_ui.find("Saved decision: trusted (inherited from") != std::string::npos);
+    CHECK(sel_ui.find("Current session: trusted") != std::string::npos);
+    CHECK(sel_ui.find("✓ ") != std::string::npos);
+    CHECK(sel_ui.find("→ ") != std::string::npos);
+    CHECK(sel_ui.find("↑↓ navigate  Enter save  Esc cancel") != std::string::npos);
+
+    const auto prompt_opts = get_project_trust_options(proj_dir.string(), true);
+    const std::string prompt_ui = render_element_to_string(
+        render_trust_prompt(proj_dir.string(), prompt_opts, 0, dark),
+        100, 18);
+    CHECK(prompt_ui.find("Trust project folder?") != std::string::npos);
+    CHECK(prompt_ui.find("Trust (this session only)") != std::string::npos);
+    CHECK(prompt_ui.find("Do not trust (this session only)") != std::string::npos);
+  }
 }

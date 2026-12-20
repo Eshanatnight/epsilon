@@ -5,6 +5,7 @@
 #include "core/compaction.hpp"
 #include "core/extensibility.hpp"
 #include "core/mcp.hpp"
+#include "core/plugins.hpp"
 #include "core/models.hpp"
 #include "core/providers.hpp"
 #include "core/session.hpp"
@@ -29,6 +30,7 @@ struct AgentConfig {
   bool auto_compaction = true;
   bool auto_retry = true;
   int max_retries = 3;
+  bool project_trusted = true;
   bool use_acp = false;
   std::string acp_command = "agy";
   std::vector<std::string> acp_args = {"acp", "--stdio"};
@@ -49,6 +51,7 @@ struct AgentContext {
   std::shared_ptr<std::mutex> mcp_mutex = std::make_shared<std::mutex>();
   McpState mcp;
   ExtState ext;
+  PluginState plugins;
   AcpState acp;
 
   Model model;

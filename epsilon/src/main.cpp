@@ -5,8 +5,10 @@
 #include "core/json_util.hpp"
 #include "core/mcp.hpp"
 #include "core/models.hpp"
+#include "core/plugins.hpp"
 #include "core/session.hpp"
 #include "core/tools.hpp"
+#include "core/trust.hpp"
 #include "modes/modes.hpp"
 #include "tui/tui.hpp"
 
@@ -52,6 +54,8 @@ Options:
 
   --skill <path>              Additional skill path (repeatable)
   -ns, --no-skills            Disable skill discovery
+  --plugin <path>             Additional Agent Plugin path (repeatable)
+  --no-plugins                Disable Agent Plugin discovery
   --prompt-template <path>    Additional prompt template path (repeatable)
   -np, --no-prompt-templates  Disable prompt template discovery
   --theme <path>              Additional theme JSON path (repeatable)
@@ -61,6 +65,8 @@ Options:
   --system-prompt <text|path> Override system prompt
   --append-system-prompt <t>  Append to system prompt (repeatable)
   --tui-mode <fullscreen|regular>
+  -a, --approve               Trust project-local resources for this session
+  -na, --no-approve           Do not trust project-local resources
   --offline                   Disable network startup connections
   --verbose                   Enable verbose startup logging
   -p, --print                 Print final response and exit
@@ -208,7 +214,7 @@ int main(int argc, char* argv[]) {
   const bool no_tools = opts.no_tools;
   const bool no_mcp = opts.no_mcp;
 
-  const ExtOptions& ext_opts = opts.ext_opts;
+  ExtOptions ext_opts = opts.ext_opts;
   const std::string custom_sys_prompt = opts.system_prompt_arg ? read_text_or_file(*opts.system_prompt_arg) : "";
   std::vector<std::string> append_sys_prompts;
   append_sys_prompts.reserve(opts.append_system_prompt_args.size());
@@ -254,17 +260,52 @@ int main(int argc, char* argv[]) {
   }
   if (opt_name) session = session_append_session_info(std::move(session), *opt_name);
 
+  const bool stdin_tty = ::isatty(STDIN_FILENO) != 0;
+  const bool stdout_tty = ::isatty(STDOUT_FILENO) != 0;
+  const ExecutionMode mode = resolve_execution_mode(opts, stdin_tty, stdout_tty);
+  if (opts.resume && mode != ExecutionMode::Interactive) {
+    std::cerr << "Error: --resume requires interactive mode\n";
+    return 1;
+  }
+
+  ProjectTrustStore trust_store(agent_dir);
+  bool project_trusted = true;
+  if (opts.project_trust_override.has_value()) {
+    project_trusted = *opts.project_trust_override;
+  } else if (!has_trust_requiring_project_resources(cwd)) {
+    project_trusted = trust_store.get(cwd).value_or(true);
+  } else if (const auto saved_trust = trust_store.get(cwd)) {
+    project_trusted = *saved_trust;
+  } else {
+    switch (load_default_project_trust(agent_dir)) {
+      case DefaultProjectTrust::Always: project_trusted = true; break;
+      case DefaultProjectTrust::Never: project_trusted = false; break;
+      case DefaultProjectTrust::Ask:
+        project_trusted = (mode == ExecutionMode::Interactive) ? run_project_trust_prompt(cwd, trust_store, tui_mode) : false;
+        break;
+    }
+  }
+  ext_opts.trust_project = project_trusted;
+
   const bool is_offline = opts.offline || (std::getenv("PI_OFFLINE") != nullptr && std::string(std::getenv("PI_OFFLINE")) == "1");
-  McpState mcp = mcp_load(agent_dir, cwd);
+  PluginState plugins;
+  if (!opts.no_plugins) plugins = plugins_discover(agent_dir, cwd, opts.extra_plugins, project_trusted);
+
+  McpState mcp = mcp_load(agent_dir, cwd, project_trusted);
+  if (!opts.no_plugins) mcp = plugins_merge_mcp(std::move(mcp), plugins);
   if (!no_mcp && !no_tools && !is_offline) mcp = mcp_connect_all(std::move(mcp));
+
+  ExtState ext = ext_load(agent_dir, cwd, ext_opts);
+  if (!opts.no_plugins) ext = plugins_merge_ext(std::move(ext), plugins, ext_opts.load_skills);
+
   if (opts.verbose) {
     std::cerr << "[verbose] agent_dir=" << agent_dir.string()
               << " session=" << session.header.id
+              << " trusted=" << (project_trusted ? "true" : "false")
               << " offline=" << (is_offline ? "true" : "false")
+              << " plugins=" << plugins.plugins.size()
               << " mcp_servers=" << mcp.servers.size() << "\n";
   }
-
-  ExtState ext = ext_load(agent_dir, cwd, ext_opts);
   if (!opt_scoped_models.empty()) models = models_set_scoped(std::move(models), opt_scoped_models);
 
   AgentConfig acfg;
@@ -274,9 +315,14 @@ int main(int argc, char* argv[]) {
   acfg.excluded_tools = excluded_tools;
   acfg.custom_system_prompt = custom_sys_prompt;
   acfg.append_system_prompts = append_sys_prompts;
+  acfg.project_trusted = project_trusted;
   acfg.use_acp = opt_use_acp;
 
   auto agent = agent_create(std::move(acfg), std::move(auth), std::move(models), std::move(session), std::move(mcp), std::move(ext));
+  agent->plugins = std::move(plugins);
+  plugins_run_hooks(agent->plugins, "SessionStart",
+      {{"event", "SessionStart"}, {"sessionId", agent->session.header.id}, {"cwd", cwd}},
+      cwd);
 
   if (opt_model) {
     const std::string pat = opt_provider ? (*opt_provider + "/" + *opt_model) : *opt_model;
@@ -291,14 +337,6 @@ int main(int argc, char* argv[]) {
   if (opt_thinking) agent_set_thinking_level(*agent, *opt_thinking);
   if (opt_api_key) agent->auth = auth_set_runtime_key(std::move(agent->auth), agent->model.provider, *opt_api_key);
 
-  const bool stdin_tty = ::isatty(STDIN_FILENO) != 0;
-  const bool stdout_tty = ::isatty(STDOUT_FILENO) != 0;
-  const ExecutionMode mode = resolve_execution_mode(opts, stdin_tty, stdout_tty);
-
-  if (opts.resume && mode != ExecutionMode::Interactive) {
-    std::cerr << "Error: --resume requires interactive mode\n";
-    return 1;
-  }
   if (mode == ExecutionMode::Rpc) return run_rpc_mode(*agent);
 
   std::string initial_prompt;

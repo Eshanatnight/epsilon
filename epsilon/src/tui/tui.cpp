@@ -144,6 +144,12 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   std::string login_provider;
   std::string login_key;
 
+  // Interactive /trust selector state
+  bool trust_active = false;
+  std::vector<ProjectTrustOption> trust_options;
+  std::optional<ProjectTrustStoreEntry> trust_saved_decision;
+  int trust_selected = 0;
+
   auto filter_picker_items = [&]() {
     const std::string q = to_lower_str(trim_str(picker_query));
     picker_filtered_items.clear();
@@ -221,6 +227,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           {"/mcp", "Manage MCP servers"},
           {"/skills", "Pick a skill"},
           {"/hotkeys", "Show keybindings"},
+          {"/trust", "Manage project trust for this directory"},
           {"/reload", "Reload config, skills, themes, MCP"},
           {"/help", "Show available commands"},
           {"/quit", "Exit epsilon"},
@@ -855,8 +862,25 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       }
       return false;
     }
+    if (cmd == "/trust") {
+      ProjectTrustStore store(agent.config.agent_dir);
+      trust_saved_decision = store.get_entry(agent.config.cwd);
+      trust_options = get_project_trust_options(agent.config.cwd, false);
+      trust_selected = 0;
+      for (int i = 0; i < static_cast<int>(trust_options.size()); ++i) {
+        const auto& opt = trust_options[static_cast<size_t>(i)];
+        if (opt.saved_path.has_value() && trust_saved_decision.has_value() &&
+            trust_saved_decision->decision == opt.trusted &&
+            trust_saved_decision->path == *opt.saved_path) {
+          trust_selected = i;
+          break;
+        }
+      }
+      trust_active = true;
+      return false;
+    }
     if (cmd == "/help") {
-      add_system_msg("Commands: /new /resume /name /fork /clone /import /export /share /tree /compact /login /logout /model /scoped-models /thinking /theme /mcp /skills /skill:name /hotkeys /reload /quit");
+      add_system_msg("Commands: /new /resume /name /fork /clone /import /export /share /tree /compact /login /logout /model /scoped-models /thinking /theme /mcp /skills /skill:name /hotkeys /trust /reload /quit");
       return false;
     }
 
@@ -957,6 +981,17 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       return ftxui::vbox({transcript_view, login_el, footer});
     }
 
+    if (trust_active) {
+      auto trust_el = render_trust_selector(
+          agent.config.cwd,
+          trust_saved_decision,
+          agent.config.project_trusted,
+          trust_options,
+          trust_selected,
+          theme);
+      return ftxui::vbox({transcript_view, trust_el, footer});
+    }
+
     if (picker_active) {
       PickerView pv;
       pv.title = picker_title;
@@ -1018,6 +1053,33 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         return true;
       }
       return login_key_input->OnEvent(ev);
+    }
+
+    if (trust_active) {
+      if (ev == ftxui::Event::Escape) { trust_active = false; return true; }
+      if (ev == ftxui::Event::ArrowUp || ev == ftxui::Event::Character('k')) {
+        if (!trust_options.empty()) {
+          trust_selected = std::max(0, trust_selected - 1);
+        }
+        return true;
+      }
+      if (ev == ftxui::Event::ArrowDown || ev == ftxui::Event::Character('j')) {
+        if (!trust_options.empty()) {
+          trust_selected = std::min(static_cast<int>(trust_options.size()) - 1, trust_selected + 1);
+        }
+        return true;
+      }
+      if (ev == ftxui::Event::Return) {
+        if (trust_selected >= 0 && trust_selected < static_cast<int>(trust_options.size())) {
+          const auto& sel = trust_options[static_cast<size_t>(trust_selected)];
+          ProjectTrustStore store(agent.config.agent_dir);
+          store.set_many(sel.updates);
+          add_system_msg(std::string("Saved trust decision: ") + (sel.trusted ? "trusted" : "untrusted") + ". Restart epsilon for this to take effect.");
+        }
+        trust_active = false;
+        return true;
+      }
+      return true;
     }
 
     if (picker_active) {
@@ -1345,6 +1407,10 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     return handled;
   });
 
+  if (!agent.config.project_trusted && has_trust_requiring_project_resources(agent.config.cwd)) {
+    add_system_msg("This project is not trusted. Project .epsilon resources are ignored. Use /trust to save a trust decision, then restart epsilon.", true);
+  }
+
   if (opts.open_resume_picker) {
     handle_slash_command("/resume");
   }
@@ -1355,4 +1421,48 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   agent_abort(agent);
   if (agent_thread.joinable()) agent_thread.join();
   return 0;
+}
+
+bool run_project_trust_prompt(const std::string& cwd, ProjectTrustStore& store, TuiMode mode) {
+  auto screen = (mode == TuiMode::Fullscreen)
+      ? ftxui::ScreenInteractive::Fullscreen()
+      : ftxui::ScreenInteractive::FitComponent();
+
+  const std::vector<ProjectTrustOption> options = get_project_trust_options(cwd, true);
+  const Theme theme = theme_builtin_dark();
+  int selected = 0;
+  bool trusted = false;
+
+  auto renderer = ftxui::Renderer([&]() {
+    return render_trust_prompt(cwd, options, selected, theme);
+  });
+
+  auto app = ftxui::CatchEvent(renderer, [&](ftxui::Event ev) {
+    if (ev == ftxui::Event::Escape || ev == ftxui::Event::Character('\x03')) {
+      trusted = false;
+      screen.ExitLoopClosure()();
+      return true;
+    }
+    if (ev == ftxui::Event::ArrowUp || ev == ftxui::Event::Character('k')) {
+      selected = std::max(0, selected - 1);
+      return true;
+    }
+    if (ev == ftxui::Event::ArrowDown || ev == ftxui::Event::Character('j')) {
+      selected = std::min(static_cast<int>(options.size()) - 1, selected + 1);
+      return true;
+    }
+    if (ev == ftxui::Event::Return) {
+      if (selected >= 0 && selected < static_cast<int>(options.size())) {
+        const auto& opt = options[static_cast<size_t>(selected)];
+        if (!opt.updates.empty()) store.set_many(opt.updates);
+        trusted = opt.trusted;
+      }
+      screen.ExitLoopClosure()();
+      return true;
+    }
+    return false;
+  });
+
+  screen.Loop(app);
+  return trusted;
 }
