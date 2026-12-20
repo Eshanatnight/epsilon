@@ -75,6 +75,61 @@ static std::string format_read_range_from_args(const nlohmann::json& args) {
   return ":" + std::to_string(start) + "-" + std::to_string(end);
 }
 
+static void populate_tool_call_item(
+    TranscriptItem& ti,
+    const std::string& tname,
+    const nlohmann::json& args,
+    const std::string& cwd) {
+  ti.tool_name = tname;
+  if (!args.is_object()) return;
+
+  if (tname == "read") {
+    const std::string raw_p = args.value("path", args.value("file_path", ""));
+    ti.tool_arg = shorten_path_for_tool(raw_p, cwd);
+    ti.tool_range = format_read_range_from_args(args);
+  } else if (tname == "edit") {
+    const std::string raw_p = args.value("path", args.value("file_path", ""));
+    ti.tool_arg = shorten_path_for_tool(raw_p, cwd);
+  } else if (tname == "write") {
+    const std::string raw_p = args.value("path", args.value("file_path", ""));
+    ti.tool_arg = shorten_path_for_tool(raw_p, cwd);
+    if (args.contains("content") && args["content"].is_string()) {
+      ti.text = args["content"].get<std::string>();
+    }
+  } else if (tname == "ls") {
+    const std::string raw_p = args.value("path", "");
+    ti.tool_arg = raw_p.empty() ? "." : shorten_path_for_tool(raw_p, cwd);
+    if (args.contains("limit") && args["limit"].is_number_integer()) {
+      ti.tool_range = " (limit " + std::to_string(args["limit"].get<std::int64_t>()) + ")";
+    }
+  } else if (tname == "find") {
+    ti.tool_arg = args.value("pattern", "");
+    const std::string raw_p = args.value("path", "");
+    const std::string path_disp = raw_p.empty() ? "." : shorten_path_for_tool(raw_p, cwd);
+    ti.tool_range = " in " + path_disp;
+    if (args.contains("limit") && args["limit"].is_number_integer()) {
+      ti.tool_range += " (limit " + std::to_string(args["limit"].get<std::int64_t>()) + ")";
+    }
+  } else if (tname == "grep") {
+    ti.tool_arg = args.value("pattern", "");
+    const std::string raw_p = args.value("path", "");
+    const std::string path_disp = raw_p.empty() ? "." : shorten_path_for_tool(raw_p, cwd);
+    ti.tool_range = " in " + path_disp;
+    if (args.contains("glob") && args["glob"].is_string() && !args["glob"].get<std::string>().empty()) {
+      ti.tool_range += " (" + args["glob"].get<std::string>() + ")";
+    }
+    if (args.contains("limit") && args["limit"].is_number_integer()) {
+      ti.tool_range += " limit " + std::to_string(args["limit"].get<std::int64_t>());
+    }
+  } else if (tname == "bash") {
+    ti.tool_arg = args.value("command", "");
+  } else if (args.contains("path") && args["path"].is_string()) {
+    ti.tool_arg = shorten_path_for_tool(args["path"].get<std::string>(), cwd);
+  } else if (args.contains("pattern") && args["pattern"].is_string()) {
+    ti.tool_arg = args["pattern"].get<std::string>();
+  }
+}
+
 bool dispatch_input_event(const ftxui::Component& input, const ftxui::Event& ev, const KeybindingMap& kb) {
   const std::string key_spec = ftxui_event_to_key_spec(ev);
   if (!key_spec.empty() && keybindings_match(kb, "tui.editor.cursorWordLeft", key_spec)) {
@@ -282,12 +337,16 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
 
   {
     const auto ctx = session_build_context(agent.session);
+    std::unordered_map<std::string, std::pair<std::string, nlohmann::json>> tool_calls_by_id;
     for (const auto& m : ctx.messages) {
       if (m.role == "user") {
         transcript.push_back(TranscriptItem{.role = "user", .title = "You", .text = message_plain_text(m)});
       } else if (m.role == "assistant") {
         std::string think;
-        for (const auto& b : m.content) if (b.type == "thinking") think += b.thinking;
+        for (const auto& b : m.content) {
+          if (b.type == "thinking") think += b.thinking;
+          else if (b.type == "toolCall" && !b.id.empty()) tool_calls_by_id[b.id] = {b.name, b.arguments};
+        }
         transcript.push_back(TranscriptItem{
             .role = "assistant",
             .title = m.model.empty() ? "Assistant" : m.model,
@@ -299,8 +358,23 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         ti.role = "tool";
         ti.title = m.tool_name;
         ti.tool_name = m.tool_name;
-        ti.text = tool_result_plain_text({m.content, m.details, m.is_error});
         ti.is_error = m.is_error;
+        if (auto it = tool_calls_by_id.find(m.tool_call_id); it != tool_calls_by_id.end()) {
+          populate_tool_call_item(ti, m.tool_name, it->second.second, agent.config.cwd);
+        }
+        if (m.tool_name == "write" && !m.is_error && !ti.text.empty()) {
+          // Keep the written file content populated from toolCall args.
+        } else {
+          ti.text = tool_result_plain_text({m.content, m.details, m.is_error});
+        }
+        if (m.tool_name == "edit" && !m.is_error && m.details.is_object()) {
+          if (m.details.contains("diff") && m.details["diff"].is_string()) {
+            ti.text = m.details["diff"].get<std::string>();
+          }
+          if (m.details.contains("firstChangedLine") && m.details["firstChangedLine"].is_number_integer()) {
+            ti.tool_range = ":" + std::to_string(m.details["firstChangedLine"].get<int>());
+          }
+        }
         transcript.push_back(std::move(ti));
       } else if (m.role == "bashExecution") {
         TranscriptItem ti;
@@ -355,32 +429,14 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         }
       } else if (type == "tool_execution_start") {
         const std::string tname = ev.value("toolName", "");
-        std::string arg_disp;
-        std::string range_disp;
-        if (ev.contains("args") && ev["args"].is_object()) {
-          const auto& args = ev["args"];
-          if (tname == "read") {
-            const std::string raw_p = args.value("path", args.value("file_path", ""));
-            arg_disp = shorten_path_for_tool(raw_p, agent.config.cwd);
-            range_disp = format_read_range_from_args(args);
-          } else if (tname == "edit" || tname == "write") {
-            const std::string raw_p = args.value("path", args.value("file_path", ""));
-            arg_disp = shorten_path_for_tool(raw_p, agent.config.cwd);
-          } else if (tname == "bash") {
-            arg_disp = args.value("command", "");
-          } else if (args.contains("path")) {
-            arg_disp = shorten_path_for_tool(args["path"].get<std::string>(), agent.config.cwd);
-          } else if (args.contains("pattern")) {
-            arg_disp = args["pattern"].get<std::string>();
-          }
-        }
-        status_notice = tname + (arg_disp.empty() ? "" : (" " + arg_disp));
         TranscriptItem ti;
         ti.role = "tool";
-        ti.title = status_notice;
         ti.tool_name = tname;
-        ti.tool_arg = arg_disp;
-        ti.tool_range = range_disp;
+        if (ev.contains("args") && ev["args"].is_object()) {
+          populate_tool_call_item(ti, tname, ev["args"], agent.config.cwd);
+        }
+        status_notice = tname + (ti.tool_arg.empty() ? "" : (" " + ti.tool_arg));
+        ti.title = status_notice;
         ti.pending = true;
         ti.start_ms = now_ms();
         transcript.push_back(std::move(ti));
@@ -404,7 +460,9 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           }
         }
         if (!transcript.empty() && transcript.back().role == "tool" && transcript.back().pending) {
-          transcript.back().text = out_txt;
+          if (!(tname == "write" && !is_err && !transcript.back().text.empty())) {
+            transcript.back().text = out_txt;
+          }
           transcript.back().is_error = is_err;
           transcript.back().pending = false;
           if (transcript.back().start_ms > 0) {

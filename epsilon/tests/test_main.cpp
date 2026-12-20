@@ -228,8 +228,56 @@ TEST_CASE("TUI pure renderers match epsilon layout") {
     read_item.tool_name = "read";
     read_item.tool_arg = "src/main.cpp";
     read_item.tool_range = ":1-50";
+    read_item.text = "int main() {\n\treturn 0;\n}";
     const std::string read_out = render_element_to_string(render_tool_execution(read_item, dark, false), 80, 6);
     CHECK(read_out.find("read src/main.cpp:1-50") != std::string::npos);
+    CHECK(read_out.find("int main()") == std::string::npos);
+
+    const std::string read_expanded = render_element_to_string(render_tool_execution(read_item, dark, true), 80, 8);
+    CHECK(read_expanded.find("int main()") != std::string::npos);
+    CHECK(read_expanded.find("   return 0;") != std::string::npos);
+
+    TranscriptItem read_err = read_item;
+    read_err.is_error = true;
+    read_err.text = "ENOENT: no such file";
+    const std::string read_err_out = render_element_to_string(render_tool_execution(read_err, dark, false), 80, 6);
+    CHECK(read_err_out.find("ENOENT: no such file") != std::string::npos);
+  }
+
+  SUBCASE("File IO rendering: write preview, full edit diff, ls/find/grep limits") {
+    TranscriptItem write_item;
+    write_item.role = "tool";
+    write_item.tool_name = "write";
+    write_item.tool_arg = "src/demo.cpp";
+    write_item.text = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n";
+    const std::string write_collapsed = render_element_to_string(render_tool_execution(write_item, dark, false), 80, 18);
+    CHECK(write_collapsed.find("write src/demo.cpp") != std::string::npos);
+    CHECK(write_collapsed.find("l10") != std::string::npos);
+    CHECK(write_collapsed.find("l11") == std::string::npos);
+    CHECK(write_collapsed.find("2 more lines, 12 total") != std::string::npos);
+
+    TranscriptItem edit_item;
+    edit_item.role = "tool";
+    edit_item.tool_name = "edit";
+    edit_item.tool_arg = "src/demo.cpp";
+    edit_item.text = "@@ -1,12 +1,12 @@\n-old1\n+new1\n c1\n c2\n c3\n c4\n c5\n c6\n c7\n c8\n c9\n c10\n c11";
+    const std::string edit_collapsed = render_element_to_string(render_tool_execution(edit_item, dark, false), 80, 22);
+    CHECK(edit_collapsed.find("c11") != std::string::npos);
+    CHECK(edit_collapsed.find("more lines") == std::string::npos);
+
+    TranscriptItem grep_item;
+    grep_item.role = "tool";
+    grep_item.tool_name = "grep";
+    grep_item.tool_arg = "foo";
+    grep_item.tool_range = " in src";
+    std::string grep_lines;
+    for (int i = 1; i <= 18; ++i) grep_lines += "m" + std::to_string(i) + "\n";
+    grep_item.text = grep_lines;
+    const std::string grep_collapsed = render_element_to_string(render_tool_execution(grep_item, dark, false), 80, 24);
+    CHECK(grep_collapsed.find("grep /foo/ in src") != std::string::npos);
+    CHECK(grep_collapsed.find("m15") != std::string::npos);
+    CHECK(grep_collapsed.find("m16") == std::string::npos);
+    CHECK(grep_collapsed.find("3 more lines") != std::string::npos);
   }
 
   SUBCASE("Editor working spinner in top border and footer") {

@@ -56,8 +56,27 @@ std::size_t count_heading_hashes(std::string_view line) {
   return 0;
 }
 
+std::string replace_tabs(std::string_view text) {
+  std::string out;
+  out.reserve(text.size());
+  for (char c : text) {
+    if (c == '\r') continue;
+    if (c == '\t') out.append("   ");
+    else out.push_back(c);
+  }
+  return out;
+}
+
+void trim_trailing_empty_lines(std::vector<std::string>& lines) {
+  while (!lines.empty() && lines.back().empty()) {
+    lines.pop_back();
+  }
+}
+
 ftxui::Element render_tool_title_line(const TranscriptItem& item, const Theme& theme) {
   const auto title_col = to_ftxui_color(theme, "toolTitle");
+  const auto accent_col = to_ftxui_color(theme, "accent");
+  const auto output_col = to_ftxui_color(theme, "toolOutput");
   const auto muted_col = to_ftxui_color(theme, "muted");
   const auto warn_col = to_ftxui_color(theme, "warning");
 
@@ -68,9 +87,12 @@ ftxui::Element render_tool_title_line(const TranscriptItem& item, const Theme& t
   if (item.tool_name == "read") {
     ftxui::Elements parts = {
         ftxui::text("read") | ftxui::bold | ftxui::color(title_col),
+        ftxui::text(" "),
     };
     if (!item.tool_arg.empty()) {
-      parts.push_back(ftxui::text(" " + item.tool_arg) | ftxui::color(title_col));
+      parts.push_back(ftxui::text(item.tool_arg) | ftxui::color(accent_col));
+    } else {
+      parts.push_back(ftxui::text("...") | ftxui::color(output_col));
     }
     if (!item.tool_range.empty()) {
       parts.push_back(ftxui::text(item.tool_range) | ftxui::color(warn_col));
@@ -80,12 +102,40 @@ ftxui::Element render_tool_title_line(const TranscriptItem& item, const Theme& t
   if (item.tool_name == "edit" || item.tool_name == "write") {
     ftxui::Elements parts = {
         ftxui::text(item.tool_name) | ftxui::bold | ftxui::color(title_col),
+        ftxui::text(" "),
     };
     if (!item.tool_arg.empty()) {
-      parts.push_back(ftxui::text(" " + item.tool_arg) | ftxui::color(title_col));
+      parts.push_back(ftxui::text(item.tool_arg) | ftxui::color(accent_col));
+    } else {
+      parts.push_back(ftxui::text("...") | ftxui::color(output_col));
     }
     if (item.tool_name == "edit" && !item.tool_range.empty()) {
       parts.push_back(ftxui::text(item.tool_range) | ftxui::color(warn_col));
+    }
+    return ftxui::hbox(std::move(parts));
+  }
+  if (item.tool_name == "ls") {
+    const std::string path_disp = item.tool_arg.empty() ? "." : item.tool_arg;
+    ftxui::Elements parts = {
+        ftxui::text("ls") | ftxui::bold | ftxui::color(title_col),
+        ftxui::text(" "),
+        ftxui::text(path_disp) | ftxui::color(accent_col),
+    };
+    if (!item.tool_range.empty()) {
+      parts.push_back(ftxui::text(item.tool_range) | ftxui::color(output_col));
+    }
+    return ftxui::hbox(std::move(parts));
+  }
+  if (item.tool_name == "find" || item.tool_name == "grep") {
+    ftxui::Elements parts = {
+        ftxui::text(item.tool_name) | ftxui::bold | ftxui::color(title_col),
+    };
+    if (!item.tool_arg.empty()) {
+      const std::string pat_disp = (item.tool_name == "grep") ? ("/" + item.tool_arg + "/") : item.tool_arg;
+      parts.push_back(ftxui::text(" " + pat_disp) | ftxui::color(accent_col));
+    }
+    if (!item.tool_range.empty()) {
+      parts.push_back(ftxui::text(item.tool_range) | ftxui::color(output_col));
     }
     return ftxui::hbox(std::move(parts));
   }
@@ -1053,48 +1103,69 @@ ftxui::Element render_tool_execution(const TranscriptItem& item, const Theme& th
   ftxui::Elements content;
   content.push_back(render_tool_title_line(item, theme));
 
-  if (!item.text.empty()) {
-    const auto lines = split_lines(item.text);
-    const bool is_bash = (item.tool_name == "bash");
-    const std::size_t preview_limit = is_bash ? 5 : 10;
+  const bool is_read = (item.tool_name == "read");
+  const bool is_write = (item.tool_name == "write");
+  const bool is_edit = (item.tool_name == "edit");
+  const bool is_bash = (item.tool_name == "bash");
+  const bool show_read_body = !is_read || expand_tools || item.is_error;
 
-    content.push_back(ftxui::text(""));
-    if (item.tool_name == "edit" && !item.is_error) {
-      const std::size_t limit = expand_tools ? lines.size() : std::min(lines.size(), preview_limit);
-      std::vector<std::string> slice(lines.begin(), lines.begin() + static_cast<std::ptrdiff_t>(limit));
-      for (auto& el : render_diff_lines(slice, theme)) content.push_back(std::move(el));
-      if (!expand_tools && lines.size() > preview_limit) {
-        const std::size_t remaining = lines.size() - preview_limit;
+  if (!item.text.empty() && show_read_body) {
+    auto lines = split_lines(item.text);
+    if (is_read || is_write || item.tool_name == "ls" || item.tool_name == "find" || item.tool_name == "grep") {
+      trim_trailing_empty_lines(lines);
+    }
+
+    if (!lines.empty()) {
+      std::size_t preview_limit = 10;
+      if (is_bash) preview_limit = 5;
+      else if (item.tool_name == "ls" || item.tool_name == "find") preview_limit = 20;
+      else if (item.tool_name == "grep") preview_limit = 15;
+
+      content.push_back(ftxui::text(""));
+      if (is_edit && !item.is_error) {
+        for (auto& el : render_diff_lines(lines, theme)) content.push_back(std::move(el));
+      } else if (item.is_error) {
+        const std::size_t limit = expand_tools ? lines.size() : std::min(lines.size(), preview_limit);
+        for (std::size_t i = 0; i < limit; ++i) {
+          content.push_back(ftxui::text(replace_tabs(lines[i])) | ftxui::color(to_ftxui_color(theme, "error")));
+        }
+        if (!expand_tools && lines.size() > preview_limit) {
+          const std::size_t remaining = lines.size() - preview_limit;
+          content.push_back(ftxui::hbox({
+              ftxui::text("... (" + std::to_string(remaining) + " more lines, ") | ftxui::color(to_ftxui_color(theme, "muted")),
+              render_key_hint(theme, "ctrl+o", "to expand"),
+              ftxui::text(")") | ftxui::color(to_ftxui_color(theme, "muted")),
+          }));
+        }
+      } else if (expand_tools || lines.size() <= preview_limit) {
+        for (const auto& l : lines) {
+          const std::string clean = (is_read || is_write) ? replace_tabs(l) : l;
+          content.push_back(render_tool_output_line(clean, item.tool_name, item.tool_arg, theme));
+        }
+      } else if (is_bash) {
+        const std::size_t hidden = lines.size() - preview_limit;
         content.push_back(ftxui::hbox({
-            ftxui::text("... (" + std::to_string(remaining) + " more lines, ") | ftxui::color(to_ftxui_color(theme, "muted")),
+            ftxui::text("... (" + std::to_string(hidden) + " earlier lines, ") | ftxui::color(to_ftxui_color(theme, "muted")),
+            render_key_hint(theme, "ctrl+o", "to expand"),
+            ftxui::text(")") | ftxui::color(to_ftxui_color(theme, "muted")),
+        }));
+        for (std::size_t i = hidden; i < lines.size(); ++i) {
+          content.push_back(render_tool_output_line(lines[i], item.tool_name, item.tool_arg, theme));
+        }
+      } else {
+        for (std::size_t i = 0; i < preview_limit; ++i) {
+          const std::string clean = (is_read || is_write) ? replace_tabs(lines[i]) : lines[i];
+          content.push_back(render_tool_output_line(clean, item.tool_name, item.tool_arg, theme));
+        }
+        const std::size_t remaining = lines.size() - preview_limit;
+        const std::string total_suffix = is_write ? (", " + std::to_string(lines.size()) + " total, ") : ", ";
+        content.push_back(ftxui::hbox({
+            ftxui::text("... (" + std::to_string(remaining) + " more lines" + total_suffix) |
+                ftxui::color(to_ftxui_color(theme, "muted")),
             render_key_hint(theme, "ctrl+o", "to expand"),
             ftxui::text(")") | ftxui::color(to_ftxui_color(theme, "muted")),
         }));
       }
-    } else if (expand_tools || lines.size() <= preview_limit) {
-      for (const auto& l : lines) {
-        content.push_back(render_tool_output_line(l, item.tool_name, item.tool_arg, theme));
-      }
-    } else if (is_bash) {
-      const std::size_t hidden = lines.size() - preview_limit;
-      content.push_back(ftxui::hbox({
-          ftxui::text("... (" + std::to_string(hidden) + " earlier lines, ") | ftxui::color(to_ftxui_color(theme, "muted")),
-          render_key_hint(theme, "ctrl+o", "to expand"),
-          ftxui::text(")") | ftxui::color(to_ftxui_color(theme, "muted")),
-      }));
-      for (std::size_t i = hidden; i < lines.size(); ++i) {
-        content.push_back(render_tool_output_line(lines[i], item.tool_name, item.tool_arg, theme));
-      }
-    } else {
-      for (std::size_t i = 0; i < preview_limit; ++i) {
-        content.push_back(render_tool_output_line(lines[i], item.tool_name, item.tool_arg, theme));
-      }
-      const std::size_t remaining = lines.size() - preview_limit;
-      content.push_back(ftxui::hbox({
-          ftxui::text("... (" + std::to_string(remaining) + " more lines, ") | ftxui::color(to_ftxui_color(theme, "muted")),
-          render_key_hint(theme, "ctrl+o", "to expand"),
-          ftxui::text(")") | ftxui::color(to_ftxui_color(theme, "muted")),
-      }));
     }
   }
 
