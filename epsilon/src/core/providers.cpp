@@ -990,6 +990,23 @@ static AgentMessage stream_bedrock_converse(const CompletionRequest& req, const 
   return out;
 }
 
+bool is_retryable_http_status(long status_code) {
+  return status_code == 408 || status_code == 429 || status_code == 500 || status_code == 502 || status_code == 503 || status_code == 504;
+}
+
+bool cache_warmer_should_warm(const std::string& mode, bool is_streaming) {
+  if (mode == "streaming") return is_streaming;
+  if (mode == "idle") return !is_streaming;
+  return false;
+}
+
+CompletionRequest cache_warmer_build_request(const CompletionRequest& base) {
+  CompletionRequest warm = base;
+  warm.model.max_tokens = 1;
+  warm.thinking_level = ThinkingLevel::Off;
+  return warm;
+}
+
 AgentMessage stream_completion(const CompletionRequest& req, const StreamCallbacks& cb) {
   {
     std::lock_guard<std::mutex> lock(custom_providers_mutex());

@@ -351,12 +351,18 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
       for (const auto& t : tools_list) req.tools.push_back(t.definition);
       req.thinking_level = cur_thinking;
       req.session_id = ctx.session.header.id;
+      req.transport = ctx.config.settings.transport;
+      req.timeout_ms = ctx.config.settings.retry.provider_timeout_ms;
+      req.provider_max_retries = ctx.config.settings.retry.provider_max_retries;
+      req.provider_max_retry_delay_ms = ctx.config.settings.retry.provider_max_delay_ms;
       req.cancel_flag = &ctx.cancel_flag;
 
       for (int attempt = 0; attempt <= (ctx.config.auto_retry ? ctx.config.max_retries : 0); ++attempt) {
         assistant_msg = stream_completion(req, cb);
         if (assistant_msg.stop_reason != "error" || ctx.cancel_flag.load() || !ctx.config.auto_retry || attempt >= ctx.config.max_retries) break;
-        const int delay_ms = 1000 * (1 << attempt);
+        const int base_ms = std::max(100, ctx.config.settings.retry.base_delay_ms);
+        const int max_ms = std::max(base_ms, ctx.config.settings.retry.max_agent_delay_ms);
+        const int delay_ms = std::min(max_ms, base_ms * (1 << std::min(attempt, 10)));
         agent_emit_event(ctx, {{"type", "auto_retry_start"}, {"attempt", attempt + 1}, {"maxAttempts", ctx.config.max_retries}, {"delayMs", delay_ms}, {"errorMessage", assistant_msg.error_message.value_or("Error")}});
         for (int elapsed = 0; elapsed < delay_ms && !ctx.cancel_flag.load(); elapsed += 50) {
           std::this_thread::sleep_for(std::chrono::milliseconds(50));

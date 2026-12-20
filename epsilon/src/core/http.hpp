@@ -17,6 +17,9 @@ struct SseEvent {
   std::string data;
 };
 
+void http_set_global_proxy(const std::string& proxy_url);
+std::string http_get_global_proxy();
+
 HttpResponse http_request(
     const std::string& method,
     const std::string& url,

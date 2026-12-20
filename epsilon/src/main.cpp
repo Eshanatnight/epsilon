@@ -2,6 +2,7 @@
 #include "core/agent.hpp"
 #include "core/auth.hpp"
 #include "core/extensibility.hpp"
+#include "core/http.hpp"
 #include "core/json_util.hpp"
 #include "core/mcp.hpp"
 #include "core/models.hpp"
@@ -312,6 +313,7 @@ int main(int argc, char* argv[]) {
   ext_opts.trust_project = project_trusted;
 
   const EpsilonSettings settings = settings_load(agent_dir, cwd, project_trusted);
+  if (!settings.http_proxy.empty()) http_set_global_proxy(settings.http_proxy);
   if (ext_opts.use_theme.empty() && settings.theme) ext_opts.use_theme = *settings.theme;
 
   const std::vector<std::string> effective_tools =

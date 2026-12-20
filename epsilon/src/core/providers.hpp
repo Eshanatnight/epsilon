@@ -28,8 +28,16 @@ struct CompletionRequest {
   std::vector<ToolDefinition> tools;
   ThinkingLevel thinking_level = ThinkingLevel::Off;
   std::string session_id;
+  std::string transport = "auto";
+  int timeout_ms = 120000;
+  int provider_max_retries = 0;
+  int provider_max_retry_delay_ms = 10000;
   std::atomic<bool>* cancel_flag = nullptr;
 };
+
+bool is_retryable_http_status(long status_code);
+bool cache_warmer_should_warm(const std::string& mode, bool is_streaming);
+CompletionRequest cache_warmer_build_request(const CompletionRequest& base);
 
 using CustomStreamHandler = std::function<AgentMessage(const CompletionRequest& req, const StreamCallbacks& cb)>;
 

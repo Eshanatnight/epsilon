@@ -6,6 +6,7 @@
 #include "core/auth.hpp"
 #include "core/compaction.hpp"
 #include "core/extensibility.hpp"
+#include "core/http.hpp"
 #include "core/json_util.hpp"
 #include "core/mcp.hpp"
 #include "core/models.hpp"
@@ -942,4 +943,27 @@ TEST_CASE("Virtual Models (pi-virtual): route resolution and session state persi
   const auto latest = session_latest_custom_data(sess, "pi.virtual-model-state");
   REQUIRE(latest.has_value());
   CHECK((*latest)["resolvedModel"] == "gpt-5");
+}
+
+TEST_CASE("Transports, proxy, provider retries, and cache warmer") {
+  http_set_global_proxy("http://127.0.0.1:8888");
+  CHECK(http_get_global_proxy() == "http://127.0.0.1:8888");
+  http_set_global_proxy("");
+  CHECK(http_get_global_proxy().empty());
+
+  CHECK(is_retryable_http_status(429));
+  CHECK(is_retryable_http_status(503));
+  CHECK_FALSE(is_retryable_http_status(400));
+
+  CHECK_FALSE(cache_warmer_should_warm("off", true));
+  CHECK(cache_warmer_should_warm("streaming", true));
+  CHECK_FALSE(cache_warmer_should_warm("streaming", false));
+  CHECK(cache_warmer_should_warm("idle", false));
+
+  CompletionRequest req;
+  req.model = Model{.id = "claude-sonnet-4-5", .max_tokens = 16384};
+  req.thinking_level = ThinkingLevel::High;
+  const CompletionRequest warm = cache_warmer_build_request(req);
+  CHECK(warm.model.max_tokens == 1);
+  CHECK(warm.thinking_level == ThinkingLevel::Off);
 }

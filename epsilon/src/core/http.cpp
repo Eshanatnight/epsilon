@@ -4,6 +4,31 @@
 #include <curl/curl.h>
 #include <mutex>
 
+static std::mutex& proxy_mutex() {
+  static std::mutex m;
+  return m;
+}
+
+static std::string& global_proxy_ref() {
+  static std::string p;
+  return p;
+}
+
+void http_set_global_proxy(const std::string& proxy_url) {
+  std::lock_guard<std::mutex> lock(proxy_mutex());
+  global_proxy_ref() = proxy_url;
+}
+
+std::string http_get_global_proxy() {
+  std::lock_guard<std::mutex> lock(proxy_mutex());
+  return global_proxy_ref();
+}
+
+static void apply_curl_proxy(CURL* curl) {
+  const std::string p = http_get_global_proxy();
+  if (!p.empty()) curl_easy_setopt(curl, CURLOPT_PROXY, p.c_str());
+}
+
 static void ensure_curl_init() {
   static std::once_flag flag;
   std::call_once(flag, []() { curl_global_init(CURL_GLOBAL_DEFAULT); });
@@ -101,6 +126,7 @@ HttpResponse http_request(
   }
 
   curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+  apply_curl_proxy(curl);
   curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_seconds);
   curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
   curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_body_cb);
@@ -156,6 +182,7 @@ long http_stream_sse(
   ctx.cancel_flag = cancel_flag;
 
   curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+  apply_curl_proxy(curl);
   curl_easy_setopt(curl, CURLOPT_POST, 1L);
   curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
   curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
