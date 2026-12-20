@@ -15,12 +15,33 @@
 #include <fstream>
 #include <mutex>
 #include <sstream>
+#include <string_view>
 #include <thread>
+
+#if !defined(_WIN32)
+#include <termios.h>
+#include <unistd.h>
+#endif
 
 #include <ftxui/component/component.hpp>
 #include <ftxui/component/screen_interactive.hpp>
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/screen/color.hpp>
+
+// FTXUI's ScreenInteractive::Install() clears ICANON and ECHO but leaves IEXTEN
+// enabled, so macOS/BSD tty drivers intercept Ctrl+O (VDISCARD) and Ctrl+V
+// (VLNEXT) before they reach stdin.
+static void disable_tty_iexten() {
+#if !defined(_WIN32)
+  struct termios term{};
+  if (::isatty(STDIN_FILENO) != 0 && ::tcgetattr(STDIN_FILENO, &term) == 0) {
+    if ((term.c_lflag & IEXTEN) != 0) {
+      term.c_lflag &= ~static_cast<tcflag_t>(IEXTEN);
+      ::tcsetattr(STDIN_FILENO, TCSANOW, &term);
+    }
+  }
+#endif
+}
 
 static std::string detect_git_branch(const std::string& cwd) {
   const std::string cmd = "git -C \"" + cwd + "\" rev-parse --abbrev-ref HEAD 2>/dev/null";
@@ -1154,6 +1175,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   auto root_container = ftxui::Container::Vertical({editor_input, picker_search_input, login_key_input});
 
   auto renderer = ftxui::Renderer(root_container, [&] {
+    disable_tty_iexten();
     std::lock_guard<std::mutex> lock(ui_mutex);
     const Theme& theme = agent.ext.active_theme;
 
@@ -1779,6 +1801,75 @@ bool run_project_trust_prompt(const std::string& cwd, ProjectTrustStore& store, 
   return trusted;
 }
 
+static bool parse_uint_sv(std::string_view sv, int& out) {
+  if (sv.empty()) return false;
+  int val = 0;
+  for (char c : sv) {
+    if (c < '0' || c > '9') return false;
+    if (val > 1000000) return false;
+    val = val * 10 + (c - '0');
+  }
+  out = val;
+  return true;
+}
+
+static std::string parse_csi_key_spec(std::string_view in) {
+  int codepoint = 0;
+  int mod_val = 1;
+
+  if (in.starts_with("\x1b[") && in.ends_with("u") && in.size() > 3) {
+    const std::string_view body = in.substr(2, in.size() - 3);
+    const std::size_t semi = body.find(';');
+    const std::string_view key_part = (semi == std::string_view::npos) ? body : body.substr(0, semi);
+    const std::size_t key_colon = key_part.find(':');
+    if (!parse_uint_sv((key_colon == std::string_view::npos) ? key_part : key_part.substr(0, key_colon), codepoint)) {
+      return "";
+    }
+    if (semi != std::string_view::npos) {
+      const std::string_view mod_part = body.substr(semi + 1);
+      if (mod_part.find(';') != std::string_view::npos) return "";
+      const std::size_t mod_colon = mod_part.find(':');
+      if (mod_colon != std::string_view::npos) {
+        int ev_type = 0;
+        if (!parse_uint_sv(mod_part.substr(mod_colon + 1), ev_type)) return "";
+        if (ev_type == 3) return "";  // Ignore Kitty key-release events.
+      }
+      if (!parse_uint_sv((mod_colon == std::string_view::npos) ? mod_part : mod_part.substr(0, mod_colon), mod_val)) {
+        return "";
+      }
+    }
+  } else if (in.starts_with("\x1b[27;") && in.ends_with("~") && in.size() > 6) {
+    const std::string_view body = in.substr(5, in.size() - 6);
+    const std::size_t semi = body.find(';');
+    if (semi == std::string_view::npos) return "";
+    if (!parse_uint_sv(body.substr(0, semi), mod_val)) return "";
+    if (!parse_uint_sv(body.substr(semi + 1), codepoint)) return "";
+  } else {
+    return "";
+  }
+
+  if (mod_val < 1) return "";
+  const int mods = (mod_val - 1) & 0x0F;
+  std::string key_name;
+  if (codepoint == 13) key_name = "enter";
+  else if (codepoint == 27) key_name = "escape";
+  else if (codepoint == 9) key_name = "tab";
+  else if (codepoint >= 'A' && codepoint <= 'Z') key_name.assign(1, static_cast<char>('a' + (codepoint - 'A')));
+  else if (codepoint >= 'a' && codepoint <= 'z') key_name.assign(1, static_cast<char>(codepoint));
+  else if (codepoint >= '0' && codepoint <= '9') key_name.assign(1, static_cast<char>(codepoint));
+  else return "";
+
+  if (mods == 0 && codepoint != 13 && codepoint != 27 && codepoint != 9) return "";
+
+  std::string spec;
+  if (mods & 1) spec += "shift+";
+  if (mods & 2) spec += "alt+";
+  if (mods & 4) spec += "ctrl+";
+  if (mods & 8) spec += "super+";
+  spec += key_name;
+  return spec;
+}
+
 std::string ftxui_event_to_key_spec(const ftxui::Event& ev) {
   if (ev == ftxui::Event::Escape) return "escape";
   if (ev == ftxui::Event::TabReverse) return "shift+tab";
@@ -1801,7 +1892,5 @@ std::string ftxui_event_to_key_spec(const ftxui::Event& ev) {
   if (in == "\x1b[1;3C" || in == "\x1b[1;9C" || in == "\x1b\x1b[C") return "alt+right";
   if (in == "\x1b" "b" || in == "\x1b" "B") return "alt+b";
   if (in == "\x1b" "f" || in == "\x1b" "F") return "alt+f";
-  if (in == "\x1b[80;6u" || in == "\x1b[112;6u") return "shift+ctrl+p";
-  if (in == "\x1b[13;2u" || in == "\x1b[27;2;13~") return "shift+enter";
-  return "";
+  return parse_csi_key_spec(in);
 }

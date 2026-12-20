@@ -1090,7 +1090,14 @@ TEST_CASE("Configurable keybindings event-to-spec mapping and dispatch") {
   CHECK(ftxui_event_to_key_spec(ftxui::Event::Escape) == "escape");
   CHECK(ftxui_event_to_key_spec(ftxui::Event::TabReverse) == "shift+tab");
   CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x18")) == "ctrl+x");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x0f")) == "ctrl+o");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[111;5u")) == "ctrl+o");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[79;5u")) == "ctrl+o");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[27;5;111~")) == "ctrl+o");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[111;5:3u")) == "");
   CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[112;6u")) == "shift+ctrl+p");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[13;2u")) == "shift+enter");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[27;2;13~")) == "shift+enter");
   CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[1;3A")) == "alt+up");
   CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[1;3D")) == "alt+left");
   CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[1;3C")) == "alt+right");
@@ -1103,6 +1110,9 @@ TEST_CASE("Configurable keybindings event-to-spec mapping and dispatch") {
   CHECK(ftxui_event_to_key_spec(ftxui::Event::ArrowLeftCtrl) == "ctrl+left");
   CHECK(ftxui_event_to_key_spec(ftxui::Event::ArrowRightCtrl) == "ctrl+right");
 
+  CHECK(keybindings_match(kb, "app.tools.expand", ftxui_event_to_key_spec(ftxui::Event::Special("\x0f"))));
+  CHECK(keybindings_match(kb, "app.tools.expand", ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[111;5u"))));
+  CHECK(keybindings_match(kb, "app.tools.expand", ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[27;5;111~"))));
   CHECK(keybindings_match(kb, "app.message.copy", ftxui_event_to_key_spec(ftxui::Event::Special("\x18"))));
   CHECK(keybindings_match(kb, "app.model.cycleReverse", ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[112;6u"))));
   CHECK(keybindings_match(kb, "app.thinking.cycle", ftxui_event_to_key_spec(ftxui::Event::TabReverse)));
