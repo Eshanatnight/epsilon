@@ -875,3 +875,40 @@ TEST_CASE("Auth: OAuth PKCE, authorize URL, expiration, and locked auth.json per
   expired.expires = now_ms() - 1000;
   CHECK(auth_is_credential_expired(expired));
 }
+
+TEST_CASE("Providers: Bedrock Converse payload and custom streamSimple provider registration") {
+  CompletionRequest req;
+  req.model = Model{.id = "anthropic.claude-3-5-sonnet", .api = "bedrock-converse-stream", .provider = "amazon-bedrock", .max_tokens = 4096};
+  req.system_prompt = "Be concise.";
+  AgentMessage umsg;
+  umsg.role = "user";
+  umsg.content.push_back({.type = "text", .text = "hello"});
+  req.messages.push_back(std::move(umsg));
+  req.tools.push_back(ToolDefinition{.name = "read", .description = "Read file", .parameters = {{"type", "object"}}});
+
+  const auto payload = build_bedrock_converse_payload(req);
+  REQUIRE(payload.contains("messages"));
+  REQUIRE(payload.contains("system"));
+  REQUIRE(payload.contains("toolConfig"));
+  CHECK(payload["messages"][0]["role"] == "user");
+  CHECK(payload["messages"][0]["content"][0]["text"] == "hello");
+
+  providers_register_custom("my-custom-api", [](const CompletionRequest& r, const StreamCallbacks& cb) {
+    if (cb.on_start) cb.on_start();
+    if (cb.on_text_delta) cb.on_text_delta(0, "custom-ok");
+    AgentMessage m;
+    m.role = "assistant";
+    m.model = r.model.id;
+    m.content.push_back({.type = "text", .text = "custom-ok"});
+    m.stop_reason = "stop";
+    return m;
+  });
+
+  CompletionRequest creq;
+  creq.model = Model{.id = "custom-1", .api = "my-custom-api", .provider = "custom"};
+  std::string streamed;
+  const auto resp = stream_completion(creq, {.on_text_delta = [&](int, const std::string& d) { streamed += d; }});
+  CHECK(streamed == "custom-ok");
+  CHECK(resp.content[0].text == "custom-ok");
+  providers_unregister_custom("my-custom-api");
+}

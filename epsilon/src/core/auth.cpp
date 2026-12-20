@@ -419,10 +419,14 @@ std::optional<std::string> auth_resolve_api_key(
     return std::nullopt;
   };
   if (provider == "openai") return env_or("OPENAI_API_KEY");
+  if (provider == "azure-openai-responses") return env_or("AZURE_OPENAI_API_KEY");
+  if (provider == "mistral") return env_or("MISTRAL_API_KEY");
+  if (provider == "amazon-bedrock") return env_or("AWS_BEARER_TOKEN_BEDROCK");
   if (provider == "anthropic") return env_or("ANTHROPIC_API_KEY");
-  if (provider == "google") {
+  if (provider == "google" || provider == "google-vertex") {
     if (auto k = env_or("GEMINI_API_KEY")) return k;
-    return env_or("GOOGLE_API_KEY");
+    if (auto k = env_or("GOOGLE_API_KEY")) return k;
+    return env_or("GOOGLE_CLOUD_API_KEY");
   }
   if (provider == "acp") return std::string("acp-local");
   return std::nullopt;

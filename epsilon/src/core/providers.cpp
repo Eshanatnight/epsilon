@@ -2,7 +2,9 @@
 #include "core/http.hpp"
 #include "core/json_util.hpp"
 
+#include <cstdlib>
 #include <map>
+#include <mutex>
 
 static void compute_usage_cost(const Model& m, Usage& u) {
   u.total_tokens = u.input + u.output + u.cache_read + u.cache_write;
@@ -669,10 +671,341 @@ static AgentMessage stream_google(const CompletionRequest& req, const StreamCall
   return out;
 }
 
+namespace {
+
+std::mutex& custom_providers_mutex() {
+  static std::mutex m;
+  return m;
+}
+
+std::map<std::string, CustomStreamHandler>& custom_providers_map() {
+  static std::map<std::string, CustomStreamHandler> m;
+  return m;
+}
+
+} // namespace
+
+void providers_register_custom(const std::string& api_name, CustomStreamHandler handler) {
+  std::lock_guard<std::mutex> lock(custom_providers_mutex());
+  custom_providers_map()[api_name] = std::move(handler);
+}
+
+void providers_unregister_custom(const std::string& api_name) {
+  std::lock_guard<std::mutex> lock(custom_providers_mutex());
+  custom_providers_map().erase(api_name);
+}
+
+nlohmann::json build_bedrock_converse_payload(const CompletionRequest& req) {
+  nlohmann::json messages = nlohmann::json::array();
+  for (const auto& m : req.messages) {
+    if (m.role == "user") {
+      nlohmann::json content = nlohmann::json::array();
+      for (const auto& b : m.content) {
+        if (b.type == "text" && !b.text.empty()) {
+          content.push_back({{"text", b.text}});
+        }
+      }
+      if (!content.empty()) messages.push_back({{"role", "user"}, {"content", std::move(content)}});
+    } else if (m.role == "assistant") {
+      nlohmann::json content = nlohmann::json::array();
+      for (const auto& b : m.content) {
+        if (b.type == "text" && !b.text.empty()) {
+          content.push_back({{"text", b.text}});
+        } else if (b.type == "toolCall") {
+          content.push_back({{"toolUse", {{"toolUseId", b.id}, {"name", b.name}, {"input", b.arguments.is_object() ? b.arguments : nlohmann::json::object()}}}});
+        }
+      }
+      if (!content.empty()) messages.push_back({{"role", "assistant"}, {"content", std::move(content)}});
+    } else if (m.role == "toolResult") {
+      nlohmann::json res_content = nlohmann::json::array();
+      std::string txt;
+      for (const auto& b : m.content) {
+        if (b.type == "text" && !b.text.empty()) {
+          if (!txt.empty()) txt += "\n";
+          txt += b.text;
+        }
+      }
+      res_content.push_back({{"text", txt.empty() ? "(empty)" : txt}});
+      messages.push_back({
+          {"role", "user"},
+          {"content", nlohmann::json::array({{{"toolResult", {{"toolUseId", m.tool_call_id}, {"content", res_content}, {"status", m.is_error ? "error" : "success"}}}}})}
+      });
+    }
+  }
+
+  nlohmann::json payload = {
+      {"messages", std::move(messages)},
+      {"inferenceConfig", {{"maxTokens", std::min(req.model.max_tokens, 8192)}}}
+  };
+  if (!req.system_prompt.empty()) {
+    payload["system"] = nlohmann::json::array({{{"text", req.system_prompt}}});
+  }
+  if (!req.tools.empty()) {
+    nlohmann::json tools = nlohmann::json::array();
+    for (const auto& t : req.tools) {
+      tools.push_back({{"toolSpec", {
+          {"name", t.name},
+          {"description", t.description},
+          {"inputSchema", {{"json", t.parameters.is_object() ? t.parameters : nlohmann::json{{"type", "object"}}}}}
+      }}});
+    }
+    payload["toolConfig"] = {{"tools", std::move(tools)}};
+  }
+  return payload;
+}
+
+static AgentMessage stream_azure_openai_responses(const CompletionRequest& req, const StreamCallbacks& cb) {
+  std::string base = req.model.base_url;
+  if (base.empty()) {
+    if (const char* res = std::getenv("AZURE_OPENAI_RESOURCE_NAME"); res && *res) {
+      base = "https://" + std::string(res) + ".openai.azure.com";
+    }
+  }
+  if (base.empty()) return make_provider_error(req.model, "Missing baseUrl or AZURE_OPENAI_RESOURCE_NAME for Azure OpenAI");
+  while (!base.empty() && base.back() == '/') base.pop_back();
+  const char* ver_env = std::getenv("AZURE_OPENAI_API_VERSION");
+  const std::string api_ver = (ver_env && *ver_env) ? std::string(ver_env) : "preview";
+  const std::string url = (base.find("/openai") != std::string::npos)
+      ? (base + "/v1/responses?api-version=" + api_ver)
+      : (base + "/openai/v1/responses?api-version=" + api_ver);
+
+  std::map<std::string, std::string> headers = req.model.headers;
+  headers["Content-Type"] = "application/json";
+  headers["api-key"] = req.api_key;
+
+  OpenAIStreamState state;
+  state.out.role = "assistant";
+  state.out.api = req.model.api;
+  state.out.provider = req.model.provider;
+  state.out.model = req.model.id;
+  state.out.timestamp = now_ms();
+  state.out.thinking_level = req.thinking_level;
+  state.out.stop_reason = "stop";
+
+  std::string err;
+  const long status = http_stream_sse(
+      url, headers, build_openai_responses_payload(req).dump(),
+      [&](const SseEvent& ev) { process_openai_responses_sse_data(ev.event, ev.data, state, cb); },
+      err, req.cancel_flag);
+  if (req.cancel_flag && req.cancel_flag->load()) return make_provider_error(req.model, "Aborted", true);
+  if (!err.empty() || status >= 400) return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
+  finalize_openai_stream_state(req.model, state, cb);
+  return state.out;
+}
+
+static AgentMessage stream_openai_codex_responses(const CompletionRequest& req, const StreamCallbacks& cb) {
+  std::string base = req.model.base_url.empty() ? "https://chatgpt.com/backend-api" : req.model.base_url;
+  while (!base.empty() && base.back() == '/') base.pop_back();
+  const std::string url = base + "/codex/responses";
+
+  std::map<std::string, std::string> headers = req.model.headers;
+  headers["Content-Type"] = "application/json";
+  headers["Authorization"] = "Bearer " + req.api_key;
+  headers["originator"] = "pi";
+  headers["OpenAI-Beta"] = "responses=experimental";
+
+  nlohmann::json payload = build_openai_responses_payload(req);
+  payload["store"] = false;
+
+  OpenAIStreamState state;
+  state.out.role = "assistant";
+  state.out.api = req.model.api;
+  state.out.provider = req.model.provider;
+  state.out.model = req.model.id;
+  state.out.timestamp = now_ms();
+  state.out.thinking_level = req.thinking_level;
+  state.out.stop_reason = "stop";
+
+  std::string err;
+  const long status = http_stream_sse(
+      url, headers, payload.dump(),
+      [&](const SseEvent& ev) { process_openai_responses_sse_data(ev.event, ev.data, state, cb); },
+      err, req.cancel_flag);
+  if (req.cancel_flag && req.cancel_flag->load()) return make_provider_error(req.model, "Aborted", true);
+  if (!err.empty() || status >= 400) return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
+  finalize_openai_stream_state(req.model, state, cb);
+  return state.out;
+}
+
+static AgentMessage stream_mistral_conversations(const CompletionRequest& req, const StreamCallbacks& cb) {
+  std::string base = req.model.base_url.empty() ? "https://api.mistral.ai/v1" : req.model.base_url;
+  while (!base.empty() && base.back() == '/') base.pop_back();
+  const std::string url = base + "/chat/completions";
+
+  std::map<std::string, std::string> headers = req.model.headers;
+  headers["Content-Type"] = "application/json";
+  headers["Authorization"] = "Bearer " + req.api_key;
+
+  OpenAIStreamState state;
+  state.out.role = "assistant";
+  state.out.api = req.model.api;
+  state.out.provider = req.model.provider;
+  state.out.model = req.model.id;
+  state.out.timestamp = now_ms();
+  state.out.thinking_level = req.thinking_level;
+  state.out.stop_reason = "stop";
+
+  std::string err;
+  const long status = http_stream_sse(
+      url, headers, build_openai_completions_payload(req).dump(),
+      [&](const SseEvent& ev) { process_openai_completions_sse_data(ev.data, state, cb); },
+      err, req.cancel_flag);
+  if (req.cancel_flag && req.cancel_flag->load()) return make_provider_error(req.model, "Aborted", true);
+  if (!err.empty() || status >= 400) return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
+  finalize_openai_stream_state(req.model, state, cb);
+  return state.out;
+}
+
+static AgentMessage stream_google_bearer(const CompletionRequest& req, const StreamCallbacks& cb, bool is_cli) {
+  std::string url = req.model.base_url;
+  if (url.empty()) {
+    if (is_cli) {
+      url = "https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse";
+    } else {
+      const char* loc_env = std::getenv("GOOGLE_CLOUD_LOCATION");
+      const char* proj_env = std::getenv("GOOGLE_CLOUD_PROJECT");
+      const std::string loc = (loc_env && *loc_env) ? std::string(loc_env) : "us-central1";
+      const std::string proj = (proj_env && *proj_env) ? std::string(proj_env) : "";
+      if (proj.empty()) return make_provider_error(req.model, "Missing GOOGLE_CLOUD_PROJECT or baseUrl for google-vertex");
+      url = "https://" + loc + "-aiplatform.googleapis.com/v1/projects/" + proj +
+            "/locations/" + loc + "/publishers/google/models/" + req.model.id + ":streamGenerateContent?alt=sse";
+    }
+  }
+
+  std::map<std::string, std::string> headers = req.model.headers;
+  headers["Content-Type"] = "application/json";
+  headers["Authorization"] = "Bearer " + req.api_key;
+
+  nlohmann::json body = build_google_payload(req);
+  if (is_cli) {
+    body = {{"model", req.model.id}, {"request", std::move(body)}};
+    if (const char* proj_env = std::getenv("GOOGLE_CLOUD_PROJECT"); proj_env && *proj_env) {
+      body["project"] = std::string(proj_env);
+    }
+  }
+
+  AgentMessage out;
+  out.role = "assistant";
+  out.api = req.model.api;
+  out.provider = req.model.provider;
+  out.model = req.model.id;
+  out.timestamp = now_ms();
+  out.thinking_level = req.thinking_level;
+  out.stop_reason = "stop";
+
+  bool started = false, text_started = false;
+  std::string acc_text;
+  std::string err;
+  const long status = http_stream_sse(
+      url, headers, body.dump(),
+      [&](const SseEvent& ev) {
+        if (ev.data.empty()) return;
+        try {
+          auto j = nlohmann::json::parse(ev.data);
+          if (j.contains("response") && j["response"].is_object()) j = j["response"];
+          if (!started) { started = true; if (cb.on_start) cb.on_start(); }
+          if (j.contains("candidates") && j["candidates"].is_array() && !j["candidates"].empty()) {
+            const auto& cand = j["candidates"][0];
+            if (cand.contains("content") && cand["content"].contains("parts")) {
+              for (const auto& part : cand["content"]["parts"]) {
+                if (part.contains("text") && part["text"].is_string() && !part.value("thought", false)) {
+                  const std::string t = part["text"].get<std::string>();
+                  if (!text_started) { text_started = true; if (cb.on_text_start) cb.on_text_start(0); }
+                  acc_text += t;
+                  if (cb.on_text_delta) cb.on_text_delta(0, t);
+                }
+              }
+            }
+          }
+        } catch (...) {}
+      },
+      err, req.cancel_flag);
+  if (req.cancel_flag && req.cancel_flag->load()) return make_provider_error(req.model, "Aborted", true);
+  if (!err.empty() || status >= 400) return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
+  if (text_started) { out.content.push_back({.type = "text", .text = acc_text}); if (cb.on_text_end) cb.on_text_end(0, acc_text); }
+  compute_usage_cost(req.model, out.usage);
+  return out;
+}
+
+static AgentMessage stream_bedrock_converse(const CompletionRequest& req, const StreamCallbacks& cb) {
+  const char* reg_env = std::getenv("AWS_REGION");
+  const std::string region = (reg_env && *reg_env) ? std::string(reg_env) : "us-east-1";
+  std::string base = req.model.base_url.empty()
+      ? ("https://bedrock-runtime." + region + ".amazonaws.com")
+      : req.model.base_url;
+  while (!base.empty() && base.back() == '/') base.pop_back();
+  const std::string url = base + "/model/" + req.model.id + "/converse";
+
+  std::map<std::string, std::string> headers = req.model.headers;
+  headers["Content-Type"] = "application/json";
+  if (!req.api_key.empty()) headers["Authorization"] = "Bearer " + req.api_key;
+
+  const auto resp = http_request("POST", url, headers, build_bedrock_converse_payload(req).dump(), 120);
+  if (!resp.error.empty() || resp.status_code >= 400) {
+    return make_provider_error(req.model, !resp.error.empty() ? resp.error : ("HTTP " + std::to_string(resp.status_code)));
+  }
+
+  AgentMessage out;
+  out.role = "assistant";
+  out.api = req.model.api;
+  out.provider = req.model.provider;
+  out.model = req.model.id;
+  out.timestamp = now_ms();
+  out.thinking_level = req.thinking_level;
+  out.stop_reason = "stop";
+  try {
+    const auto j = nlohmann::json::parse(resp.body);
+    if (cb.on_start) cb.on_start();
+    if (j.contains("output") && j["output"].contains("message") && j["output"]["message"].contains("content")) {
+      for (const auto& block : j["output"]["message"]["content"]) {
+        if (block.contains("text") && block["text"].is_string()) {
+          const std::string t = block["text"].get<std::string>();
+          if (cb.on_text_start) cb.on_text_start(0);
+          if (cb.on_text_delta) cb.on_text_delta(0, t);
+          if (cb.on_text_end) cb.on_text_end(0, t);
+          out.content.push_back({.type = "text", .text = t});
+        } else if (block.contains("toolUse") && block["toolUse"].is_object()) {
+          const auto& tu = block["toolUse"];
+          ContentBlock b{
+              .type = "toolCall",
+              .id = tu.value("toolUseId", generate_short_id()),
+              .name = tu.value("name", ""),
+              .arguments = tu.contains("input") ? tu["input"] : nlohmann::json::object(),
+          };
+          out.content.push_back(b);
+          out.stop_reason = "toolUse";
+        }
+      }
+    }
+    if (j.contains("usage") && j["usage"].is_object()) {
+      out.usage.input = j["usage"].value("inputTokens", std::int64_t{0});
+      out.usage.output = j["usage"].value("outputTokens", std::int64_t{0});
+      out.usage.cache_read = j["usage"].value("cacheReadInputTokens", std::int64_t{0});
+      out.usage.cache_write = j["usage"].value("cacheWriteInputTokens", std::int64_t{0});
+    }
+  } catch (const std::exception& e) {
+    return make_provider_error(req.model, e.what());
+  }
+  compute_usage_cost(req.model, out.usage);
+  return out;
+}
+
 AgentMessage stream_completion(const CompletionRequest& req, const StreamCallbacks& cb) {
+  {
+    std::lock_guard<std::mutex> lock(custom_providers_mutex());
+    if (auto it = custom_providers_map().find(req.model.api); it != custom_providers_map().end() && it->second) {
+      return it->second(req, cb);
+    }
+  }
   if (req.model.api == "anthropic-messages") return stream_anthropic(req, cb);
   if (req.model.api == "openai-completions") return stream_openai_completions(req, cb);
   if (req.model.api == "openai-responses") return stream_openai_responses(req, cb);
+  if (req.model.api == "azure-openai-responses") return stream_azure_openai_responses(req, cb);
+  if (req.model.api == "openai-codex-responses") return stream_openai_codex_responses(req, cb);
+  if (req.model.api == "mistral-conversations") return stream_mistral_conversations(req, cb);
   if (req.model.api == "google-generative-ai") return stream_google(req, cb);
+  if (req.model.api == "google-vertex") return stream_google_bearer(req, cb, false);
+  if (req.model.api == "google-gemini-cli") return stream_google_bearer(req, cb, true);
+  if (req.model.api == "bedrock-converse-stream") return stream_bedrock_converse(req, cb);
   return make_provider_error(req.model, "Unsupported model API: " + req.model.api);
 }

@@ -31,12 +31,18 @@ struct CompletionRequest {
   std::atomic<bool>* cancel_flag = nullptr;
 };
 
+using CustomStreamHandler = std::function<AgentMessage(const CompletionRequest& req, const StreamCallbacks& cb)>;
+
+void providers_register_custom(const std::string& api_name, CustomStreamHandler handler);
+void providers_unregister_custom(const std::string& api_name);
+
 AgentMessage stream_completion(const CompletionRequest& req, const StreamCallbacks& cb);
 
 nlohmann::json build_anthropic_payload(const CompletionRequest& req);
 nlohmann::json build_openai_completions_payload(const CompletionRequest& req);
 nlohmann::json build_openai_responses_payload(const CompletionRequest& req);
 nlohmann::json build_google_payload(const CompletionRequest& req);
+nlohmann::json build_bedrock_converse_payload(const CompletionRequest& req);
 
 struct OpenAIStreamState {
   AgentMessage out;
