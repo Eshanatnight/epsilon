@@ -1,4 +1,5 @@
 #include "tui/tui.hpp"
+#include "core/clipboard.hpp"
 #include "core/json_util.hpp"
 #include "core/tools.hpp"
 #include "tui/render.hpp"
@@ -1212,25 +1213,20 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       return true;
     }
     if (ev.input() == "\x16") { // Ctrl+V clipboard image/path/text paste
-#ifdef EPSILON_MACOS
       const std::filesystem::path clip_png = std::filesystem::temp_directory_path() / ("epsilon-clip-" + generate_short_id() + ".png");
-      const std::string osa_img = "osascript -e 'try' -e 'set d to the clipboard as «class PNGf»' -e 'set f to open for access POSIX file \"" +
-                                  clip_png.string() + "\" with write permission' -e 'write d to f' -e 'close access f' -e 'end try' 2>/dev/null";
-      std::system(osa_img.c_str());
-      if (auto img = try_load_image_file(clip_png.string(), agent.config.cwd)) {
-        attached_images.push_back(*img);
-        std::error_code ec;
-        std::filesystem::remove(clip_png, ec);
-        add_system_msg("Pasted image from clipboard.");
-        return true;
+      if (clipboard_read_image_png(clip_png)) {
+        if (auto img = try_load_image_file(clip_png.string(), agent.config.cwd)) {
+          attached_images.push_back(*img);
+          std::error_code ec;
+          std::filesystem::remove(clip_png, ec);
+          add_system_msg("Pasted image from clipboard.");
+          return true;
+        }
       }
       std::error_code ec;
       std::filesystem::remove(clip_png, ec);
-      if (FILE* pipe = ::popen("pbpaste 2>/dev/null", "r")) {
-        std::string pasted;
-        char buf[512];
-        while (std::fgets(buf, sizeof(buf), pipe) != nullptr) pasted.append(buf);
-        ::pclose(pipe);
+      if (const auto pasted_opt = clipboard_read_text()) {
+        const std::string& pasted = *pasted_opt;
         const std::string trimmed = trim_str(pasted);
         if (auto img = try_load_image_file(trimmed, agent.config.cwd)) {
           attached_images.push_back(*img);
@@ -1241,7 +1237,6 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           refresh_autocomplete();
         }
       }
-#endif
       return true;
     }
     if (ev.input() == "\x07") { // Ctrl+G

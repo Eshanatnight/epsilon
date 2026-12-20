@@ -59,6 +59,7 @@ add_library(epsilon_core STATIC
   src/core/compaction.cpp
   src/core/mcp.cpp
   src/core/acp.cpp
+  src/core/clipboard.cpp
   src/core/extensibility.cpp
   src/core/plugins.cpp
   src/core/settings.cpp

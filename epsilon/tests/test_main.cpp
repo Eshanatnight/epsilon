@@ -4,6 +4,7 @@
 #include "cli/cli.hpp"
 #include "core/acp.hpp"
 #include "core/auth.hpp"
+#include "core/clipboard.hpp"
 #include "core/compaction.hpp"
 #include "core/extensibility.hpp"
 #include "core/http.hpp"
@@ -1014,4 +1015,22 @@ TEST_CASE("MCP OAuth tokens, deferred/codemode exposure, tool_search, and resour
   CHECK_FALSE(res.is_error);
   tools = mcp_registered_tools(mtx, &st);
   CHECK(has_tool("mcp__def__ping"));
+}
+
+TEST_CASE("Cross-platform clipboard command selection") {
+  const auto mac = clipboard_commands_for_env(true, "", "", "");
+  CHECK(mac.copy_text_cmd.find("pbcopy") != std::string::npos);
+  CHECK(mac.read_text_cmd.find("pbpaste") != std::string::npos);
+
+  const auto wayland = clipboard_commands_for_env(false, "wayland-0", ":0", "");
+  CHECK(wayland.copy_text_cmd.find("wl-copy") != std::string::npos);
+  CHECK(wayland.read_image_png_cmd_template.find("wl-paste") != std::string::npos);
+
+  const auto x11 = clipboard_commands_for_env(false, "", ":0", "");
+  CHECK(x11.copy_text_cmd.find("xclip") != std::string::npos);
+  CHECK(x11.read_image_png_cmd_template.find("xclip") != std::string::npos);
+
+  const auto wsl = clipboard_commands_for_env(false, "", "", "Ubuntu");
+  CHECK(wsl.copy_text_cmd.find("clip.exe") != std::string::npos);
+  CHECK(wsl.read_text_cmd.find("powershell.exe") != std::string::npos);
 }
