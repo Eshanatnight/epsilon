@@ -86,6 +86,7 @@ ThinkingPreview truncate_thinking_preview(std::string_view thinking, bool expand
 
 ftxui::Element render_markdown(std::string_view text, const Theme& theme, std::string_view base_color_token = "text");
 ftxui::Element render_user_message(const TranscriptItem& item, const Theme& theme);
+ftxui::Element render_skill_message(const TranscriptItem& item, const Theme& theme, bool expand_skills);
 ftxui::Element render_assistant_message(const TranscriptItem& item, const Theme& theme, bool show_thinking,
                                         bool expand_thinking = false);
 ftxui::Element render_tool_execution(const TranscriptItem& item, const Theme& theme, bool expand_tools,

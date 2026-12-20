@@ -155,13 +155,50 @@ static void populate_tool_call_item(TranscriptItem& ti, const std::string& tname
   }
 }
 
+static void append_user_transcript_items(std::vector<TranscriptItem>& out, std::string_view text) {
+  std::string_view rem = text;
+  bool pushed_skill = false;
+  while (true) {
+    while (!rem.empty() && (rem.front() == '\n' || rem.front() == '\r' || rem.front() == ' ' || rem.front() == '\t')) {
+      rem.remove_prefix(1);
+    }
+    if (!rem.starts_with("<skill ")) break;
+    const std::size_t gt = rem.find('>');
+    const std::size_t close = (gt != std::string_view::npos) ? rem.find("</skill>", gt + 1) : std::string_view::npos;
+    if (gt == std::string_view::npos || close == std::string_view::npos) break;
+
+    const std::string_view header = rem.substr(0, gt);
+    std::string name;
+    if (const std::size_t np = header.find("name=\""); np != std::string_view::npos) {
+      const std::size_t nstart = np + 6;
+      const std::size_t nend = header.find('"', nstart);
+      if (nend != std::string_view::npos) name = std::string(header.substr(nstart, nend - nstart));
+    }
+    std::string_view body = rem.substr(gt + 1, close - (gt + 1));
+    while (!body.empty() && (body.front() == '\n' || body.front() == '\r')) body.remove_prefix(1);
+    while (!body.empty() && (body.back() == '\n' || body.back() == '\r')) body.remove_suffix(1);
+
+    out.push_back(TranscriptItem{
+        .role = "skill",
+        .title = name.empty() ? "skill" : std::move(name),
+        .text = std::string(body),
+    });
+    pushed_skill = true;
+    rem.remove_prefix(close + 8);
+  }
+  while (!rem.empty() && (rem.front() == '\n' || rem.front() == '\r')) rem.remove_prefix(1);
+  if (!rem.empty() || !pushed_skill) {
+    out.push_back(TranscriptItem{.role = "user", .title = "You", .text = std::string(rem)});
+  }
+}
+
 std::vector<TranscriptItem> build_transcript_from_session(const SessionState& session, const std::string& cwd) {
   std::vector<TranscriptItem> out;
   const auto ctx = session_build_context(session);
   std::unordered_map<std::string, std::pair<std::string, nlohmann::json>> tool_calls_by_id;
   for (const auto& m : ctx.messages) {
     if (m.role == "user") {
-      out.push_back(TranscriptItem{.role = "user", .title = "You", .text = message_plain_text(m)});
+      append_user_transcript_items(out, message_plain_text(m));
     } else if (m.role == "assistant") {
       std::string think;
       for (const auto& b : m.content) {
@@ -573,7 +610,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     if (agent_thread.joinable()) agent_thread.join();
     {
       std::lock_guard<std::mutex> lock(ui_mutex);
-      transcript.push_back(TranscriptItem{.role = "user", .title = "You", .text = text});
+      append_user_transcript_items(transcript, text);
       auto_follow = true;
       scroll_ratio = 1.0f;
     }

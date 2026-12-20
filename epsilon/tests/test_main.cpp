@@ -3004,4 +3004,44 @@ TEST_CASE("TUI text selection highlight, extraction, and toast notice") {
   CHECK(editor_str.find("esc to interrupt") == std::string::npos);
 }
 
+TEST_CASE("Skill invocation transcript parsing and rendering") {
+  const Theme dark = theme_builtin_dark();
+  TranscriptItem skill_item{.role = "skill", .title = "cpp", .text = "# Writing C++ properly"};
+
+  const std::string collapsed = render_element_to_string(render_skill_message(skill_item, dark, false), 80, 5);
+  CHECK(collapsed.find("[skill] cpp (ctrl+o to expand)") != std::string::npos);
+  CHECK(collapsed.find("Writing C++ properly") == std::string::npos);
+
+  const std::string expanded = render_element_to_string(render_skill_message(skill_item, dark, true), 80, 7);
+  CHECK(expanded.find("[skill] cpp (ctrl+o to collapse)") != std::string::npos);
+  CHECK(expanded.find("Writing C++ properly") != std::string::npos);
+
+  // Session resume parses <skill> block + trailing prompt into separate transcript items
+  const auto tmp_dir = std::filesystem::temp_directory_path() / "epsilon-skill-transcript-test";
+  std::filesystem::remove_all(tmp_dir);
+  std::filesystem::create_directories(tmp_dir);
+  SessionState sess = session_create(tmp_dir / "agent", tmp_dir.string(), std::nullopt, true);
+  AgentMessage m1;
+  m1.role = "user";
+  m1.content.push_back({.type = "text",
+                        .text = "<skill name=\"cpp\" location=\"/tmp/SKILL.md\">\nReferences here.\n</skill>\n\nfix bug"});
+  sess = session_append_message(sess, m1);
+  AgentMessage m2;
+  m2.role = "user";
+  m2.content.push_back({.type = "text", .text = "<skill name=\"rust\" location=\"/tmp/r/SKILL.md\">\nRust\n</skill>"});
+  sess = session_append_message(sess, m2);
+
+  const auto items = build_transcript_from_session(sess, tmp_dir.string());
+  REQUIRE(items.size() == 3);
+  CHECK(items[0].role == "skill");
+  CHECK(items[0].title == "cpp");
+  CHECK(items[0].text == "References here.");
+  CHECK(items[1].role == "user");
+  CHECK(items[1].text == "fix bug");
+  CHECK(items[2].role == "skill");
+  CHECK(items[2].title == "rust");
+  CHECK(items[2].text == "Rust");
+  std::filesystem::remove_all(tmp_dir);
+}
+
 

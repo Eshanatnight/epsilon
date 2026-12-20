@@ -1005,6 +1005,30 @@ ftxui::Element render_user_message(const TranscriptItem& item, const Theme& them
          ftxui::bgcolor(to_ftxui_color(theme, "userMessageBg"));
 }
 
+ftxui::Element render_skill_message(const TranscriptItem& item, const Theme& theme, bool expand_skills) {
+  ftxui::Elements body_rows;
+  body_rows.push_back(ftxui::hbox({
+      ftxui::text("[skill]") | ftxui::bold | ftxui::color(to_ftxui_color(theme, "customMessageLabel")),
+      ftxui::text(" " + item.title) | ftxui::color(to_ftxui_color(theme, "customMessageText")),
+      ftxui::text(expand_skills ? " (ctrl+o to collapse)" : " (ctrl+o to expand)") |
+          ftxui::color(to_ftxui_color(theme, "dim")),
+  }));
+  if (expand_skills && !item.text.empty()) {
+    body_rows.push_back(ftxui::text(""));
+    body_rows.push_back(render_markdown(item.text, theme, "customMessageText"));
+  }
+  return ftxui::vbox({
+             ftxui::text(""),
+             ftxui::hbox({
+                 ftxui::text(" "),
+                 ftxui::vbox(std::move(body_rows)) | ftxui::flex,
+                 ftxui::text(" "),
+             }),
+             ftxui::text(""),
+         }) |
+         ftxui::bgcolor(to_ftxui_color(theme, "customMessageBg"));
+}
+
 ThinkingPreview truncate_thinking_preview(std::string_view thinking, bool expand_thinking, std::size_t max_lines,
                                           std::size_t max_chars) {
   if (expand_thinking || thinking.empty()) {
@@ -1436,6 +1460,7 @@ ftxui::Element render_context_usage(const ContextBreakdown& b, const Theme& them
 ftxui::Element render_transcript_item(const TranscriptItem& item, const Theme& theme, bool show_thinking,
                                       bool expand_tools, std::int64_t now_ms_val) {
   if (item.role == "user") return render_user_message(item, theme);
+  if (item.role == "skill") return render_skill_message(item, theme, expand_tools);
   if (item.role == "assistant") return render_assistant_message(item, theme, show_thinking, expand_tools);
   if (item.role == "tool") return render_tool_execution(item, theme, expand_tools, now_ms_val);
   if (item.role == "bash") return render_bash_execution(item, theme, expand_tools);
