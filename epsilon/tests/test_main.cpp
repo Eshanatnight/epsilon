@@ -523,3 +523,13 @@ TEST_CASE("CLI --thinking, --provider, and --api-key validation") {
     CHECK(opts.api_key == "sk-123");
   }
 }
+
+TEST_CASE("CLI @image MIME type detection") {
+  CHECK(detect_image_mime_type("a.png") == "image/png");
+  CHECK(detect_image_mime_type("a.JPG") == "image/jpeg");
+  CHECK(detect_image_mime_type("a.jpeg") == "image/jpeg");
+  CHECK(detect_image_mime_type("a.gif") == "image/gif");
+  CHECK(detect_image_mime_type("a.webp") == "image/webp");
+  CHECK(detect_image_mime_type("a.bmp") == "image/bmp");
+  CHECK_FALSE(detect_image_mime_type("a.txt").has_value());
+}

@@ -74,3 +74,4 @@ struct CliOptions {
 CliOptions parse_cli_args(const std::vector<std::string>& args, const std::filesystem::path& default_agent_dir_val);
 McpAddOptions parse_mcp_add_args(const std::vector<std::string>& args);
 ExecutionMode resolve_execution_mode(const CliOptions& opts, bool stdin_tty, bool stdout_tty);
+std::optional<std::string> detect_image_mime_type(const std::filesystem::path& p);

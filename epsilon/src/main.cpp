@@ -313,24 +313,27 @@ int main(int argc, char* argv[]) {
     if (arg.starts_with("@") && arg.size() > 1) {
       std::filesystem::path p(expand_tilde(arg.substr(1)));
       if (p.is_relative()) p = std::filesystem::path(cwd) / p;
-      const std::string ext_s = to_lower_str(p.extension().string());
-      if (ext_s == ".png" || ext_s == ".jpg" || ext_s == ".jpeg" || ext_s == ".gif" || ext_s == ".webp") {
+      if (const auto mime = detect_image_mime_type(p)) {
         std::ifstream ifs(p, std::ios::binary | std::ios::ate);
-        if (ifs) {
-          const auto sz = ifs.tellg();
-          std::string buf(static_cast<size_t>(sz), '\0');
-          ifs.seekg(0);
-          ifs.read(buf.data(), sz);
-          initial_images.push_back({.type = "image", .data = base64_encode(buf), .mime_type = (ext_s == ".png" ? "image/png" : "image/jpeg")});
+        if (!ifs) {
+          std::cerr << "Error: cannot read image file: " << arg.substr(1) << "\n";
+          return 1;
         }
+        const auto sz = ifs.tellg();
+        std::string buf(static_cast<size_t>(sz), '\0');
+        ifs.seekg(0);
+        ifs.read(buf.data(), sz);
+        initial_images.push_back({.type = "image", .data = base64_encode(buf), .mime_type = *mime});
       } else {
         std::ifstream ifs(p);
-        if (ifs) {
-          std::ostringstream fss;
-          fss << ifs.rdbuf();
-          if (!initial_prompt.empty()) initial_prompt += "\n\n";
-          initial_prompt += "<file path=\"" + arg.substr(1) + "\">\n" + fss.str() + "\n</file>";
+        if (!ifs) {
+          std::cerr << "Error: cannot read file: " << arg.substr(1) << "\n";
+          return 1;
         }
+        std::ostringstream fss;
+        fss << ifs.rdbuf();
+        if (!initial_prompt.empty()) initial_prompt += "\n\n";
+        initial_prompt += "<file path=\"" + arg.substr(1) + "\">\n" + fss.str() + "\n</file>";
       }
     } else {
       if (!initial_prompt.empty()) initial_prompt += " ";

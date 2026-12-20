@@ -490,3 +490,13 @@ ExecutionMode resolve_execution_mode(const CliOptions& opts, bool stdin_tty, boo
   if (opts.mode == "text" || opts.print || !stdin_tty || !stdout_tty) return ExecutionMode::Print;
   return ExecutionMode::Interactive;
 }
+
+std::optional<std::string> detect_image_mime_type(const std::filesystem::path& p) {
+  const std::string ext_s = to_lower_str(p.extension().string());
+  if (ext_s == ".png") return "image/png";
+  if (ext_s == ".jpg" || ext_s == ".jpeg") return "image/jpeg";
+  if (ext_s == ".gif") return "image/gif";
+  if (ext_s == ".webp") return "image/webp";
+  if (ext_s == ".bmp") return "image/bmp";
+  return std::nullopt;
+}
