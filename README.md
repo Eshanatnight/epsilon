@@ -51,30 +51,30 @@ ctest --test-dir epsilon/build --output-on-failure
 
 ```bash
 # Interactive FTXUI TUI (fullscreen by default)
-./epsilon/build/epsilon
-./epsilon/build/epsilon --tui-mode regular
+./epsilon/build/ep
+./epsilon/build/ep --tui-mode regular
 
 # Antigravity over Agent Client Protocol (`agy acp --stdio`)
-./epsilon/build/epsilon --acp
+./epsilon/build/ep --acp
 
 # Print, JSONL event stream, and RPC modes
-./epsilon/build/epsilon -p "Explain this codebase"
-./epsilon/build/epsilon --mode json "List files"
-./epsilon/build/epsilon --mode rpc
+./epsilon/build/ep -p "Explain this codebase"
+./epsilon/build/ep --mode json "List files"
+./epsilon/build/ep --mode rpc
 
 # Attach files or images in initial prompt
-./epsilon/build/epsilon @src/main.cpp "Review this file"
+./epsilon/build/ep @src/main.cpp "Review this file"
 
 # Session management from CLI
-./epsilon/build/epsilon --continue
-./epsilon/build/epsilon --resume
-./epsilon/build/epsilon --session <path|id>
-./epsilon/build/epsilon --fork <path|id>
-./epsilon/build/epsilon --export <session.jsonl> [output.html]
+./epsilon/build/ep --continue
+./epsilon/build/ep --resume
+./epsilon/build/ep --session <path|id>
+./epsilon/build/ep --fork <path|id>
+./epsilon/build/ep --export <session.jsonl> [output.html]
 
 # Auth and MCP subcommands
-./epsilon/build/epsilon auth <login|logout|check|print-api-key|print-bearer-token> [provider] [--api-key <key>]
-./epsilon/build/epsilon mcp <list|add|remove|login|logout> [...]
+./epsilon/build/ep auth <login|logout|check|print-api-key|print-bearer-token> [provider] [--api-key <key>]
+./epsilon/build/ep mcp <list|add|remove|login|logout> [...]
 ```
 
 #### CLI Options

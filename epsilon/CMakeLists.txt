@@ -100,9 +100,9 @@ target_compile_options(epsilon_core PRIVATE
   -Wno-unused-parameter
 )
 
-add_executable(epsilon src/main.cpp)
-target_link_libraries(epsilon PRIVATE epsilon_core)
-target_compile_options(epsilon PRIVATE -Wall -Wextra -Wpedantic -Wno-unused-parameter)
+add_executable(ep src/main.cpp)
+target_link_libraries(ep PRIVATE epsilon_core)
+target_compile_options(ep PRIVATE -Wall -Wextra -Wpedantic -Wno-unused-parameter)
 
 enable_testing()
 add_executable(epsilon_tests tests/test_main.cpp)

@@ -25,9 +25,9 @@ static void print_help() {
   std::cout << R"(Epsilon - C++23 Terminal Coding Agent
 
 Usage:
-  epsilon [options] [--] [@files...] [messages...]
-  epsilon auth <login|logout|check|print-api-key|print-bearer-token> [provider] [--api-key <key>]
-  epsilon mcp <list|add|remove|login|logout> [...]
+  ep [options] [--] [@files...] [messages...]
+  ep auth <login|logout|check|print-api-key|print-bearer-token> [provider] [--api-key <key>]
+  ep mcp <list|add|remove|login|logout> [...]
 
 Options:
   --provider <name>           Provider name (requires --model)
@@ -164,7 +164,7 @@ int main(int argc, char* argv[]) {
       std::cout << *k << "\n";
       return 0;
     }
-    std::cerr << "Usage: epsilon auth <login|logout|check|print-api-key|print-bearer-token> <provider> [--api-key <key>]\n";
+    std::cerr << "Usage: ep auth <login|logout|check|print-api-key|print-bearer-token> <provider> [--api-key <key>]\n";
     return 1;
   }
 
@@ -213,7 +213,7 @@ int main(int argc, char* argv[]) {
       std::cout << "Cleared MCP token for " << sargs[1] << "\n";
       return 0;
     }
-    std::cerr << "Usage: epsilon mcp <list|add|remove|login|logout> [...]\n";
+    std::cerr << "Usage: ep mcp <list|add|remove|login|logout> [...]\n";
     return 1;
   }
   const auto& opt_provider = opts.provider;

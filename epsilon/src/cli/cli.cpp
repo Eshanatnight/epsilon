@@ -484,7 +484,7 @@ McpAddOptions parse_mcp_add_args(const std::vector<std::string>& args) {
   }
 
   if (out.name.empty()) {
-    out.error = "Usage: epsilon mcp add <name> [--type stdio|http] [--command <cmd> | --url <url>] [--args <csv>] [--env K=V] [--header K=V] [--disabled] [-- <cmd> [args...]]";
+    out.error = "Usage: ep mcp add <name> [--type stdio|http] [--command <cmd> | --url <url>] [--args <csv>] [--env K=V] [--header K=V] [--disabled] [-- <cmd> [args...]]";
     return out;
   }
   if (out.type.empty()) {
