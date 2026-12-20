@@ -110,14 +110,26 @@ static bool command_exists(const std::string& name) {
   return false;
 }
 
-static std::string build_simple_diff(const std::string& old_text, const std::string& new_text, const std::string& file_path) {
+std::string build_unified_diff(const std::string& old_text, const std::string& new_text, int context_lines, int* first_changed_line) {
   auto split = [](const std::string& s) {
     std::vector<std::string> v;
-    std::istringstream iss(s);
-    std::string line;
-    while (std::getline(iss, line)) v.push_back(line);
+    size_t start = 0;
+    while (start <= s.size()) {
+      const size_t nl = s.find('\n', start);
+      if (nl == std::string::npos) {
+        std::string line = s.substr(start);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!(start == s.size() && line.empty())) v.push_back(std::move(line));
+        break;
+      }
+      std::string line = s.substr(start, nl - start);
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      v.push_back(std::move(line));
+      start = nl + 1;
+    }
     return v;
   };
+
   const auto old_lines = split(old_text);
   const auto new_lines = split(new_text);
 
@@ -128,16 +140,114 @@ static std::string build_simple_diff(const std::string& old_text, const std::str
          old_lines[old_lines.size() - 1 - suffix] == new_lines[new_lines.size() - 1 - suffix]) {
     ++suffix;
   }
+
+  if (prefix == old_lines.size() && prefix == new_lines.size()) {
+    if (first_changed_line) *first_changed_line = 0;
+    return "";
+  }
+
+  struct DiffOp {
+    char op; // ' ', '-', '+'
+    int old_idx; // 0-based
+    int new_idx; // 0-based
+    std::string text;
+  };
+  std::vector<DiffOp> ops;
+  ops.reserve(old_lines.size() + new_lines.size());
+
+  for (size_t i = 0; i < prefix; ++i) {
+    ops.push_back({' ', static_cast<int>(i), static_cast<int>(i), old_lines[i]});
+  }
+
+  const size_t m = old_lines.size() - prefix - suffix;
+  const size_t n = new_lines.size() - prefix - suffix;
+  if (m > 0 && n > 0 && m * n <= 4000000) {
+    std::vector<int> dp((m + 1) * (n + 1), 0);
+    auto at = [&](size_t i, size_t j) -> int& { return dp[i * (n + 1) + j]; };
+    for (size_t i = m; i > 0; --i) {
+      for (size_t j = n; j > 0; --j) {
+        if (old_lines[prefix + i - 1] == new_lines[prefix + j - 1]) {
+          at(i - 1, j - 1) = 1 + at(i, j);
+        } else {
+          at(i - 1, j - 1) = std::max(at(i, j - 1), at(i - 1, j));
+        }
+      }
+    }
+    size_t i = 0, j = 0;
+    while (i < m && j < n) {
+      if (old_lines[prefix + i] == new_lines[prefix + j]) {
+        ops.push_back({' ', static_cast<int>(prefix + i), static_cast<int>(prefix + j), old_lines[prefix + i]});
+        ++i;
+        ++j;
+      } else if (at(i + 1, j) >= at(i, j + 1)) {
+        ops.push_back({'-', static_cast<int>(prefix + i), static_cast<int>(prefix + j), old_lines[prefix + i]});
+        ++i;
+      } else {
+        ops.push_back({'+', static_cast<int>(prefix + i), static_cast<int>(prefix + j), new_lines[prefix + j]});
+        ++j;
+      }
+    }
+    while (i < m) {
+      ops.push_back({'-', static_cast<int>(prefix + i), static_cast<int>(prefix + j), old_lines[prefix + i]});
+      ++i;
+    }
+    while (j < n) {
+      ops.push_back({'+', static_cast<int>(prefix + i), static_cast<int>(prefix + j), new_lines[prefix + j]});
+      ++j;
+    }
+  } else {
+    for (size_t i = 0; i < m; ++i) {
+      ops.push_back({'-', static_cast<int>(prefix + i), static_cast<int>(prefix), old_lines[prefix + i]});
+    }
+    for (size_t j = 0; j < n; ++j) {
+      ops.push_back({'+', static_cast<int>(prefix + m), static_cast<int>(prefix + j), new_lines[prefix + j]});
+    }
+  }
+
+  for (size_t k = 0; k < suffix; ++k) {
+    const int oi = static_cast<int>(old_lines.size() - suffix + k);
+    const int ni = static_cast<int>(new_lines.size() - suffix + k);
+    ops.push_back({' ', oi, ni, old_lines[static_cast<size_t>(oi)]});
+  }
+
+  if (first_changed_line) {
+    *first_changed_line = 0;
+    for (const auto& op : ops) {
+      if (op.op != ' ') {
+        *first_changed_line = op.new_idx + 1;
+        break;
+      }
+    }
+  }
+
+  const int ctx = std::max(0, context_lines);
+  std::vector<std::pair<size_t, size_t>> hunks;
+  for (size_t i = 0; i < ops.size(); ++i) {
+    if (ops[i].op == ' ') continue;
+    const size_t start = (i > static_cast<size_t>(ctx)) ? (i - static_cast<size_t>(ctx)) : 0;
+    const size_t end = std::min(ops.size(), i + static_cast<size_t>(ctx) + 1);
+    if (!hunks.empty() && start <= hunks.back().second) {
+      hunks.back().second = std::max(hunks.back().second, end);
+    } else {
+      hunks.emplace_back(start, end);
+    }
+  }
+
   std::ostringstream oss;
-  oss << "--- " << file_path << "\n+++ " << file_path << "\n";
-  const size_t ctx_start = prefix > 2 ? prefix - 2 : 0;
-  const size_t old_end = old_lines.size() - suffix;
-  const size_t new_end = new_lines.size() - suffix;
-  oss << "@@ -" << (ctx_start + 1) << "," << (old_end - ctx_start)
-      << " +" << (ctx_start + 1) << "," << (new_end - ctx_start) << " @@\n";
-  for (size_t i = ctx_start; i < prefix; ++i) oss << " " << old_lines[i] << "\n";
-  for (size_t i = prefix; i < old_end; ++i) oss << "-" << old_lines[i] << "\n";
-  for (size_t i = prefix; i < new_end; ++i) oss << "+" << new_lines[i] << "\n";
+  for (const auto& [hstart, hend] : hunks) {
+    int old_start = ops[hstart].old_idx + 1;
+    int new_start = ops[hstart].new_idx + 1;
+    int old_cnt = 0;
+    int new_cnt = 0;
+    for (size_t k = hstart; k < hend; ++k) {
+      if (ops[k].op != '+') ++old_cnt;
+      if (ops[k].op != '-') ++new_cnt;
+    }
+    oss << "@@ -" << old_start << "," << old_cnt << " +" << new_start << "," << new_cnt << " @@\n";
+    for (size_t k = hstart; k < hend; ++k) {
+      oss << ops[k].op << ops[k].text << "\n";
+    }
+  }
   return oss.str();
 }
 
@@ -398,7 +508,7 @@ ToolResult tool_edit(const nlohmann::json& args, ToolContext& ctx) {
     }
     updated.append(norm.data() + cursor, norm.size() - cursor);
 
-    const std::string diff = build_simple_diff(norm, updated, raw_path);
+    const std::string diff = build_unified_diff(norm, updated, 4);
     std::string final_bytes;
     if (has_bom) final_bytes.append("\xEF\xBB\xBF");
     final_bytes.append(uses_crlf ? restore_crlf(updated) : updated);

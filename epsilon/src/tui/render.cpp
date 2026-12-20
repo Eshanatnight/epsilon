@@ -1060,9 +1060,9 @@ ftxui::Elements render_diff_lines(const std::vector<std::string>& lines, const T
   int new_ln = 1;
   ftxui::Elements out;
 
-  auto fmt_ln = [](int n) {
-    char buf[16];
-    std::snprintf(buf, sizeof(buf), "%4d │ ", n);
+  auto fmt_ln = [](std::string_view prefix, int n) {
+    char buf[24];
+    std::snprintf(buf, sizeof(buf), "%.*s%4d ", static_cast<int>(prefix.size()), prefix.data(), n);
     return std::string(buf);
   };
 
@@ -1073,30 +1073,32 @@ ftxui::Elements render_diff_lines(const std::vector<std::string>& lines, const T
       if (const auto plus = line.find('+'); plus != std::string::npos) {
         if (std::sscanf(line.c_str() + plus, "+%d", &n) == 1) new_ln = n;
       }
-      out.push_back(ftxui::text(line) | ftxui::color(ctx_col));
+      out.push_back(ftxui::text("...") | ftxui::color(dim_col));
       continue;
     }
     if (line.starts_with("+++") || line.starts_with("---")) {
-      out.push_back(ftxui::text(line) | ftxui::color(ctx_col));
       continue;
     }
     if (line.starts_with("+")) {
+      const std::string body = line.substr(1);
       out.push_back(ftxui::hbox({
-          ftxui::text(fmt_ln(new_ln++)) | ftxui::color(dim_col),
-          ftxui::paragraph(line) | ftxui::color(add_col) | ftxui::flex,
+          ftxui::text(fmt_ln("+ ", new_ln++)) | ftxui::color(add_col),
+          (body.empty() ? ftxui::text("") : ftxui::paragraph(body)) | ftxui::color(add_col) | ftxui::flex,
       }));
       continue;
     }
     if (line.starts_with("-")) {
+      const std::string body = line.substr(1);
       out.push_back(ftxui::hbox({
-          ftxui::text(fmt_ln(old_ln++)) | ftxui::color(dim_col),
-          ftxui::paragraph(line) | ftxui::color(rem_col) | ftxui::flex,
+          ftxui::text(fmt_ln("- ", old_ln++)) | ftxui::color(rem_col),
+          (body.empty() ? ftxui::text("") : ftxui::paragraph(body)) | ftxui::color(rem_col) | ftxui::flex,
       }));
       continue;
     }
+    const std::string body = line.starts_with(" ") ? line.substr(1) : line;
     out.push_back(ftxui::hbox({
-        ftxui::text(fmt_ln(new_ln)) | ftxui::color(dim_col),
-        ftxui::paragraph(line) | ftxui::color(ctx_col) | ftxui::flex,
+        ftxui::text(fmt_ln("  ", new_ln)) | ftxui::color(dim_col),
+        (body.empty() ? ftxui::text("") : ftxui::paragraph(body)) | ftxui::color(ctx_col) | ftxui::flex,
     }));
     ++old_ln;
     ++new_ln;

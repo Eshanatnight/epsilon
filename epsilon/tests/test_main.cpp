@@ -387,9 +387,17 @@ TEST_CASE("TUI pure renderers match epsilon layout") {
     edit_item.text = "@@ -10,2 +10,2 @@\n-old line\n+new line\n ctx";
     const std::string out = render_element_to_string(render_tool_execution(edit_item, dark, false), 80, 10);
     CHECK(out.find("edit src/main.cpp:10") != std::string::npos);
-    CHECK(out.find("  10 │ -old line") != std::string::npos);
-    CHECK(out.find("  10 │ +new line") != std::string::npos);
-    CHECK(out.find("  11 │  ctx") != std::string::npos);
+    CHECK(out.find("...") != std::string::npos);
+    CHECK(out.find("-   10 old line") != std::string::npos);
+    CHECK(out.find("+   10 new line") != std::string::npos);
+    CHECK(out.find("    11 ctx") != std::string::npos);
+
+    const std::string multi = build_unified_diff(
+        "a1\na2\na3\na4\na5\na6\na7\na8\na9\na10\na11\na12\na13\na14\na15\n",
+        "a1-mod\na2\na3\na4\na5\na6\na7\na8\na9\na10\na11\na12\na13\na14\na15-mod\n",
+        2);
+    CHECK(multi.find("@@ -1,3 +1,3 @@") != std::string::npos);
+    CHECK(multi.find("@@ -13,3 +13,3 @@") != std::string::npos);
   }
 
   SUBCASE("Bash tool elapsed timer and expanded header resources") {

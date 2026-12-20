@@ -1,4 +1,5 @@
 #include "core/acp.hpp"
+#include "core/tools.hpp"
 #include "core/json_util.hpp"
 
 #include <csignal>
@@ -388,6 +389,8 @@ AgentMessage acp_prompt(
     std::string name;
     nlohmann::json args = nlohmann::json::object();
     std::string text;
+    std::string diff;
+    int first_changed_line = 0;
     bool started = false;
     bool finished = false;
   };
@@ -524,13 +527,50 @@ AgentMessage acp_prompt(
           if (!chunk.empty()) {
             ts.text += chunk;
           }
+          if (upd.contains("content") && upd["content"].is_array()) {
+            for (const auto& item : upd["content"]) {
+              if (!item.is_object() || item.value("type", "") != "diff") continue;
+              if (item.contains("path") && item["path"].is_string() && !ts.args.contains("path")) {
+                ts.args["path"] = item["path"];
+              }
+              if (item.contains("oldText") && item["oldText"].is_string() &&
+                  item.contains("newText") && item["newText"].is_string()) {
+                int fcl = 0;
+                const std::string d = build_unified_diff(
+                    item["oldText"].get<std::string>(),
+                    item["newText"].get<std::string>(),
+                    4,
+                    &fcl);
+                if (!d.empty()) {
+                  ts.diff = d;
+                  ts.first_changed_line = fcl;
+                }
+              }
+            }
+          }
           if (!chunk.empty() || !next_args.empty()) {
             if (cb.on_tool_exec_update) cb.on_tool_exec_update(tid, ts.name, ts.args, chunk);
           }
           const std::string status = upd.value("status", "");
           if (!ts.finished && (status == "completed" || status == "failed")) {
             ts.finished = true;
-            const nlohmann::json res_json = {{"content", nlohmann::json::array({{{"type", "text"}, {"text", ts.text}}})}};
+            if (ts.diff.empty() && ts.name == "edit" &&
+                ts.args.contains("oldText") && ts.args["oldText"].is_string() &&
+                ts.args.contains("newText") && ts.args["newText"].is_string()) {
+              int fcl = 0;
+              ts.diff = build_unified_diff(
+                  ts.args["oldText"].get<std::string>(),
+                  ts.args["newText"].get<std::string>(),
+                  4,
+                  &fcl);
+              ts.first_changed_line = fcl;
+            }
+            nlohmann::json res_json = {{"content", nlohmann::json::array({{{"type", "text"}, {"text", ts.text}}})}};
+            if (!ts.diff.empty()) {
+              nlohmann::json det = {{"diff", ts.diff}};
+              if (ts.first_changed_line > 0) det["firstChangedLine"] = ts.first_changed_line;
+              res_json["details"] = std::move(det);
+            }
             if (cb.on_tool_exec_end) cb.on_tool_exec_end(tid, ts.name, ts.args, res_json, status == "failed");
           }
           return;
