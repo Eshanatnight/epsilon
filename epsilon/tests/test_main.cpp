@@ -2902,3 +2902,36 @@ TEST_CASE("config.toml: migration from settings.json and incremental key migrati
   }
 }
 
+TEST_CASE("session_list: distinguishes empty sessions from sessions with chat messages") {
+  TempDir tmp;
+  const std::filesystem::path agent_dir = tmp.path / "agent";
+  const std::filesystem::path cwd = tmp.path / "proj";
+  std::filesystem::create_directories(agent_dir);
+  std::filesystem::create_directories(cwd);
+
+  const SessionState empty_sess = session_create(agent_dir, cwd.string(), std::nullopt, true);
+  SessionState chat_sess = session_create(agent_dir, cwd.string(), std::nullopt, true);
+  AgentMessage msg;
+  msg.role = "user";
+  msg.content.push_back({.type = "text", .text = "hello world"});
+  chat_sess = session_append_message(chat_sess, msg);
+
+  const auto listed = session_list(chat_sess, false);
+  REQUIRE(listed.size() == 2);
+
+  size_t empty_count = 0;
+  size_t chat_count = 0;
+  for (const auto& s : listed) {
+    if (s.id == empty_sess.header.id) {
+      CHECK(s.message_count == 0);
+      ++empty_count;
+    } else if (s.id == chat_sess.header.id) {
+      CHECK(s.message_count == 1);
+      CHECK(s.first_message == "hello world");
+      ++chat_count;
+    }
+  }
+  CHECK(empty_count == 1);
+  CHECK(chat_count == 1);
+}
+

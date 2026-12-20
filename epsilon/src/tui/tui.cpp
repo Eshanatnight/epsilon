@@ -858,16 +858,18 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     }
     if (cmd == "/resume") {
       const auto list = session_list(agent.session, false);
-      if (list.empty()) add_system_msg("No saved sessions for this directory.");
-      else {
-        std::vector<PickerItem> items;
-        for (const auto& s : list) {
-          items.push_back(PickerItem{
-              .value = s.path,
-              .primary = s.name.empty() ? s.id.substr(0, 8) : s.name,
-              .secondary = s.first_message.substr(0, 48),
-          });
-        }
+      std::vector<PickerItem> items;
+      for (const auto& s : list) {
+        if (s.message_count == 0) continue;
+        items.push_back(PickerItem{
+            .value = s.path,
+            .primary = s.name.empty() ? s.id.substr(0, 8) : s.name,
+            .secondary = s.first_message.substr(0, 48),
+        });
+      }
+      if (items.empty()) {
+        add_system_msg("No saved sessions for this directory.");
+      } else {
         open_picker("Resume Session", "", std::move(items), [&](const std::string& path) {
           if (auto loaded = session_load_file(agent.config.agent_dir, path, agent.session.persist)) {
             agent_abort(agent);
@@ -1680,13 +1682,14 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       return true;
     }
 
+    constexpr float PAGE_SCROLL_STEP = 0.15f;
     if (ev == ftxui::Event::PageUp) {
       auto_follow = false;
-      scroll_ratio = std::max(0.0f, scroll_ratio - 0.25f);
+      scroll_ratio = std::max(0.0f, scroll_ratio - PAGE_SCROLL_STEP);
       return true;
     }
     if (ev == ftxui::Event::PageDown) {
-      scroll_ratio = std::min(1.0f, scroll_ratio + 0.25f);
+      scroll_ratio = std::min(1.0f, scroll_ratio + PAGE_SCROLL_STEP);
       if (scroll_ratio >= 0.99f) {
         scroll_ratio = 1.0f;
         auto_follow = true;
@@ -1704,7 +1707,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       return true;
     }
     if (ev.is_mouse()) {
-      constexpr float WHEEL_SCROLL_STEP = 0.02f;
+      constexpr float WHEEL_SCROLL_STEP = 0.005f;
       if (ev.mouse().button == ftxui::Mouse::WheelUp) {
         auto_follow = false;
         scroll_ratio = std::max(0.0f, scroll_ratio - WHEEL_SCROLL_STEP);
@@ -1712,7 +1715,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       }
       if (ev.mouse().button == ftxui::Mouse::WheelDown) {
         scroll_ratio = std::min(1.0f, scroll_ratio + WHEEL_SCROLL_STEP);
-        if (scroll_ratio >= 0.995f) {
+        if (scroll_ratio >= 0.998f) {
           scroll_ratio = 1.0f;
           auto_follow = true;
         }
