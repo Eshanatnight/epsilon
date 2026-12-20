@@ -399,6 +399,22 @@ SessionState session_append_context_edit(SessionState state, const std::string& 
   return append_entry(std::move(state), std::move(e));
 }
 
+SessionState session_append_custom(SessionState state, const std::string& custom_type, const nlohmann::json& data) {
+  SessionEntry e;
+  e.type = "custom";
+  e.raw = {{"customType", custom_type}, {"data", data}};
+  return append_entry(std::move(state), std::move(e));
+}
+
+std::optional<nlohmann::json> session_latest_custom_data(const SessionState& state, const std::string& custom_type) {
+  for (auto it = state.entries.rbegin(); it != state.entries.rend(); ++it) {
+    if (it->type == "custom" && it->raw.value("customType", "") == custom_type && it->raw.contains("data")) {
+      return it->raw["data"];
+    }
+  }
+  return std::nullopt;
+}
+
 std::pair<SessionState, bool> session_branch_to(SessionState state, const std::string& entry_id) {
   if (!find_entry_by_id(state, entry_id)) return {std::move(state), false};
   state.leaf_id = entry_id;

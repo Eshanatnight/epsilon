@@ -220,3 +220,37 @@ ThinkingLevel next_thinking_level(const Model& m, ThinkingLevel current) {
   }
   return avail.front();
 }
+
+ModelCatalog models_register_virtual(ModelCatalog cat, VirtualModelDefinition def) {
+  const std::string key = def.provider + "/" + def.id;
+  Model vm;
+  vm.id = def.id;
+  vm.name = def.name.empty() ? def.id : def.name;
+  vm.api = "pi-virtual";
+  vm.provider = def.provider;
+  vm.reasoning = true;
+  vm.context_window = 200000;
+  vm.max_tokens = 32000;
+  auto it = std::find_if(cat.models.begin(), cat.models.end(), [&](const Model& m) {
+    return m.provider == vm.provider && m.id == vm.id;
+  });
+  if (it != cat.models.end()) *it = vm;
+  else cat.models.push_back(vm);
+  cat.virtual_models[key] = std::move(def);
+  return cat;
+}
+
+std::optional<VirtualModelRoute> models_resolve_virtual_route(
+    const ModelCatalog& cat,
+    const std::string& provider,
+    const std::string& model_id,
+    const std::string& request_kind) {
+  const auto it = cat.virtual_models.find(provider + "/" + model_id);
+  if (it == cat.virtual_models.end()) return std::nullopt;
+  const auto& routes = it->second.routes;
+  if (auto r = routes.find(request_kind); r != routes.end()) return r->second;
+  if (auto r = routes.find("default"); r != routes.end()) return r->second;
+  if (auto r = routes.find("user"); r != routes.end()) return r->second;
+  if (!routes.empty()) return routes.begin()->second;
+  return std::nullopt;
+}

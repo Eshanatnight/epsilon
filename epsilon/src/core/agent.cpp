@@ -261,6 +261,7 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
 
   std::vector<AgentMessage> run_messages;
   bool aborted = false;
+  int turn_index = 0;
 
   while (!ctx.cancel_flag.load()) {
     Model cur_model;
@@ -271,9 +272,26 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
       std::lock_guard<std::mutex> lock(ctx.state_mutex);
       cur_model = ctx.model;
       cur_thinking = ctx.thinking_level;
+      if (cur_model.api == "pi-virtual") {
+        const std::string req_kind = (turn_index == 0) ? "user" : "continuation";
+        if (const auto route = models_resolve_virtual_route(ctx.models, cur_model.provider, cur_model.id, req_kind)) {
+          if (const auto phys = models_get(ctx.models, route->provider, route->model_id)) {
+            cur_model = *phys;
+            if (route->thinking) cur_thinking = clamp_thinking_level(cur_model, *route->thinking);
+            ctx.session = session_append_custom(std::move(ctx.session), "pi.virtual-model-state", {
+                {"virtualModel", ctx.model.provider + "/" + ctx.model.id},
+                {"requestKind", req_kind},
+                {"resolvedProvider", cur_model.provider},
+                {"resolvedModel", cur_model.id},
+                {"thinkingLevel", thinking_to_string(cur_thinking)},
+            });
+          }
+        }
+      }
       sctx = session_build_context(ctx.session);
       api_key = auth_resolve_api_key_mut(ctx.auth, cur_model.provider, models_provider_api_key(ctx.models, cur_model.provider)).value_or("");
     }
+    ++turn_index;
 
     if (ctx.config.auto_compaction && cur_model.api != "acp" &&
         should_compact(estimate_context_tokens(sctx.messages), cur_model.context_window)) {

@@ -136,6 +136,8 @@ SessionState session_append_branch_summary(
 SessionState session_append_session_info(SessionState state, const std::string& name);
 SessionState session_append_label(SessionState state, const std::string& target_id, const std::optional<std::string>& label);
 SessionState session_append_context_edit(SessionState state, const std::string& target_id, const std::optional<std::string>& replacement);
+SessionState session_append_custom(SessionState state, const std::string& custom_type, const nlohmann::json& data);
+std::optional<nlohmann::json> session_latest_custom_data(const SessionState& state, const std::string& custom_type);
 
 std::pair<SessionState, bool> session_branch_to(SessionState state, const std::string& entry_id);
 std::vector<SessionEntry> session_branch_path(const SessionState& state);

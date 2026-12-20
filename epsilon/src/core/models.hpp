@@ -18,11 +18,25 @@ struct ProviderExtra {
   std::map<std::string, std::string> headers;
 };
 
+struct VirtualModelRoute {
+  std::string provider;
+  std::string model_id;
+  std::optional<ThinkingLevel> thinking;
+};
+
+struct VirtualModelDefinition {
+  std::string id;
+  std::string name;
+  std::string provider = "pi-virtual";
+  std::map<std::string, VirtualModelRoute> routes;
+};
+
 struct ModelCatalog {
   std::filesystem::path agent_dir;
   std::vector<Model> models;
   std::map<std::string, ProviderExtra> provider_extras;
   std::vector<std::string> scoped_patterns;
+  std::map<std::string, VirtualModelDefinition> virtual_models;
 };
 
 ModelCatalog models_load(const std::filesystem::path& agent_dir);
@@ -33,6 +47,13 @@ Model models_default(const ModelCatalog& cat);
 std::optional<std::string> models_provider_api_key(const ModelCatalog& cat, const std::string& provider);
 ModelCatalog models_set_scoped(ModelCatalog cat, std::vector<std::string> patterns);
 std::vector<ModelMatch> models_resolved_scoped(const ModelCatalog& cat);
+
+ModelCatalog models_register_virtual(ModelCatalog cat, VirtualModelDefinition def);
+std::optional<VirtualModelRoute> models_resolve_virtual_route(
+    const ModelCatalog& cat,
+    const std::string& provider,
+    const std::string& model_id,
+    const std::string& request_kind);
 
 std::vector<ThinkingLevel> available_thinking_levels(const Model& m);
 ThinkingLevel clamp_thinking_level(const Model& m, ThinkingLevel lvl);

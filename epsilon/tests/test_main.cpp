@@ -912,3 +912,34 @@ TEST_CASE("Providers: Bedrock Converse payload and custom streamSimple provider 
   CHECK(resp.content[0].text == "custom-ok");
   providers_unregister_custom("my-custom-api");
 }
+
+TEST_CASE("Virtual Models (pi-virtual): route resolution and session state persistence") {
+  TempDir tmp;
+  ModelCatalog cat = models_load(tmp.path);
+  VirtualModelDefinition vdef;
+  vdef.id = "auto-router";
+  vdef.name = "Auto Router";
+  vdef.routes["user"] = VirtualModelRoute{.provider = "anthropic", .model_id = "claude-sonnet-4-5-20250929", .thinking = ThinkingLevel::High};
+  vdef.routes["continuation"] = VirtualModelRoute{.provider = "openai", .model_id = "gpt-5", .thinking = ThinkingLevel::Low};
+  cat = models_register_virtual(std::move(cat), vdef);
+
+  const auto vm = models_get(cat, "pi-virtual", "auto-router");
+  REQUIRE(vm.has_value());
+  CHECK(vm->api == "pi-virtual");
+
+  const auto r_user = models_resolve_virtual_route(cat, "pi-virtual", "auto-router", "user");
+  REQUIRE(r_user.has_value());
+  CHECK(r_user->provider == "anthropic");
+  CHECK(r_user->thinking == ThinkingLevel::High);
+
+  const auto r_cont = models_resolve_virtual_route(cat, "pi-virtual", "auto-router", "continuation");
+  REQUIRE(r_cont.has_value());
+  CHECK(r_cont->provider == "openai");
+  CHECK(r_cont->thinking == ThinkingLevel::Low);
+
+  SessionState sess = session_create(tmp.path, tmp.path.string(), std::nullopt, true);
+  sess = session_append_custom(std::move(sess), "pi.virtual-model-state", {{"resolvedModel", "gpt-5"}});
+  const auto latest = session_latest_custom_data(sess, "pi.virtual-model-state");
+  REQUIRE(latest.has_value());
+  CHECK((*latest)["resolvedModel"] == "gpt-5");
+}
