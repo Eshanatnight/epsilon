@@ -9,7 +9,7 @@
 static std::vector<std::string_view> split_lines_sv(std::string_view s) {
   std::vector<std::string_view> lines;
   if (s.empty()) {
-    lines.push_back("");
+    lines.emplace_back("");
     return lines;
   }
   size_t start = 0;
@@ -22,7 +22,7 @@ static std::vector<std::string_view> split_lines_sv(std::string_view s) {
     lines.push_back(s.substr(start, pos - start));
     start = pos + 1;
     if (start == s.size()) {
-      lines.push_back("");
+      lines.emplace_back("");
       break;
     }
   }

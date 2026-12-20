@@ -14,12 +14,12 @@
 #include "modes/modes.hpp"
 #include "tui/tui.hpp"
 
+#include <unistd.h>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
-#include <unistd.h>
 
 static void print_help() {
   std::cout << R"(Epsilon - C++23 Terminal Coding Agent
@@ -36,6 +36,7 @@ Options:
   --thinking <level>          off|minimal|low|medium|high|xhigh|max
   --models <patterns>         Comma-separated scoped model patterns
   --list-models [search]      List available models and exit
+  --api                       Force direct API mode (overrides config default_mode)
   --agy-acp                   Use Antigravity ACP (`agy acp`) backend
   --claude-acp                Use Claude Code ACP (`@agentclientprotocol/claude-agent-acp`)
   --codex-acp                 Use Codex ACP (`@agentclientprotocol/codex-acp`)
@@ -87,12 +88,16 @@ static std::string read_text_or_file(const std::string& arg) {
   std::error_code ec;
   if (std::filesystem::exists(exp, ec) && std::filesystem::is_regular_file(exp, ec)) {
     std::ifstream ifs(exp);
-    if (ifs) { std::ostringstream oss; oss << ifs.rdbuf(); return oss.str(); }
+    if (ifs) {
+      std::ostringstream oss;
+      oss << ifs.rdbuf();
+      return oss.str();
+    }
   }
   return arg;
 }
 
-int main(int argc, char* argv[]) {
+int main(int argc, char* argv[]) try {
   const std::string cwd = std::filesystem::current_path().string();
 
   std::vector<std::string> raw_args;
@@ -104,8 +109,14 @@ int main(int argc, char* argv[]) {
     std::cerr << "Error: " << *opts.error << "\n";
     return 1;
   }
-  if (opts.show_help) { print_help(); return 0; }
-  if (opts.show_version) { std::cout << "epsilon 0.1.0\n"; return 0; }
+  if (opts.show_help) {
+    print_help();
+    return 0;
+  }
+  if (opts.show_version) {
+    std::cout << "epsilon 0.1.0\n";
+    return 0;
+  }
 
   const std::filesystem::path agent_dir = opts.agent_dir;
 
@@ -143,7 +154,10 @@ int main(int argc, char* argv[]) {
         std::cout << "Saved OAuth credentials for " << prov << "\n";
         return 0;
       }
-      if (key.empty()) { std::cout << "Enter API key for " << prov << ": "; std::getline(std::cin, key); }
+      if (key.empty()) {
+        std::cout << "Enter API key for " << prov << ": ";
+        std::getline(std::cin, key);
+      }
       auth_set_api_key(std::move(auth), prov, trim_str(key));
       std::cout << "Saved credentials for " << prov << "\n";
       return 0;
@@ -177,7 +191,8 @@ int main(int argc, char* argv[]) {
     const std::string action = !sargs.empty() ? sargs[0] : "list";
     if (action == "list") {
       for (const auto& [_, s] : mcp.servers) {
-        std::cout << s.config.name << " (" << s.config.type << ") enabled=" << (s.config.enabled ? "true" : "false") << "\n";
+        std::cout << s.config.name << " (" << s.config.type << ") enabled=" << (s.config.enabled ? "true" : "false")
+                  << "\n";
       }
       return 0;
     }
@@ -231,39 +246,66 @@ int main(int argc, char* argv[]) {
   auto find_in_path = [](const std::string& exe) -> bool {
     const char* path_env = std::getenv("PATH");
     if (!path_env) return false;
-    std::istringstream pss(path_env);
-    std::string dir;
-    while (std::getline(pss, dir, ':')) {
-      if (dir.empty()) continue;
-      std::error_code ec;
-      const auto cand = std::filesystem::path(dir) / exe;
-      if (std::filesystem::exists(cand, ec) && ::access(cand.c_str(), X_OK) == 0) return true;
+    const std::string_view pv(path_env);
+    size_t pos = 0;
+    while (pos <= pv.size()) {
+      size_t sep = pv.find(':', pos);
+      if (sep == std::string_view::npos) sep = pv.size();
+      const std::string_view dir = pv.substr(pos, sep - pos);
+      if (!dir.empty()) {
+        std::error_code ec;
+        const auto cand = std::filesystem::path(dir) / exe;
+        if (std::filesystem::exists(cand, ec) && ::access(cand.c_str(), X_OK) == 0) return true;
+      }
+      if (sep == pv.size()) break;
+      pos = sep + 1;
     }
     return false;
   };
 
-  std::string acp_command = "agy";
-  std::vector<std::string> acp_args = {"acp", "--stdio"};
-  if (opts.acp_command) {
-    acp_command = *opts.acp_command;
-    acp_args.clear();
-  } else if (opts.use_claude_acp) {
-    if (find_in_path("claude-agent-acp")) {
-      acp_command = "claude-agent-acp";
-      acp_args.clear();
+  auto apply_acp_backend = [&](const std::string& backend, std::string& out_cmd, std::vector<std::string>& out_args) {
+    if (backend == "claude") {
+      if (find_in_path("claude-agent-acp")) {
+        out_cmd = "claude-agent-acp";
+        out_args.clear();
+      } else {
+        out_cmd = "npx";
+        out_args = {"-y", "@agentclientprotocol/claude-agent-acp"};
+      }
+    } else if (backend == "codex") {
+      if (find_in_path("codex-acp")) {
+        out_cmd = "codex-acp";
+        out_args.clear();
+      } else {
+        out_cmd = "npx";
+        out_args = {"-y", "@agentclientprotocol/codex-acp"};
+      }
+    } else if (backend == "antigravity" || backend == "agy") {
+      out_cmd = "agy";
+      out_args = {"acp", "--stdio"};
     } else {
-      acp_command = "npx";
-      acp_args = {"-y", "@agentclientprotocol/claude-agent-acp"};
+      out_cmd = backend;
+      out_args.clear();
     }
-  } else if (opts.use_codex_acp) {
-    if (find_in_path("codex-acp")) {
-      acp_command = "codex-acp";
-      acp_args.clear();
+  };
+
+  auto resolve_acp_cmd = [&](const std::string& cfg_acp_mode, const std::optional<std::string>& cfg_cmd,
+                             std::string& out_cmd, std::vector<std::string>& out_args) {
+    if (opts.acp_command) {
+      out_cmd = *opts.acp_command;
+      out_args.clear();
+    } else if (opts.use_claude_acp) {
+      apply_acp_backend("claude", out_cmd, out_args);
+    } else if (opts.use_codex_acp) {
+      apply_acp_backend("codex", out_cmd, out_args);
+    } else if (opts.use_agy_acp) {
+      apply_acp_backend("antigravity", out_cmd, out_args);
+    } else if (cfg_cmd && !cfg_cmd->empty()) {
+      apply_acp_backend(*cfg_cmd, out_cmd, out_args);
     } else {
-      acp_command = "npx";
-      acp_args = {"-y", "@agentclientprotocol/codex-acp"};
+      apply_acp_backend(cfg_acp_mode, out_cmd, out_args);
     }
-  }
+  };
 
   const bool opt_continue = opts.cont;
   const auto& opt_session = opts.session;
@@ -292,9 +334,15 @@ int main(int argc, char* argv[]) {
 
   AuthState auth = auth_load(agent_dir);
   ModelCatalog models = models_load(agent_dir);
+  settings_ensure_config_toml(agent_dir);
 
   if (opt_list_models) {
-    if (opt_use_acp) {
+    const EpsilonSettings list_settings = settings_load(agent_dir, cwd, false);
+    const bool list_use_acp = !opts.force_api && (opt_use_acp || list_settings.default_mode == "acp");
+    if (list_use_acp) {
+      std::string acp_command;
+      std::vector<std::string> acp_args;
+      resolve_acp_cmd(list_settings.acp_mode, list_settings.acp_command, acp_command, acp_args);
       AcpState acp;
       acp.config.command = acp_command;
       acp.config.args = acp_args;
@@ -308,7 +356,7 @@ int main(int argc, char* argv[]) {
       if (!acp_models.empty()) models = models_set_acp_models(std::move(models), acp_models);
     }
     for (const auto& m : models_find(models, opt_list_models_filter)) {
-      if (opt_use_acp && m.provider != "acp") continue;
+      if (list_use_acp && m.provider != "acp") continue;
       std::cout << m.provider << "/" << m.id << "  (" << m.name << ", ctx=" << m.context_window << ")\n";
     }
     return 0;
@@ -316,11 +364,17 @@ int main(int argc, char* argv[]) {
 
   if (opt_export_in) {
     auto loaded = session_load_file(agent_dir, *opt_export_in, false);
-    if (!loaded) { std::cerr << "Failed to load session: " << *opt_export_in << "\n"; return 1; }
+    if (!loaded) {
+      std::cerr << "Failed to load session: " << *opt_export_in << "\n";
+      return 1;
+    }
     std::string written;
     std::optional<std::filesystem::path> outp;
     if (opt_export_out) outp = *opt_export_out;
-    if (!session_export_html(*loaded, outp, written)) { std::cerr << "Failed to export HTML\n"; return 1; }
+    if (!session_export_html(*loaded, outp, written)) {
+      std::cerr << "Failed to export HTML\n";
+      return 1;
+    }
     std::cout << written << "\n";
     return 0;
   }
@@ -334,7 +388,8 @@ int main(int argc, char* argv[]) {
     } else if (opt_session) {
       if (auto loaded = session_load_file(agent_dir, *opt_session, !opt_no_session)) session = std::move(*loaded);
     } else if (opt_fork) {
-      if (auto loaded = session_load_file(agent_dir, *opt_fork, !opt_no_session)) session = session_clone_current(*loaded);
+      if (auto loaded = session_load_file(agent_dir, *opt_fork, !opt_no_session))
+        session = session_clone_current(*loaded);
     }
   }
   if (opt_name) session = session_append_session_info(std::move(session), *opt_name);
@@ -360,7 +415,8 @@ int main(int argc, char* argv[]) {
       case DefaultProjectTrust::Always: project_trusted = true; break;
       case DefaultProjectTrust::Never: project_trusted = false; break;
       case DefaultProjectTrust::Ask:
-        project_trusted = (mode == ExecutionMode::Interactive) ? run_project_trust_prompt(cwd, trust_store, tui_mode) : false;
+        project_trusted =
+            (mode == ExecutionMode::Interactive) ? run_project_trust_prompt(cwd, trust_store, tui_mode) : false;
         break;
     }
   }
@@ -371,16 +427,15 @@ int main(int argc, char* argv[]) {
   if (ext_opts.use_theme.empty() && settings.theme) ext_opts.use_theme = *settings.theme;
 
   const std::vector<std::string> effective_tools =
-      opts.enabled_tools.has_value()
-          ? *opts.enabled_tools
-          : settings.default_tools.value_or(coding_tool_names());
+      opts.enabled_tools.has_value() ? *opts.enabled_tools : settings.default_tools.value_or(coding_tool_names());
   const TuiMode effective_tui_mode =
       (std::find(raw_args.begin(), raw_args.end(), "--tui-mode") != raw_args.end() ||
        std::any_of(raw_args.begin(), raw_args.end(), [](const std::string& s) { return s.starts_with("--tui-mode="); }))
           ? tui_mode
           : settings.tui_mode;
 
-  const bool is_offline = opts.offline || (std::getenv("PI_OFFLINE") != nullptr && std::string(std::getenv("PI_OFFLINE")) == "1");
+  const bool is_offline =
+      opts.offline || (std::getenv("PI_OFFLINE") != nullptr && std::string(std::getenv("PI_OFFLINE")) == "1");
   PluginState plugins;
   if (!opts.no_plugins) plugins = plugins_discover(agent_dir, cwd, opts.extra_plugins, project_trusted);
 
@@ -392,14 +447,16 @@ int main(int argc, char* argv[]) {
   if (!opts.no_plugins) ext = plugins_merge_ext(std::move(ext), plugins, ext_opts.load_skills);
 
   if (opts.verbose) {
-    std::cerr << "[verbose] agent_dir=" << agent_dir.string()
-              << " session=" << session.header.id
-              << " trusted=" << (project_trusted ? "true" : "false")
-              << " offline=" << (is_offline ? "true" : "false")
-              << " plugins=" << plugins.plugins.size()
-              << " mcp_servers=" << mcp.servers.size() << "\n";
+    std::cerr << "[verbose] agent_dir=" << agent_dir.string() << " session=" << session.header.id
+              << " trusted=" << (project_trusted ? "true" : "false") << " offline=" << (is_offline ? "true" : "false")
+              << " plugins=" << plugins.plugins.size() << " mcp_servers=" << mcp.servers.size() << "\n";
   }
   if (!opt_scoped_models.empty()) models = models_set_scoped(std::move(models), opt_scoped_models);
+
+  const bool effective_use_acp = !opts.force_api && (opt_use_acp || settings.default_mode == "acp");
+  std::string acp_command;
+  std::vector<std::string> acp_args;
+  resolve_acp_cmd(settings.acp_mode, settings.acp_command, acp_command, acp_args);
 
   AgentConfig acfg;
   acfg.agent_dir = agent_dir;
@@ -410,15 +467,15 @@ int main(int argc, char* argv[]) {
   acfg.append_system_prompts = append_sys_prompts;
   acfg.project_trusted = project_trusted;
   acfg.settings = settings;
-  acfg.use_acp = opt_use_acp;
+  acfg.use_acp = effective_use_acp;
   acfg.acp_command = acp_command;
   acfg.acp_args = acp_args;
 
-  auto agent = agent_create(std::move(acfg), std::move(auth), std::move(models), std::move(session), std::move(mcp), std::move(ext));
+  auto agent = agent_create(std::move(acfg), std::move(auth), std::move(models), std::move(session), std::move(mcp),
+                            std::move(ext));
   agent->plugins = std::move(plugins);
   plugins_run_hooks(agent->plugins, "SessionStart",
-      {{"event", "SessionStart"}, {"sessionId", agent->session.header.id}, {"cwd", cwd}},
-      cwd);
+                    {{"event", "SessionStart"}, {"sessionId", agent->session.header.id}, {"cwd", cwd}}, cwd);
 
   if (opt_model) {
     const std::string pat = opt_provider ? (*opt_provider + "/" + *opt_model) : *opt_model;
@@ -481,5 +538,14 @@ int main(int argc, char* argv[]) {
   if (mode == ExecutionMode::Json) return run_json_mode(*agent, initial_prompt, initial_images);
   if (mode == ExecutionMode::Print) return run_print_mode(*agent, initial_prompt, initial_images);
 
-  return run_interactive_tui(*agent, {.mode = effective_tui_mode, .initial_prompt = initial_prompt, .initial_images = initial_images, .open_resume_picker = opts.resume});
+  return run_interactive_tui(*agent, {.mode = effective_tui_mode,
+                                      .initial_prompt = initial_prompt,
+                                      .initial_images = initial_images,
+                                      .open_resume_picker = opts.resume});
+} catch (const std::exception& e) {
+  std::cerr << "Fatal error: " << e.what() << "\n";
+  return 1;
+} catch (...) {
+  std::cerr << "Fatal unknown error\n";
+  return 1;
 }

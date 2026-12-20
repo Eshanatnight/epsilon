@@ -20,8 +20,12 @@ struct StreamCallbacks {
   std::function<void(int content_index, const ContentBlock& tool_call)> on_toolcall_end;
   std::function<void(const Usage& usage)> on_usage;
   std::function<void(const std::string& id, const std::string& name, const nlohmann::json& args)> on_tool_exec_start;
-  std::function<void(const std::string& id, const std::string& name, const nlohmann::json& args, const std::string& partial_text)> on_tool_exec_update;
-  std::function<void(const std::string& id, const std::string& name, const nlohmann::json& args, const nlohmann::json& result, bool is_error)> on_tool_exec_end;
+  std::function<void(const std::string& id, const std::string& name, const nlohmann::json& args,
+                     const std::string& partial_text)>
+      on_tool_exec_update;
+  std::function<void(const std::string& id, const std::string& name, const nlohmann::json& args,
+                     const nlohmann::json& result, bool is_error)>
+      on_tool_exec_end;
 };
 
 struct CompletionRequest {
@@ -64,10 +68,14 @@ struct OpenAIStreamState {
   bool think_ended = false;
   std::string acc_text;
   std::string acc_think;
-  struct TcState { std::string id, name, args_str; bool started = false; };
+  struct TcState {
+    std::string id, name, args_str;
+    bool started = false;
+  };
   std::map<int, TcState> tool_calls;
 };
 
 void process_openai_completions_sse_data(const std::string& data, OpenAIStreamState& state, const StreamCallbacks& cb);
-void process_openai_responses_sse_data(const std::string& event_type, const std::string& data, OpenAIStreamState& state, const StreamCallbacks& cb);
+void process_openai_responses_sse_data(const std::string& event_type, const std::string& data, OpenAIStreamState& state,
+                                       const StreamCallbacks& cb);
 void finalize_openai_stream_state(const Model& model, OpenAIStreamState& state, const StreamCallbacks& cb);

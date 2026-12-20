@@ -46,8 +46,7 @@ bool dir_has_entries(const std::filesystem::path& dir) {
 
 } // namespace
 
-ProjectTrustStore::ProjectTrustStore(const std::filesystem::path& agent_dir)
-    : trust_path_(agent_dir / "trust.json") {}
+ProjectTrustStore::ProjectTrustStore(const std::filesystem::path& agent_dir) : trust_path_(agent_dir / "trust.json") {}
 
 std::optional<ProjectTrustStoreEntry> ProjectTrustStore::get_entry(const std::string& cwd) const {
   const nlohmann::json data = read_trust_file(trust_path_);
@@ -110,15 +109,8 @@ bool has_trust_requiring_project_resources(const std::string& cwd) {
 
   const std::filesystem::path eps_dir = std::filesystem::path(norm_cwd) / ".epsilon";
   const char* config_entries[] = {
-      "settings.json",
-      "mcp.json",
-      "extensions",
-      "plugins",
-      "skills",
-      "prompts",
-      "themes",
-      "SYSTEM.md",
-      "APPEND_SYSTEM.md",
+      "settings.json", "config.toml", "mcp.json", "extensions", "plugins",
+      "skills",        "prompts",     "themes",   "SYSTEM.md",  "APPEND_SYSTEM.md",
   };
   for (const char* entry : config_entries) {
     const auto p = eps_dir / entry;
@@ -168,7 +160,7 @@ std::vector<ProjectTrustOption> get_project_trust_options(const std::string& cwd
                 ProjectTrustUpdate{.path = *parent, .decision = true},
                 ProjectTrustUpdate{.path = trust_path, .decision = std::nullopt},
             },
-        .saved_path = *parent,
+        .saved_path = parent,
     });
   }
 
@@ -200,9 +192,8 @@ std::vector<ProjectTrustOption> get_project_trust_options(const std::string& cwd
   return opts;
 }
 
-std::string format_trust_decision(
-    const std::optional<std::string>& trust_path,
-    const std::optional<ProjectTrustStoreEntry>& decision) {
+std::string format_trust_decision(const std::optional<std::string>& trust_path,
+                                  const std::optional<ProjectTrustStoreEntry>& decision) {
   if (!decision.has_value()) return "none";
   const std::string label = decision->decision ? "trusted" : "untrusted";
   if (trust_path.has_value() && decision->path != *trust_path) {

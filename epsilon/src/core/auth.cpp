@@ -4,18 +4,18 @@
 #include "core/process.hpp"
 #include "core/types.hpp"
 
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <fcntl.h>
 #include <fstream>
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <random>
-#include <sys/file.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace {
 
@@ -64,7 +64,9 @@ std::array<std::uint8_t, 32> sha256_bytes(const std::string& input) {
       0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
       0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
   };
-  auto rotr = [](std::uint32_t x, std::uint32_t n) { return (x >> n) | (x << (32 - n)); };
+  auto rotr = [](std::uint32_t x, std::uint32_t n) {
+    return (x >> n) | (x << (32 - n));
+  };
   std::uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
 
   std::vector<std::uint8_t> msg(input.begin(), input.end());
@@ -87,15 +89,29 @@ std::array<std::uint8_t, 32> sha256_bytes(const std::string& input) {
     }
     std::uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
     for (int i = 0; i < 64; ++i) {
-      const std::uint32_t S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const std::uint32_t s1_hash = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
       const std::uint32_t ch = (e & f) ^ ((~e) & g);
-      const std::uint32_t temp1 = hh + S1 + ch + K[i] + w[i];
-      const std::uint32_t S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const std::uint32_t temp1 = hh + s1_hash + ch + K[i] + w[i];
+      const std::uint32_t s0_hash = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
       const std::uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
-      const std::uint32_t temp2 = S0 + maj;
-      hh = g; g = f; f = e; e = d + temp1; d = c; c = b; b = a; a = temp1 + temp2;
+      const std::uint32_t temp2 = s0_hash + maj;
+      hh = g;
+      g = f;
+      f = e;
+      e = d + temp1;
+      d = c;
+      c = b;
+      b = a;
+      a = temp1 + temp2;
     }
-    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+    h[0] += a;
+    h[1] += b;
+    h[2] += c;
+    h[3] += d;
+    h[4] += e;
+    h[5] += f;
+    h[6] += g;
+    h[7] += hh;
   }
 
   std::array<std::uint8_t, 32> out{};
@@ -119,7 +135,8 @@ std::string url_encode(const std::string& s) {
   static const char hex[] = "0123456789ABCDEF";
   std::string out;
   for (unsigned char c : s) {
-    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+        c == '.' || c == '~') {
       out.push_back(static_cast<char>(c));
     } else {
       out.push_back('%');
@@ -131,7 +148,7 @@ std::string url_encode(const std::string& s) {
 }
 
 std::string extract_oauth_code(const std::string& code_or_url) {
-  const std::string trimmed = trim_str(code_or_url);
+  std::string trimmed = trim_str(code_or_url);
   if (const size_t q = trimmed.find("code="); q != std::string::npos) {
     std::string rest = trimmed.substr(q + 5);
     const size_t amp = rest.find_first_of("&#");
@@ -298,22 +315,15 @@ OAuthStartResult auth_start_oauth(const OAuthProviderConfig& cfg) {
   const std::string state = random_urlsafe(16);
   const std::string challenge = auth_pkce_challenge_s256(verifier);
   const std::string sep = cfg.authorize_url.contains('?') ? "&" : "?";
-  const std::string url = cfg.authorize_url + sep +
-      "response_type=code" +
-      "&client_id=" + url_encode(cfg.client_id) +
-      "&redirect_uri=" + url_encode(cfg.redirect_uri) +
-      "&scope=" + url_encode(cfg.scope) +
-      "&code_challenge=" + url_encode(challenge) +
-      "&code_challenge_method=S256" +
-      "&state=" + url_encode(state);
+  const std::string url = cfg.authorize_url + sep + "response_type=code" + "&client_id=" + url_encode(cfg.client_id) +
+                          "&redirect_uri=" + url_encode(cfg.redirect_uri) + "&scope=" + url_encode(cfg.scope) +
+                          "&code_challenge=" + url_encode(challenge) + "&code_challenge_method=S256" +
+                          "&state=" + url_encode(state);
   return {.authorize_url = url, .verifier = verifier, .state = state};
 }
 
-std::optional<Credential> auth_exchange_oauth_code(
-    const OAuthProviderConfig& cfg,
-    const std::string& code_or_url,
-    const std::string& verifier,
-    std::string& error_out) {
+std::optional<Credential> auth_exchange_oauth_code(const OAuthProviderConfig& cfg, const std::string& code_or_url,
+                                                   const std::string& verifier, std::string& error_out) {
   const std::string code = extract_oauth_code(code_or_url);
   if (code.empty()) {
     error_out = "Empty OAuth authorization code";
@@ -321,11 +331,11 @@ std::optional<Credential> auth_exchange_oauth_code(
   }
   const std::string body =
       "grant_type=authorization_code"
-      "&client_id=" + url_encode(cfg.client_id) +
-      "&code=" + url_encode(code) +
-      "&redirect_uri=" + url_encode(cfg.redirect_uri) +
+      "&client_id=" +
+      url_encode(cfg.client_id) + "&code=" + url_encode(code) + "&redirect_uri=" + url_encode(cfg.redirect_uri) +
       "&code_verifier=" + url_encode(verifier);
-  const auto resp = http_request("POST", cfg.token_url, {{"Content-Type", "application/x-www-form-urlencoded"}}, body, 30);
+  const auto resp =
+      http_request("POST", cfg.token_url, {{"Content-Type", "application/x-www-form-urlencoded"}}, body, 30);
   if (!resp.error.empty() || resp.status_code >= 400) {
     error_out = !resp.error.empty() ? resp.error : ("HTTP " + std::to_string(resp.status_code) + ": " + resp.body);
     return std::nullopt;
@@ -350,19 +360,18 @@ std::optional<Credential> auth_exchange_oauth_code(
   }
 }
 
-std::optional<Credential> auth_refresh_oauth_credential(
-    const OAuthProviderConfig& cfg,
-    const Credential& existing,
-    std::string& error_out) {
+std::optional<Credential> auth_refresh_oauth_credential(const OAuthProviderConfig& cfg, const Credential& existing,
+                                                        std::string& error_out) {
   if (existing.refresh.empty()) {
     error_out = "Missing refresh_token";
     return std::nullopt;
   }
   const std::string body =
       "grant_type=refresh_token"
-      "&client_id=" + url_encode(cfg.client_id) +
-      "&refresh_token=" + url_encode(existing.refresh);
-  const auto resp = http_request("POST", cfg.token_url, {{"Content-Type", "application/x-www-form-urlencoded"}}, body, 30);
+      "&client_id=" +
+      url_encode(cfg.client_id) + "&refresh_token=" + url_encode(existing.refresh);
+  const auto resp =
+      http_request("POST", cfg.token_url, {{"Content-Type", "application/x-www-form-urlencoded"}}, body, 30);
   if (!resp.error.empty() || resp.status_code >= 400) {
     error_out = !resp.error.empty() ? resp.error : ("HTTP " + std::to_string(resp.status_code));
     return std::nullopt;
@@ -377,7 +386,8 @@ std::optional<Credential> auth_refresh_oauth_credential(
     Credential c = existing;
     c.type = "oauth";
     c.access = access;
-    if (j.contains("refresh_token") && j["refresh_token"].is_string() && !j["refresh_token"].get<std::string>().empty()) {
+    if (j.contains("refresh_token") && j["refresh_token"].is_string() &&
+        !j["refresh_token"].get<std::string>().empty()) {
       c.refresh = j["refresh_token"].get<std::string>();
     }
     const std::int64_t expires_in = j.value("expires_in", std::int64_t{3600});
@@ -395,10 +405,8 @@ std::pair<AuthState, bool> auth_remove_credential(AuthState state, const std::st
   return {std::move(state), removed};
 }
 
-std::optional<std::string> auth_resolve_api_key(
-    const AuthState& state,
-    const std::string& provider,
-    const std::optional<std::string>& models_json_key) {
+std::optional<std::string> auth_resolve_api_key(const AuthState& state, const std::string& provider,
+                                                const std::optional<std::string>& models_json_key) {
   if (auto it = state.runtime_keys.find(provider); it != state.runtime_keys.end() && !it->second.empty()) {
     return it->second;
   }
@@ -429,10 +437,8 @@ std::optional<std::string> auth_resolve_api_key(
   return std::nullopt;
 }
 
-std::optional<std::string> auth_resolve_api_key_mut(
-    AuthState& state,
-    const std::string& provider,
-    const std::optional<std::string>& models_json_key) {
+std::optional<std::string> auth_resolve_api_key_mut(AuthState& state, const std::string& provider,
+                                                    const std::optional<std::string>& models_json_key) {
   if (auto it = state.credentials.find(provider); it != state.credentials.end()) {
     if (it->second.type == "oauth" && auth_is_credential_expired(it->second) && !it->second.refresh.empty()) {
       if (const auto cfg = auth_get_oauth_provider(provider)) {

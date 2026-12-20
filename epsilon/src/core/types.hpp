@@ -10,15 +10,7 @@
 #include <utility>
 #include <vector>
 
-enum class ThinkingLevel {
-  Off,
-  Minimal,
-  Low,
-  Medium,
-  High,
-  XHigh,
-  Max
-};
+enum class ThinkingLevel { Off, Minimal, Low, Medium, High, XHigh, Max };
 
 [[nodiscard]] constexpr std::string_view thinking_to_string(ThinkingLevel lvl) noexcept {
   switch (lvl) {
@@ -89,14 +81,12 @@ struct Usage {
 };
 
 [[nodiscard]] inline nlohmann::json usage_to_json(const Usage& u) {
-  return {
-      {"input", u.input},
-      {"output", u.output},
-      {"cacheRead", u.cache_read},
-      {"cacheWrite", u.cache_write},
-      {"totalTokens", u.total_tokens > 0 ? u.total_tokens : (u.input + u.output + u.cache_read + u.cache_write)},
-      {"cost", {{"total", u.cost}}}
-  };
+  return {{"input", u.input},
+          {"output", u.output},
+          {"cacheRead", u.cache_read},
+          {"cacheWrite", u.cache_write},
+          {"totalTokens", u.total_tokens > 0 ? u.total_tokens : (u.input + u.output + u.cache_read + u.cache_write)},
+          {"cost", {{"total", u.cost}}}};
 }
 
 [[nodiscard]] inline Usage usage_from_json(const nlohmann::json& j) {
@@ -144,7 +134,7 @@ struct AgentMessage {
   std::string out;
   for (const auto& b : m.content) {
     if (b.type == "text") {
-      if (!out.empty()) out += "\n";
+      if (!out.empty()) out += '\n';
       out += b.text;
     }
   }
@@ -221,8 +211,10 @@ struct AgentMessage {
     m.model = j.value("model", "");
     if (j.contains("usage") && j["usage"].is_object()) m.usage = usage_from_json(j["usage"]);
     m.stop_reason = j.value("stopReason", "");
-    if (j.contains("errorMessage") && j["errorMessage"].is_string()) m.error_message = j["errorMessage"].get<std::string>();
-    if (j.contains("thinkingLevel") && j["thinkingLevel"].is_string()) m.thinking_level = parse_thinking_level(j["thinkingLevel"].get<std::string>());
+    if (j.contains("errorMessage") && j["errorMessage"].is_string())
+      m.error_message = j["errorMessage"].get<std::string>();
+    if (j.contains("thinkingLevel") && j["thinkingLevel"].is_string())
+      m.thinking_level = parse_thinking_level(j["thinkingLevel"].get<std::string>());
   } else if (m.role == "toolResult") {
     m.tool_call_id = j.value("toolCallId", "");
     m.tool_name = j.value("toolName", "");
@@ -234,7 +226,8 @@ struct AgentMessage {
     if (j.contains("exitCode") && j["exitCode"].is_number_integer()) m.exit_code = j["exitCode"].get<int>();
     m.cancelled = j.value("cancelled", false);
     m.truncated = j.value("truncated", false);
-    if (j.contains("fullOutputPath") && j["fullOutputPath"].is_string()) m.full_output_path = j["fullOutputPath"].get<std::string>();
+    if (j.contains("fullOutputPath") && j["fullOutputPath"].is_string())
+      m.full_output_path = j["fullOutputPath"].get<std::string>();
     m.exclude_from_context = j.value("excludeFromContext", false);
   } else if (m.role == "compactionSummary") {
     m.summary = j.value("summary", "");
@@ -272,18 +265,20 @@ struct Model {
 };
 
 [[nodiscard]] inline nlohmann::json model_to_json(const Model& m) {
-  return {
-      {"id", m.id},
-      {"name", m.name.empty() ? m.id : m.name},
-      {"api", m.api},
-      {"provider", m.provider},
-      {"baseUrl", m.base_url},
-      {"reasoning", m.reasoning},
-      {"input", m.input_types},
-      {"contextWindow", m.context_window},
-      {"maxTokens", m.max_tokens},
-      {"cost", {{"input", m.cost.input}, {"output", m.cost.output}, {"cacheRead", m.cost.cache_read}, {"cacheWrite", m.cost.cache_write}}}
-  };
+  return {{"id", m.id},
+          {"name", m.name.empty() ? m.id : m.name},
+          {"api", m.api},
+          {"provider", m.provider},
+          {"baseUrl", m.base_url},
+          {"reasoning", m.reasoning},
+          {"input", m.input_types},
+          {"contextWindow", m.context_window},
+          {"maxTokens", m.max_tokens},
+          {"cost",
+           {{"input", m.cost.input},
+            {"output", m.cost.output},
+            {"cacheRead", m.cost.cache_read},
+            {"cacheWrite", m.cost.cache_write}}}};
 }
 
 struct ToolDefinition {
@@ -302,7 +297,7 @@ struct ToolResult {
   std::string out;
   for (const auto& b : r.content) {
     if (b.type == "text") {
-      if (!out.empty()) out += "\n";
+      if (!out.empty()) out += '\n';
       out += b.text;
     }
   }

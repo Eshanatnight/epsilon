@@ -5,8 +5,8 @@
 #include "core/compaction.hpp"
 #include "core/extensibility.hpp"
 #include "core/mcp.hpp"
-#include "core/plugins.hpp"
 #include "core/models.hpp"
+#include "core/plugins.hpp"
 #include "core/providers.hpp"
 #include "core/session.hpp"
 #include "core/settings.hpp"
@@ -89,13 +89,8 @@ struct AgentContext : public std::enable_shared_from_this<AgentContext> {
   std::jthread warmer_thread;
 };
 
-std::shared_ptr<AgentContext> agent_create(
-    AgentConfig cfg,
-    AuthState auth,
-    ModelCatalog models,
-    SessionState session,
-    McpState mcp,
-    ExtState ext);
+std::shared_ptr<AgentContext> agent_create(const AgentConfig& cfg, const AuthState& auth, const ModelCatalog& models,
+                                           const SessionState& session, const McpState& mcp, const ExtState& ext);
 
 void agent_add_listener(AgentContext& ctx, EventListener listener);
 void agent_emit_event(AgentContext& ctx, const nlohmann::json& ev);

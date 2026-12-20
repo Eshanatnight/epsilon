@@ -43,4 +43,5 @@ DefaultProjectTrust load_default_project_trust(const std::filesystem::path& agen
 bool has_trust_requiring_project_resources(const std::string& cwd);
 std::optional<std::string> get_project_trust_parent_path(const std::string& cwd);
 std::vector<ProjectTrustOption> get_project_trust_options(const std::string& cwd, bool include_session_only = false);
-std::string format_trust_decision(const std::optional<std::string>& trust_path, const std::optional<ProjectTrustStoreEntry>& decision);
+std::string format_trust_decision(const std::optional<std::string>& trust_path,
+                                  const std::optional<ProjectTrustStoreEntry>& decision);

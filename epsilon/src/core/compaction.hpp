@@ -36,11 +36,9 @@ std::string serialize_conversation(const std::vector<AgentMessage>& messages);
 
 using CompactionCompletionFn = std::function<AgentMessage(const CompletionRequest&)>;
 
-std::pair<SessionState, CompactionResult> compact_session(
-    SessionState session,
-    const Model& model,
-    const std::string& api_key,
-    const std::string& custom_instructions = "",
-    const CompactionSettings& settings = {},
-    std::atomic<bool>* cancel_flag = nullptr,
-    CompactionCompletionFn completion_fn = {});
+std::pair<SessionState, CompactionResult> compact_session(SessionState session, const Model& model,
+                                                          const std::string& api_key,
+                                                          const std::string& custom_instructions = "",
+                                                          const CompactionSettings& settings = {},
+                                                          std::atomic<bool>* cancel_flag = nullptr,
+                                                          const CompactionCompletionFn& completion_fn = {});

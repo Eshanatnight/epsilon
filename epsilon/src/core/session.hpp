@@ -91,71 +91,59 @@ nlohmann::json session_header_to_json(const SessionHeader& h);
 SessionHeader session_header_from_json(const nlohmann::json& j);
 std::string encode_cwd_dir(const std::string& cwd);
 
-SessionState session_create(
-    const std::filesystem::path& agent_dir,
-    const std::string& cwd,
-    const std::optional<std::filesystem::path>& session_dir_override = std::nullopt,
-    bool persist = true,
-    const std::optional<std::string>& parent_session = std::nullopt,
-    const std::optional<std::string>& explicit_id = std::nullopt);
+SessionState session_create(const std::filesystem::path& agent_dir, const std::string& cwd,
+                            const std::optional<std::filesystem::path>& session_dir_override = std::nullopt,
+                            bool persist = true, const std::optional<std::string>& parent_session = std::nullopt,
+                            const std::optional<std::string>& explicit_id = std::nullopt);
 
-std::optional<SessionState> session_load_file(
-    const std::filesystem::path& agent_dir,
-    const std::filesystem::path& path,
-    bool persist = true);
+std::optional<SessionState> session_load_file(const std::filesystem::path& agent_dir, const std::filesystem::path& path,
+                                              bool persist = true);
 
-std::optional<SessionState> session_import_file(
-    const std::filesystem::path& agent_dir,
-    const std::filesystem::path& source_path,
-    bool persist = true);
+std::optional<SessionState> session_import_file(const std::filesystem::path& agent_dir,
+                                                const std::filesystem::path& source_path, bool persist = true);
 
-std::optional<std::filesystem::path> session_find_latest_for_cwd(
-    const std::filesystem::path& agent_dir,
-    const std::string& cwd);
+std::optional<std::filesystem::path> session_find_latest_for_cwd(const std::filesystem::path& agent_dir,
+                                                                 const std::string& cwd);
 
-std::vector<SessionInfoSummary> session_list(
-    const SessionState& state,
-    bool all_dirs = false);
+std::vector<SessionInfoSummary> session_list(const SessionState& state, bool all_dirs = false);
 
-SessionState session_append_message(SessionState state, const AgentMessage& msg);
-SessionState session_append_model_change(SessionState state, const std::string& provider, const std::string& model_id);
-SessionState session_append_thinking_level_change(SessionState state, ThinkingLevel lvl);
-SessionState session_append_compaction(
-    SessionState state,
-    const std::string& summary,
-    const std::string& first_kept_entry_id,
-    std::int64_t tokens_before,
-    const std::vector<std::string>& read_files = {},
-    const std::vector<std::string>& modified_files = {});
-SessionState session_append_branch_summary(
-    SessionState state,
-    const std::string& from_id,
-    const std::string& summary,
-    const std::vector<std::string>& read_files = {},
-    const std::vector<std::string>& modified_files = {});
-SessionState session_append_session_info(SessionState state, const std::string& name);
-SessionState session_append_label(SessionState state, const std::string& target_id, const std::optional<std::string>& label);
-SessionState session_append_context_edit(SessionState state, const std::string& target_id, const std::optional<std::string>& replacement);
-SessionState session_append_custom(SessionState state, const std::string& custom_type, const nlohmann::json& data);
+SessionState session_append_message(const SessionState& state, const AgentMessage& msg);
+SessionState session_append_model_change(const SessionState& state, const std::string& provider,
+                                         const std::string& model_id);
+SessionState session_append_thinking_level_change(const SessionState& state, ThinkingLevel lvl);
+SessionState session_append_compaction(const SessionState& state, const std::string& summary,
+                                       const std::string& first_kept_entry_id, std::int64_t tokens_before,
+                                       const std::vector<std::string>& read_files = {},
+                                       const std::vector<std::string>& modified_files = {});
+SessionState session_append_branch_summary(const SessionState& state, const std::string& from_id,
+                                           const std::string& summary, const std::vector<std::string>& read_files = {},
+                                           const std::vector<std::string>& modified_files = {});
+SessionState session_append_session_info(const SessionState& state, const std::string& name);
+SessionState session_append_label(const SessionState& state, const std::string& target_id,
+                                  const std::optional<std::string>& label);
+SessionState session_append_context_edit(const SessionState& state, const std::string& target_id,
+                                         const std::optional<std::string>& replacement);
+SessionState session_append_custom(const SessionState& state, const std::string& custom_type,
+                                   const nlohmann::json& data);
 std::optional<nlohmann::json> session_latest_custom_data(const SessionState& state, const std::string& custom_type);
 
-std::pair<SessionState, bool> session_branch_to(SessionState state, const std::string& entry_id);
+std::pair<SessionState, bool> session_branch_to(const SessionState& state, const std::string& entry_id);
 std::vector<SessionEntry> session_branch_path(const SessionState& state);
 std::vector<SessionTreeNode> session_get_tree(const SessionState& state);
 std::map<std::string, std::string> session_entry_labels(const SessionState& state);
 std::vector<SessionEntry> session_filter_tree_entries(const SessionState& state, const std::string& filter_mode);
 std::vector<std::pair<std::string, std::string>> session_get_fork_messages(const SessionState& state);
 
-std::optional<std::pair<SessionState, std::string>> session_fork_from(const SessionState& state, const std::string& entry_id);
+std::optional<std::pair<SessionState, std::string>> session_fork_from(const SessionState& state,
+                                                                      const std::string& entry_id);
 SessionState session_clone_current(const SessionState& state);
 
-bool session_export_html(const SessionState& state, const std::optional<std::filesystem::path>& output_path, std::string& out_written_path);
+bool session_export_html(const SessionState& state, const std::optional<std::filesystem::path>& output_path,
+                         std::string& out_written_path);
 bool session_export_jsonl(const SessionState& state, const std::filesystem::path& output_path);
 std::string session_resolve_share_destination(const std::string& configured_dest, const std::string& radius_token);
-std::pair<bool, std::string> session_share(
-    const SessionState& state,
-    const std::string& destination = "auto",
-    const std::string& radius_token = "");
+std::pair<bool, std::string> session_share(const SessionState& state, const std::string& destination = "auto",
+                                           const std::string& radius_token = "");
 
 SessionContext session_build_context(const SessionState& state);
 SessionStats session_get_stats(const SessionState& state);

@@ -81,6 +81,7 @@ add_library(epsilon_core STATIC
   src/core/clipboard.cpp
   src/core/extensibility.cpp
   src/core/plugins.cpp
+  src/core/toml.cpp
   src/core/settings.cpp
   src/core/trust.cpp
   src/core/subagents.cpp

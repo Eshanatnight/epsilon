@@ -2,6 +2,8 @@
 #include "core/json_util.hpp"
 #include "core/process.hpp"
 
+#include <sys/wait.h>
+#include <unistd.h>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -14,8 +16,19 @@ std::string env_str(const char* name) {
 }
 
 bool cmd_exists(const std::string& bin) {
-  const std::string q = "command -v " + bin + " >/dev/null 2>&1";
-  return std::system(q.c_str()) == 0;
+  const char* path_env = std::getenv("PATH");
+  if (!path_env) return false;
+  const std::string_view pv(path_env);
+  size_t pos = 0;
+  while (pos <= pv.size()) {
+    size_t sep = pv.find(':', pos);
+    if (sep == std::string_view::npos) sep = pv.size();
+    const std::string_view dir = pv.substr(pos, sep - pos);
+    if (!dir.empty() && ::access((std::filesystem::path(dir) / bin).c_str(), X_OK) == 0) return true;
+    if (sep == pv.size()) break;
+    pos = sep + 1;
+  }
+  return false;
 }
 
 std::string replace_path_placeholder(std::string tmpl, const std::filesystem::path& p) {
@@ -27,11 +40,8 @@ std::string replace_path_placeholder(std::string tmpl, const std::filesystem::pa
 
 } // namespace
 
-ClipboardCommands clipboard_commands_for_env(
-    bool is_macos,
-    const std::string& wayland_display,
-    const std::string& x11_display,
-    const std::string& wsl_distro) {
+ClipboardCommands clipboard_commands_for_env(bool is_macos, const std::string& wayland_display,
+                                             const std::string& x11_display, const std::string& wsl_distro) {
   if (is_macos) {
     return {
         .copy_text_cmd = "pbcopy 2>/dev/null",
@@ -71,16 +81,14 @@ ClipboardCommands clipboard_commands_for_env(
 
 static ClipboardCommands active_clipboard_commands() {
 #ifdef EPSILON_MACOS
-  constexpr bool kMac = true;
+  constexpr bool IS_MAC = true;
 #else
-  constexpr bool kMac = false;
+  constexpr bool IS_MAC = false;
 #endif
-  auto cmds = clipboard_commands_for_env(
-      kMac,
-      env_str("WAYLAND_DISPLAY"),
-      env_str("DISPLAY"),
-      env_str("WSL_DISTRO_NAME"));
-  if (!kMac && env_str("WAYLAND_DISPLAY").empty() && !env_str("DISPLAY").empty() && !cmd_exists("xclip") && cmd_exists("xsel")) {
+  auto cmds =
+      clipboard_commands_for_env(IS_MAC, env_str("WAYLAND_DISPLAY"), env_str("DISPLAY"), env_str("WSL_DISTRO_NAME"));
+  if (!IS_MAC && env_str("WAYLAND_DISPLAY").empty() && !env_str("DISPLAY").empty() && !cmd_exists("xclip") &&
+      cmd_exists("xsel")) {
     cmds.copy_text_cmd = "xsel --clipboard --input 2>/dev/null";
     cmds.read_text_cmd = "xsel --clipboard --output 2>/dev/null";
   }
@@ -118,7 +126,16 @@ bool clipboard_read_image_png(const std::filesystem::path& out_png_path) {
   const auto cmds = active_clipboard_commands();
   if (cmds.read_image_png_cmd_template.empty()) return false;
   const std::string cmd = replace_path_placeholder(cmds.read_image_png_cmd_template, out_png_path);
-  std::system(cmd.c_str());
+  const pid_t pid = ::fork();
+  if (pid == 0) {
+    const char* argv[] = {"/bin/sh", "-c", cmd.c_str(), nullptr};
+    ::execv("/bin/sh", const_cast<char* const*>(argv));
+    ::_exit(127);
+  }
+  if (pid > 0) {
+    int status = 0;
+    ::waitpid(pid, &status, 0);
+  }
   std::error_code ec;
   return std::filesystem::exists(out_png_path, ec) && std::filesystem::file_size(out_png_path, ec) > 0;
 }

@@ -57,14 +57,7 @@ std::vector<Model> acp_catalog_models(const AcpState& st);
 bool acp_ensure_session(AcpState& st, const std::string& cwd);
 bool acp_set_model(AcpState& st, const std::string& model_id);
 void acp_cancel_current(AcpState& st);
-AgentMessage acp_prompt(
-    AcpState& st,
-    const std::string& text,
-    const std::vector<ContentBlock>& images,
-    const StreamCallbacks& cb,
-    std::atomic<bool>* cancel_flag = nullptr);
+AgentMessage acp_prompt(AcpState& st, const std::string& text, const std::vector<ContentBlock>& images,
+                        const StreamCallbacks& cb, std::atomic<bool>* cancel_flag = nullptr);
 void acp_prepare_tools(AcpState& st, const std::vector<ToolDefinition>& tools);
-AgentMessage stream_acp_completion(
-    AcpState& st,
-    const CompletionRequest& req,
-    const StreamCallbacks& cb);
+AgentMessage stream_acp_completion(AcpState& st, const CompletionRequest& req, const StreamCallbacks& cb);

@@ -45,17 +45,11 @@ struct HookResult {
 
 std::optional<AgentPlugin> plugin_load_dir(const std::filesystem::path& plugin_dir, const std::string& source);
 
-PluginState plugins_discover(
-    const std::filesystem::path& agent_dir,
-    const std::string& cwd,
-    const std::vector<std::string>& extra_plugins = {},
-    bool trust_project = true);
+PluginState plugins_discover(const std::filesystem::path& agent_dir, const std::string& cwd,
+                             const std::vector<std::string>& extra_plugins = {}, bool trust_project = true);
 
 ExtState plugins_merge_ext(ExtState ext, const PluginState& plugins, bool load_skills);
 McpState plugins_merge_mcp(McpState mcp, const PluginState& plugins);
 
-HookResult plugins_run_hooks(
-    const PluginState& plugins,
-    const std::string& event,
-    const nlohmann::json& payload,
-    const std::string& cwd);
+HookResult plugins_run_hooks(const PluginState& plugins, const std::string& event, const nlohmann::json& payload,
+                             const std::string& cwd);

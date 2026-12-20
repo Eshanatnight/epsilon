@@ -25,7 +25,10 @@ using CurlSlist = std::unique_ptr<curl_slist, CurlSlistDeleter>;
 CurlSlist make_curl_headers(const std::map<std::string, std::string>& headers, const char* extra = nullptr) {
   curl_slist* raw = extra ? curl_slist_append(nullptr, extra) : nullptr;
   for (const auto& [k, v] : headers) {
-    raw = curl_slist_append(raw, (k + ": " + v).c_str());
+    std::string line = k;
+    line += ": ";
+    line += v;
+    raw = curl_slist_append(raw, line.c_str());
   }
   return CurlSlist(raw);
 }
@@ -100,7 +103,7 @@ static void sse_dispatch_line(SseContext& ctx, std::string_view line) {
     }
     return;
   }
-  if (line.starts_with(":")) return;
+  if (line.starts_with(':')) return;
   if (line.starts_with("event:")) {
     ctx.current_event = trim_str(line.substr(6));
   } else if (line.starts_with("data:")) {
@@ -139,12 +142,9 @@ static int xfer_info_cb(void* clientp, curl_off_t, curl_off_t, curl_off_t, curl_
   return (cancel && cancel->load()) ? 1 : 0;
 }
 
-HttpResponse http_request(
-    const std::string& method,
-    const std::string& url,
-    const std::map<std::string, std::string>& headers,
-    const std::string& body,
-    long timeout_seconds) {
+HttpResponse http_request(const std::string& method, const std::string& url,
+                          const std::map<std::string, std::string>& headers, const std::string& body,
+                          long timeout_seconds) {
   ensure_curl_init();
   HttpResponse res;
   CurlHandle curl(curl_easy_init());
@@ -184,14 +184,9 @@ HttpResponse http_request(
   return res;
 }
 
-long http_stream_sse(
-    const std::string& url,
-    const std::map<std::string, std::string>& headers,
-    const std::string& body,
-    const std::function<void(const SseEvent&)>& on_event,
-    std::string& error_out,
-    std::atomic<bool>* cancel_flag,
-    long timeout_seconds) {
+long http_stream_sse(const std::string& url, const std::map<std::string, std::string>& headers, const std::string& body,
+                     const std::function<void(const SseEvent&)>& on_event, std::string& error_out,
+                     std::atomic<bool>* cancel_flag, long timeout_seconds) {
   ensure_curl_init();
   CurlHandle curl(curl_easy_init());
   if (!curl) {
@@ -246,15 +241,9 @@ std::string http_to_ws_url(const std::string& url) {
   return url;
 }
 
-long http_stream_ws(
-    const std::string& url,
-    const std::map<std::string, std::string>& headers,
-    const std::string& body,
-    const std::function<void(const std::string&)>& on_message,
-    std::string& error_out,
-    std::atomic<bool>* cancel_flag,
-    long timeout_seconds,
-    bool cached) {
+long http_stream_ws(const std::string& url, const std::map<std::string, std::string>& headers, const std::string& body,
+                    const std::function<void(const std::string&)>& on_message, std::string& error_out,
+                    std::atomic<bool>* cancel_flag, long timeout_seconds, bool cached) {
 #ifndef CURLWS_TEXT
   error_out = "libcurl WebSocket support (CURLWS_TEXT) not available";
   return 0;

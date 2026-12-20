@@ -7,12 +7,10 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include "mcp_client.h"
+
 #include <string>
 #include <vector>
-
-namespace mcp {
-class client;
-}
 
 struct McpServerConfig {
   std::string name;
@@ -73,14 +71,16 @@ McpState mcp_disconnect_all(McpState state);
 
 McpState mcp_set_enabled(McpState state, const std::string& name, bool enabled);
 McpState mcp_set_exposure(McpState state, const std::string& name, const std::string& exposure);
-McpState mcp_add_server(McpState state, McpServerConfig cfg);
+McpState mcp_add_server(McpState state, const McpServerConfig& cfg);
 std::pair<McpState, bool> mcp_remove_server(McpState state, const std::string& name);
 McpState mcp_set_bearer_token(McpState state, const std::string& server_name, const std::string& token);
-McpState mcp_set_oauth_token(McpState state, const std::string& server_name, McpOAuthToken token);
+McpState mcp_set_oauth_token(McpState state, const std::string& server_name, const McpOAuthToken& token);
 McpState mcp_clear_bearer_token(McpState state, const std::string& server_name);
 
-std::vector<RegisteredTool> mcp_registered_tools(std::shared_ptr<std::mutex> state_mtx, std::shared_ptr<McpState> state_ptr);
-ToolResult mcp_call_tool(McpState& state, const std::string& server_name, const std::string& tool_name, const nlohmann::json& args);
+std::vector<RegisteredTool> mcp_registered_tools(std::shared_ptr<std::mutex> state_mtx,
+                                                 std::shared_ptr<McpState> state_ptr);
+ToolResult mcp_call_tool(McpState& state, const std::string& server_name, const std::string& tool_name,
+                         const nlohmann::json& args);
 ToolResult mcp_list_resources(McpState& state, const std::string& server_name, const std::string& cursor = "");
 ToolResult mcp_list_resource_templates(McpState& state, const std::string& server_name);
 ToolResult mcp_read_resource(McpState& state, const std::string& server_name, const std::string& uri);

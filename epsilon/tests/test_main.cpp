@@ -17,6 +17,7 @@
 #include "core/providers.hpp"
 #include "core/session.hpp"
 #include "core/settings.hpp"
+#include "core/toml.hpp"
 #include "core/tools.hpp"
 #include "core/trust.hpp"
 #include "core/truncate.hpp"
@@ -26,6 +27,7 @@
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/screen/screen.hpp>
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 
@@ -38,6 +40,22 @@ struct TempDir {
   ~TempDir() {
     std::error_code ec;
     std::filesystem::remove_all(path, ec);
+  }
+};
+
+struct ScopedHome {
+  std::string prev;
+  bool had_prev = false;
+  explicit ScopedHome(const std::filesystem::path& p) {
+    if (const char* h = std::getenv("HOME"); h != nullptr) {
+      prev = h;
+      had_prev = true;
+    }
+    ::setenv("HOME", p.c_str(), 1);
+  }
+  ~ScopedHome() {
+    if (had_prev) ::setenv("HOME", prev.c_str(), 1);
+    else ::unsetenv("HOME");
   }
 };
 
@@ -132,6 +150,7 @@ TEST_CASE("Compaction serialization and threshold") {
 
 TEST_CASE("Extensibility: Skills, Prompt Templates, Themes, Keybindings") {
   TempDir tmp;
+  const ScopedHome scoped_home(tmp.path);
   const std::filesystem::path agent_dir = tmp.path / "agent";
   std::filesystem::create_directories(agent_dir / "skills" / "demo");
   {
@@ -754,6 +773,7 @@ TEST_CASE("Agent Plugins: manifest, skills, mcp.json ${PLUGIN_ROOT}, and portabl
 
 TEST_CASE("Project Trust Gating: store, resource gating, CLI flags, and Trust UI") {
   TempDir tmp;
+  const ScopedHome scoped_home(tmp.path);
   const std::filesystem::path agent_dir = tmp.path / "agent";
   const std::filesystem::path parent_dir = tmp.path / "workspace";
   const std::filesystem::path proj_dir = parent_dir / "repo";
@@ -2686,3 +2706,199 @@ TEST_CASE("Subagents: discovery, async delegation, truncation, artifacts, and se
 
   providers_unregister_custom(custom_api);
 }
+
+TEST_CASE("TOML parser: primitives, arrays, tables, dotted keys, and comments") {
+  const std::string toml_text = R"(# Epsilon config
+default_model = "anthropic/claude-sonnet-4-5"
+thinking_level = 'high'
+default_mode = "acp"
+subagent_model = "openai/gpt-5.4-mini"
+default_tools = ["read", "bash", "edit"] # trailing comment
+
+[retry]
+enabled = true
+max_retries = 4
+provider_timeout_ms = 45_000
+
+[compaction]
+enabled = false
+reserve_tokens = 8192
+
+[tui]
+mode = "regular"
+hide_thinking_block = true
+
+[model_thinking_levels]
+"claude-sonnet-4-5" = "xhigh"
+)";
+
+  std::string err;
+  const auto parsed = toml_parse(toml_text, &err);
+  REQUIRE(parsed.has_value());
+  CHECK(err.empty());
+  CHECK((*parsed)["default_model"] == "anthropic/claude-sonnet-4-5");
+  CHECK((*parsed)["thinking_level"] == "high");
+  CHECK((*parsed)["default_mode"] == "acp");
+  CHECK((*parsed)["subagent_model"] == "openai/gpt-5.4-mini");
+  CHECK((*parsed)["default_tools"] == nlohmann::json::array({"read", "bash", "edit"}));
+  CHECK((*parsed)["retry"]["enabled"] == true);
+  CHECK((*parsed)["retry"]["max_retries"] == 4);
+  CHECK((*parsed)["retry"]["provider_timeout_ms"] == 45000);
+  CHECK((*parsed)["compaction"]["enabled"] == false);
+  CHECK((*parsed)["compaction"]["reserve_tokens"] == 8192);
+  CHECK((*parsed)["tui"]["mode"] == "regular");
+  CHECK((*parsed)["tui"]["hide_thinking_block"] == true);
+  CHECK((*parsed)["model_thinking_levels"]["claude-sonnet-4-5"] == "xhigh");
+}
+
+TEST_CASE("config.toml: loading, precedence, trust gating, subagent_model, and default_mode") {
+  TempDir tmp;
+  const std::filesystem::path agent_dir = tmp.path / "agent";
+  const std::filesystem::path cwd = tmp.path / "proj";
+  std::filesystem::create_directories(agent_dir);
+  std::filesystem::create_directories(cwd / ".epsilon");
+
+  CHECK(settings_config_toml_path(agent_dir) == tmp.path / "config.toml");
+
+  {
+    std::ofstream ofs(agent_dir / "settings.json");
+    ofs << R"({
+      "defaultModel": "gpt-4o",
+      "defaultThinkingLevel": "low"
+    })";
+  }
+  {
+    std::ofstream ofs(tmp.path / "config.toml");
+    ofs << R"(
+default_model = "anthropic/claude-sonnet-4-5"
+thinking_level = "high"
+subagent_model = "openai/gpt-5.4-mini"
+default_mode = "acp"
+acp_command = "claude"
+)";
+  }
+  {
+    std::ofstream ofs(cwd / ".epsilon" / "config.toml");
+    ofs << R"(
+thinking_level = "xhigh"
+default_mode = "api"
+)";
+  }
+
+  const EpsilonSettings untrusted = settings_load(agent_dir, cwd.string(), false);
+  CHECK(untrusted.default_model == "anthropic/claude-sonnet-4-5");
+  CHECK(untrusted.default_thinking_level == ThinkingLevel::High);
+  CHECK(untrusted.subagent_model == "openai/gpt-5.4-mini");
+  CHECK(untrusted.default_mode == "acp");
+  CHECK(untrusted.acp_command == "claude");
+
+  const EpsilonSettings trusted = settings_load(agent_dir, cwd.string(), true);
+  CHECK(trusted.default_thinking_level == ThinkingLevel::XHigh);
+  CHECK(trusted.default_mode == "api");
+  CHECK(trusted.subagent_model == "openai/gpt-5.4-mini");
+
+  const CliOptions api_cli = parse_cli_args({"--api"}, agent_dir);
+  CHECK(api_cli.force_api);
+  CHECK_FALSE(api_cli.use_acp);
+}
+
+TEST_CASE("config.toml: auto-creation when missing without overwriting existing") {
+  TempDir tmp;
+  const std::filesystem::path agent_dir = tmp.path / "agent";
+  const std::filesystem::path cfg_path = settings_config_toml_path(agent_dir);
+  CHECK_FALSE(std::filesystem::exists(cfg_path));
+
+  CHECK(settings_ensure_config_toml(agent_dir));
+  CHECK(std::filesystem::exists(cfg_path));
+  // Calling again must not overwrite or report creation.
+  {
+    std::ofstream ofs(cfg_path, std::ios::app);
+    ofs << "thinking_level = \"high\"\n";
+  }
+  CHECK_FALSE(settings_ensure_config_toml(agent_dir));
+  const EpsilonSettings loaded = settings_load(agent_dir, "", false);
+  CHECK(loaded.default_mode == "api");
+  CHECK(loaded.acp_mode == "antigravity");
+  CHECK(loaded.default_thinking_level == ThinkingLevel::High);
+}
+
+TEST_CASE("config.toml: acp_mode selection (claude, codex, antigravity)") {
+  TempDir tmp;
+  const std::filesystem::path agent_dir = tmp.path / "agent";
+  std::filesystem::create_directories(agent_dir);
+
+  {
+    std::ofstream ofs(tmp.path / "config.toml");
+    ofs << "default_mode = \"acp\"\nacp_mode = \"claude\"\n";
+  }
+  CHECK(settings_load(agent_dir, "", false).acp_mode == "claude");
+
+  {
+    std::ofstream ofs(tmp.path / "config.toml");
+    ofs << "[acp]\nmode = \"codex\"\n";
+  }
+  CHECK(settings_load(agent_dir, "", false).acp_mode == "codex");
+
+  {
+    std::ofstream ofs(tmp.path / "config.toml");
+    ofs << "acp_mode = \"agy\"\n";
+  }
+  CHECK(settings_load(agent_dir, "", false).acp_mode == "antigravity");
+
+  const CliOptions agy_cli = parse_cli_args({"--agy-acp"}, agent_dir);
+  CHECK(agy_cli.use_acp);
+  CHECK(agy_cli.use_agy_acp);
+}
+
+TEST_CASE("config.toml: migration from settings.json and incremental key migration on restart") {
+  {
+    TempDir tmp;
+    const std::filesystem::path agent_dir = tmp.path / "agent";
+    std::filesystem::create_directories(agent_dir);
+    {
+      std::ofstream ofs(agent_dir / "settings.json");
+      ofs << R"({
+        "defaultProvider": "anthropic",
+        "defaultModel": "claude-sonnet-4-5",
+        "defaultThinkingLevel": "high",
+        "subagentModel": "openai/gpt-5.4-mini",
+        "defaultMode": "acp",
+        "acpMode": "claude"
+      })";
+    }
+
+    CHECK(settings_ensure_config_toml(agent_dir));
+    const EpsilonSettings migrated = settings_load(agent_dir, "", false);
+    CHECK(migrated.default_provider == "anthropic");
+    CHECK(migrated.default_model == "claude-sonnet-4-5");
+    CHECK(migrated.default_thinking_level == ThinkingLevel::High);
+    CHECK(migrated.subagent_model == "openai/gpt-5.4-mini");
+    CHECK(migrated.default_mode == "acp");
+    CHECK(migrated.acp_mode == "claude");
+    CHECK_FALSE(settings_ensure_config_toml(agent_dir));
+  }
+
+  {
+    TempDir tmp;
+    const std::filesystem::path agent_dir = tmp.path / "agent";
+    std::filesystem::create_directories(agent_dir);
+    const std::filesystem::path cfg_path = settings_config_toml_path(agent_dir);
+    {
+      std::ofstream ofs(cfg_path);
+      ofs << "default_mode = \"acp\"\ndefault_model = \"openai/gpt-5.4\"\n";
+    }
+
+    CHECK(settings_ensure_config_toml(agent_dir));
+    CHECK_FALSE(settings_ensure_config_toml(agent_dir));
+    const EpsilonSettings loaded = settings_load(agent_dir, "", false);
+    CHECK(loaded.default_mode == "acp");
+    CHECK(loaded.default_model == "openai/gpt-5.4");
+
+    std::ifstream ifs(cfg_path);
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    CHECK(oss.str().find("acp_mode") != std::string::npos);
+    CHECK(oss.str().find("subagent_model") != std::string::npos);
+  }
+}
+

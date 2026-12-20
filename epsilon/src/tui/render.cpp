@@ -12,9 +12,7 @@
 
 namespace {
 
-constexpr std::array<std::string_view, 10> kSpinnerFrames = {
-    "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"
-};
+constexpr std::array<std::string_view, 10> SPINNER_FRAMES = {"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"};
 
 std::vector<std::string> split_lines(std::string_view text) {
   std::vector<std::string> lines;
@@ -153,12 +151,13 @@ ftxui::Element render_tool_title_line(const TranscriptItem& item, const Theme& t
   return ftxui::text(item.title) | ftxui::bold | ftxui::color(title_col);
 }
 
-ftxui::Element render_tool_output_line(std::string_view line, std::string_view tool_name, std::string_view tool_arg, const Theme& theme) {
+ftxui::Element render_tool_output_line(std::string_view line, std::string_view tool_name, std::string_view tool_arg,
+                                       const Theme& theme) {
   if (tool_name == "edit") {
-    if (line.starts_with("+") && !line.starts_with("+++")) {
+    if (line.starts_with('+') && !line.starts_with("+++")) {
       return ftxui::text(std::string(line)) | ftxui::color(to_ftxui_color(theme, "toolDiffAdded"));
     }
-    if (line.starts_with("-") && !line.starts_with("---")) {
+    if (line.starts_with('-') && !line.starts_with("---")) {
       return ftxui::text(std::string(line)) | ftxui::color(to_ftxui_color(theme, "toolDiffRemoved"));
     }
     if (line.starts_with("@@")) {
@@ -176,15 +175,15 @@ ftxui::Element render_tool_output_line(std::string_view line, std::string_view t
 }
 
 bool is_syntax_keyword(std::string_view word) {
-  static constexpr std::array<std::string_view, 52> kKeywords = {
-      "auto", "await", "async", "bool", "break", "case", "catch", "char", "class",
-      "const", "constexpr", "continue", "default", "def", "defer", "do", "double",
-      "elif", "else", "enum", "export", "false", "finally", "float", "fn", "for",
-      "from", "func", "function", "if", "impl", "import", "in", "int", "interface",
-      "let", "match", "mut", "namespace", "nil", "none", "None", "null", "nullptr",
-      "pub", "return", "struct", "switch", "true", "try", "type", "void",
+  static constexpr std::array<std::string_view, 52> KEYWORDS = {
+      "auto",   "await",     "async",     "bool",    "break",   "case",  "catch", "char",      "class",
+      "const",  "constexpr", "continue",  "default", "def",     "defer", "do",    "double",    "elif",
+      "else",   "enum",      "export",    "false",   "finally", "float", "fn",    "for",       "from",
+      "func",   "function",  "if",        "impl",    "import",  "in",    "int",   "interface", "let",
+      "match",  "mut",       "namespace", "nil",     "none",    "None",  "null",  "nullptr",   "pub",
+      "return", "struct",    "switch",    "true",    "try",     "type",  "void",
   };
-  return std::find(kKeywords.begin(), kKeywords.end(), word) != kKeywords.end();
+  return std::find(KEYWORDS.begin(), KEYWORDS.end(), word) != KEYWORDS.end();
 }
 
 } // namespace
@@ -234,8 +233,14 @@ ftxui::Element render_syntax_line(std::string_view line, std::string_view lang, 
       const char quote = line[i];
       std::size_t j = i + 1;
       while (j < line.size()) {
-        if (line[j] == '\\' && j + 1 < line.size()) { j += 2; continue; }
-        if (line[j] == quote) { ++j; break; }
+        if (line[j] == '\\' && j + 1 < line.size()) {
+          j += 2;
+          continue;
+        }
+        if (line[j] == quote) {
+          ++j;
+          break;
+        }
         ++j;
       }
       tokens.push_back(ftxui::text(std::string(line.substr(i, j - i))) | ftxui::color(str_col));
@@ -244,7 +249,8 @@ ftxui::Element render_syntax_line(std::string_view line, std::string_view lang, 
     }
     if (std::isdigit(static_cast<unsigned char>(line[i]))) {
       std::size_t j = i;
-      while (j < line.size() && (std::isalnum(static_cast<unsigned char>(line[j])) || line[j] == '.' || line[j] == '_')) ++j;
+      while (j < line.size() && (std::isalnum(static_cast<unsigned char>(line[j])) || line[j] == '.' || line[j] == '_'))
+        ++j;
       tokens.push_back(ftxui::text(std::string(line.substr(i, j - i))) | ftxui::color(num_col));
       i = j;
       continue;
@@ -326,8 +332,8 @@ std::string shorten_path_for_tool(std::string_view raw_path, std::string_view cw
 }
 
 std::string spinner_glyph(int frame) {
-  const std::size_t idx = static_cast<std::size_t>(frame < 0 ? 0 : frame) % kSpinnerFrames.size();
-  return std::string(kSpinnerFrames[idx]);
+  const std::size_t idx = static_cast<std::size_t>(frame < 0 ? 0 : frame) % SPINNER_FRAMES.size();
+  return std::string(SPINNER_FRAMES[idx]);
 }
 
 ftxui::Element render_epsilon_logo() {
@@ -368,52 +374,52 @@ ftxui::Element render_key_hint(const Theme& theme, std::string_view key, std::st
   });
 }
 
-ftxui::Element render_header(
-    const Theme& theme,
-    bool expanded,
-    std::string_view version,
-    const HeaderResources& resources) {
+ftxui::Element render_header(const Theme& theme, bool expanded, std::string_view version,
+                             const HeaderResources& resources) {
   const auto dim_col = to_ftxui_color(theme, "dim");
   const auto muted_col = to_ftxui_color(theme, "muted");
-  const auto sep = [&] { return ftxui::text(" · ") | ftxui::color(muted_col); };
+  const auto sep = [&] {
+    return ftxui::text(" · ") | ftxui::color(muted_col);
+  };
   const bool use_logo = supports_epsilon_logo();
 
   if (!expanded) {
-    ftxui::Element top_block = use_logo
-        ? ftxui::hbox({
-              ftxui::text(" "),
-              render_epsilon_logo(),
-              ftxui::text(" "),
-              ftxui::vbox({
-                  ftxui::text("v" + std::string(version)) | ftxui::color(dim_col),
-                  ftxui::hbox({
-                      render_key_hint(theme, "esc", "interrupt"),
-                      sep(),
-                      render_key_hint(theme, "ctrl+c/ctrl+d", "clear/exit"),
-                      sep(),
-                      render_key_hint(theme, "/", "commands"),
-                      sep(),
-                      render_key_hint(theme, "!", "bash"),
-                      sep(),
-                      render_key_hint(theme, "ctrl+o", "more"),
-                  }),
-              }),
-          })
-        : ftxui::vbox({
-              ftxui::hbox({ftxui::text(" "), render_epsilon_wordmark(), ftxui::text(" v" + std::string(version)) | ftxui::color(dim_col)}),
-              ftxui::hbox({
-                  ftxui::text(" "),
-                  render_key_hint(theme, "esc", "interrupt"),
-                  sep(),
-                  render_key_hint(theme, "ctrl+c/ctrl+d", "clear/exit"),
-                  sep(),
-                  render_key_hint(theme, "/", "commands"),
-                  sep(),
-                  render_key_hint(theme, "!", "bash"),
-                  sep(),
-                  render_key_hint(theme, "ctrl+o", "more"),
-              }),
-          });
+    ftxui::Element top_block =
+        use_logo ? ftxui::hbox({
+                       ftxui::text(" "),
+                       render_epsilon_logo(),
+                       ftxui::text(" "),
+                       ftxui::vbox({
+                           ftxui::text("v" + std::string(version)) | ftxui::color(dim_col),
+                           ftxui::hbox({
+                               render_key_hint(theme, "esc", "interrupt"),
+                               sep(),
+                               render_key_hint(theme, "ctrl+c/ctrl+d", "clear/exit"),
+                               sep(),
+                               render_key_hint(theme, "/", "commands"),
+                               sep(),
+                               render_key_hint(theme, "!", "bash"),
+                               sep(),
+                               render_key_hint(theme, "ctrl+o", "more"),
+                           }),
+                       }),
+                   })
+                 : ftxui::vbox({
+                       ftxui::hbox({ftxui::text(" "), render_epsilon_wordmark(),
+                                    ftxui::text(" v" + std::string(version)) | ftxui::color(dim_col)}),
+                       ftxui::hbox({
+                           ftxui::text(" "),
+                           render_key_hint(theme, "esc", "interrupt"),
+                           sep(),
+                           render_key_hint(theme, "ctrl+c/ctrl+d", "clear/exit"),
+                           sep(),
+                           render_key_hint(theme, "/", "commands"),
+                           sep(),
+                           render_key_hint(theme, "!", "bash"),
+                           sep(),
+                           render_key_hint(theme, "ctrl+o", "more"),
+                       }),
+                   });
 
     return ftxui::vbox({
         ftxui::text(""),
@@ -425,7 +431,8 @@ ftxui::Element render_header(
         ftxui::text(""),
         ftxui::hbox({
             ftxui::text(" "),
-            ftxui::paragraph("Epsilon can explain its own features and look up its docs. Ask it how to use or extend Epsilon.") |
+            ftxui::paragraph(
+                "Epsilon can explain its own features and look up its docs. Ask it how to use or extend Epsilon.") |
                 ftxui::color(dim_col) | ftxui::flex,
         }),
         ftxui::text(""),
@@ -433,32 +440,34 @@ ftxui::Element render_header(
   }
 
   ftxui::Elements res_parts;
-  if (resources.skills > 0) res_parts.push_back(ftxui::text("Skills: " + std::to_string(resources.skills)) | ftxui::color(muted_col));
+  if (resources.skills > 0)
+    res_parts.push_back(ftxui::text("Skills: " + std::to_string(resources.skills)) | ftxui::color(muted_col));
   if (resources.templates > 0) {
     if (!res_parts.empty()) res_parts.push_back(sep());
     res_parts.push_back(ftxui::text("Templates: " + std::to_string(resources.templates)) | ftxui::color(muted_col));
   }
   if (resources.context_files > 0) {
     if (!res_parts.empty()) res_parts.push_back(sep());
-    res_parts.push_back(ftxui::text("Context files: " + std::to_string(resources.context_files)) | ftxui::color(muted_col));
+    res_parts.push_back(ftxui::text("Context files: " + std::to_string(resources.context_files)) |
+                        ftxui::color(muted_col));
   }
 
   ftxui::Elements expanded_rows = {
       ftxui::text(""),
-      use_logo
-          ? ftxui::hbox({
-                ftxui::text(" "),
-                render_epsilon_logo(),
-                ftxui::text(" "),
-                ftxui::vbox({
-                    ftxui::text("v" + std::string(version)) | ftxui::color(dim_col),
-                    render_key_hint(theme, "esc", "to interrupt"),
-                }),
-            })
-          : ftxui::vbox({
-                ftxui::hbox({ftxui::text(" "), render_epsilon_wordmark(), ftxui::text(" v" + std::string(version)) | ftxui::color(dim_col)}),
-                ftxui::hbox({ftxui::text(" "), render_key_hint(theme, "esc", "to interrupt")}),
-            }),
+      use_logo ? ftxui::hbox({
+                     ftxui::text(" "),
+                     render_epsilon_logo(),
+                     ftxui::text(" "),
+                     ftxui::vbox({
+                         ftxui::text("v" + std::string(version)) | ftxui::color(dim_col),
+                         render_key_hint(theme, "esc", "to interrupt"),
+                     }),
+                 })
+               : ftxui::vbox({
+                     ftxui::hbox({ftxui::text(" "), render_epsilon_wordmark(),
+                                  ftxui::text(" v" + std::string(version)) | ftxui::color(dim_col)}),
+                     ftxui::hbox({ftxui::text(" "), render_key_hint(theme, "esc", "to interrupt")}),
+                 }),
       ftxui::hbox({ftxui::text(" "), render_key_hint(theme, "ctrl+c", "to clear")}),
       ftxui::hbox({ftxui::text(" "), render_key_hint(theme, "ctrl+c twice", "to exit")}),
       ftxui::hbox({ftxui::text(" "), render_key_hint(theme, "ctrl+d", "to exit (empty)")}),
@@ -476,7 +485,8 @@ ftxui::Element render_header(
       ftxui::text(""),
       ftxui::hbox({
           ftxui::text(" "),
-          ftxui::paragraph("Epsilon can explain its own features and look up its docs. Ask it how to use or extend Epsilon.") |
+          ftxui::paragraph(
+              "Epsilon can explain its own features and look up its docs. Ask it how to use or extend Epsilon.") |
               ftxui::color(dim_col) | ftxui::flex,
       }),
   };
@@ -489,32 +499,53 @@ ftxui::Element render_header(
 }
 
 std::string render_latex_text(std::string_view expr) {
-  static const std::pair<const char*, const char*> kCmds[] = {
-      {"\\alpha", "α"},   {"\\beta", "β"},     {"\\gamma", "γ"},   {"\\delta", "δ"},
-      {"\\epsilon", "ε"}, {"\\theta", "θ"},    {"\\lambda", "λ"},  {"\\mu", "μ"},
-      {"\\pi", "π"},      {"\\sigma", "σ"},    {"\\phi", "φ"},     {"\\omega", "ω"},
-      {"\\Sigma", "Σ"},   {"\\Delta", "Δ"},    {"\\Omega", "Ω"},   {"\\times", "×"},
-      {"\\div", "÷"},     {"\\pm", "±"},       {"\\leq", "≤"},     {"\\geq", "≥"},
-      {"\\neq", "≠"},     {"\\approx", "≈"},   {"\\infty", "∞"},   {"\\sum", "∑"},
-      {"\\prod", "∏"},    {"\\int", "∫"},      {"\\partial", "∂"}, {"\\nabla", "∇"},
-      {"\\sqrt", "√"},    {"\\in", "∈"},       {"\\notin", "∉"},   {"\\subset", "⊂"},
-      {"\\forall", "∀"},  {"\\exists", "∃"},   {"\\Rightarrow", "⇒"}, {"\\rightarrow", "→"},
-      {"\\to", "→"},      {"\\leftarrow", "←"}, {"\\cdot", "·"},
+  static const std::pair<const char*, const char*> cmds[] = {
+      {"\\alpha", "α"},      {"\\beta", "β"},    {"\\gamma", "γ"},     {"\\delta", "δ"},  {"\\epsilon", "ε"},
+      {"\\theta", "θ"},      {"\\lambda", "λ"},  {"\\mu", "μ"},        {"\\pi", "π"},     {"\\sigma", "σ"},
+      {"\\phi", "φ"},        {"\\omega", "ω"},   {"\\Sigma", "Σ"},     {"\\Delta", "Δ"},  {"\\Omega", "Ω"},
+      {"\\times", "×"},      {"\\div", "÷"},     {"\\pm", "±"},        {"\\leq", "≤"},    {"\\geq", "≥"},
+      {"\\neq", "≠"},        {"\\approx", "≈"},  {"\\infty", "∞"},     {"\\sum", "∑"},    {"\\prod", "∏"},
+      {"\\int", "∫"},        {"\\partial", "∂"}, {"\\nabla", "∇"},     {"\\sqrt", "√"},   {"\\in", "∈"},
+      {"\\notin", "∉"},      {"\\subset", "⊂"},  {"\\forall", "∀"},    {"\\exists", "∃"}, {"\\Rightarrow", "⇒"},
+      {"\\rightarrow", "→"}, {"\\to", "→"},      {"\\leftarrow", "←"}, {"\\cdot", "·"},
   };
   auto sup_char = [](char c) -> const char* {
     switch (c) {
-      case '0': return "⁰"; case '1': return "¹"; case '2': return "²"; case '3': return "³";
-      case '4': return "⁴"; case '5': return "⁵"; case '6': return "⁶"; case '7': return "⁷";
-      case '8': return "⁸"; case '9': return "⁹"; case '+': return "⁺"; case '-': return "⁻";
-      case 'n': return "ⁿ"; case 'i': return "ⁱ"; default: return nullptr;
+      case '0': return "⁰";
+      case '1': return "¹";
+      case '2': return "²";
+      case '3': return "³";
+      case '4': return "⁴";
+      case '5': return "⁵";
+      case '6': return "⁶";
+      case '7': return "⁷";
+      case '8': return "⁸";
+      case '9': return "⁹";
+      case '+': return "⁺";
+      case '-': return "⁻";
+      case 'n': return "ⁿ";
+      case 'i': return "ⁱ";
+      default: return nullptr;
     }
   };
   auto sub_char = [](char c) -> const char* {
     switch (c) {
-      case '0': return "₀"; case '1': return "₁"; case '2': return "₂"; case '3': return "₃";
-      case '4': return "₄"; case '5': return "₅"; case '6': return "₆"; case '7': return "₇";
-      case '8': return "₈"; case '9': return "₉"; case '+': return "₊"; case '-': return "₋";
-      case 'i': return "ᵢ"; case 'j': return "ⱼ"; case 'n': return "ₙ"; default: return nullptr;
+      case '0': return "₀";
+      case '1': return "₁";
+      case '2': return "₂";
+      case '3': return "₃";
+      case '4': return "₄";
+      case '5': return "₅";
+      case '6': return "₆";
+      case '7': return "₇";
+      case '8': return "₈";
+      case '9': return "₉";
+      case '+': return "₊";
+      case '-': return "₋";
+      case 'i': return "ᵢ";
+      case 'j': return "ⱼ";
+      case 'n': return "ₙ";
+      default: return nullptr;
     }
   };
 
@@ -532,7 +563,7 @@ std::string render_latex_text(std::string_view expr) {
     s.replace(fp, b_end - fp + 1, repl);
     fp += repl.size();
   }
-  for (const auto& [cmd, uni] : kCmds) {
+  for (const auto& [cmd, uni] : cmds) {
     size_t pos = 0;
     const std::string cstr(cmd);
     while ((pos = s.find(cstr, pos)) != std::string::npos) {
@@ -552,10 +583,17 @@ std::string render_latex_text(std::string_view expr) {
           std::string mapped;
           for (size_t k = i + 2; k < end; ++k) {
             const char* m = is_sup ? sup_char(s[k]) : sub_char(s[k]);
-            if (!m) { all_mapped = false; break; }
+            if (!m) {
+              all_mapped = false;
+              break;
+            }
             mapped += m;
           }
-          if (all_mapped) { out += mapped; i = end; continue; }
+          if (all_mapped) {
+            out += mapped;
+            i = end;
+            continue;
+          }
         }
       } else {
         if (const char* m = is_sup ? sup_char(s[i + 1]) : sub_char(s[i + 1])) {
@@ -585,11 +623,14 @@ std::vector<std::string> render_mermaid_ascii(std::string_view src) {
     return {raw, raw};
   };
 
-  struct Edge { std::string from, label, to; };
+  struct Edge {
+    std::string from, label, to;
+  };
   std::vector<Edge> edges;
   for (const auto& raw_line : lines) {
     const std::string line = trim_str(raw_line);
-    if (line.empty() || line.starts_with("%%") || line.starts_with("flowchart") || line.starts_with("graph") || line.starts_with("sequenceDiagram")) {
+    if (line.empty() || line.starts_with("%%") || line.starts_with("flowchart") || line.starts_with("graph") ||
+        line.starts_with("sequenceDiagram")) {
       continue;
     }
     for (const char* arrow : {"-->", "-.->", "==>", "->>", "-->>"}) {
@@ -604,7 +645,8 @@ std::vector<std::string> render_mermaid_ascii(std::string_view src) {
             lbl = trim_str(rhs.substr(1, e2 - 1));
             rhs = trim_str(rhs.substr(e2 + 1));
           }
-        } else if (const size_t col = rhs.find(':'); col != std::string::npos && std::string(arrow).find(">>") != std::string::npos) {
+        } else if (const size_t col = rhs.find(':');
+                   col != std::string::npos && std::string(arrow).find(">>") != std::string::npos) {
           lbl = trim_str(rhs.substr(col + 1));
           rhs = trim_str(rhs.substr(0, col));
         }
@@ -751,17 +793,15 @@ std::vector<std::string> parse_table_row(std::string_view line) {
 
 bool is_table_separator_row(std::string_view line) {
   const auto cells = parse_table_row(line);
-  if (cells.empty()) return false;
-  for (const auto& c : cells) {
+  return !cells.empty() && std::ranges::all_of(cells, [](const auto& c) {
     if (c.empty()) return false;
     bool has_dash = false;
     for (char ch : c) {
       if (ch == '-') has_dash = true;
       else if (ch != ':' && ch != ' ') return false;
     }
-    if (!has_dash) return false;
-  }
-  return true;
+    return has_dash;
+  });
 }
 
 std::string repeat_utf8(std::string_view s, std::size_t count) {
@@ -771,10 +811,8 @@ std::string repeat_utf8(std::string_view s, std::size_t count) {
   return out;
 }
 
-ftxui::Element render_markdown_table(
-    const std::vector<std::vector<std::string>>& rows,
-    const Theme& theme,
-    std::string_view base_color_token) {
+ftxui::Element render_markdown_table(const std::vector<std::vector<std::string>>& rows, const Theme& theme,
+                                     std::string_view base_color_token) {
   if (rows.empty()) return ftxui::emptyElement();
   std::size_t cols = 0;
   for (const auto& r : rows) cols = std::max(cols, r.size());
@@ -838,13 +876,14 @@ ftxui::Element render_markdown(std::string_view text, const Theme& theme, std::s
     if (!in_code_block && trim_str(line) == "$$") {
       in_math_block = !in_math_block;
       if (!in_math_block && !math_buf.empty()) {
-        out.push_back(ftxui::text("  " + render_latex_text(trim_str(math_buf))) | ftxui::color(to_ftxui_color(theme, "mdCode")));
+        out.push_back(ftxui::text("  " + render_latex_text(trim_str(math_buf))) |
+                      ftxui::color(to_ftxui_color(theme, "mdCode")));
         math_buf.clear();
       }
       continue;
     }
     if (in_math_block) {
-      if (!math_buf.empty()) math_buf += " ";
+      if (!math_buf.empty()) math_buf += ' ';
       math_buf += line;
       continue;
     }
@@ -885,7 +924,10 @@ ftxui::Element render_markdown(std::string_view text, const Theme& theme, std::s
         idx += 2;
         while (idx < lines.size()) {
           const auto row_cells = parse_table_row(lines[idx]);
-          if (row_cells.empty()) { --idx; break; }
+          if (row_cells.empty()) {
+            --idx;
+            break;
+          }
           table_rows.push_back(row_cells);
           ++idx;
         }
@@ -894,9 +936,8 @@ ftxui::Element render_markdown(std::string_view text, const Theme& theme, std::s
       }
     }
     if (const std::size_t h = count_heading_hashes(sv); h > 0) {
-      out.push_back(
-          ftxui::paragraph(std::string(sv.substr(h + 1))) | ftxui::bold | ftxui::color(to_ftxui_color(theme, "mdHeading"))
-      );
+      out.push_back(ftxui::paragraph(std::string(sv.substr(h + 1))) | ftxui::bold |
+                    ftxui::color(to_ftxui_color(theme, "mdHeading")));
       continue;
     }
     if (is_horizontal_rule(sv)) {
@@ -919,14 +960,16 @@ ftxui::Element render_markdown(std::string_view text, const Theme& theme, std::s
         const std::size_t level = indent / 2;
         const std::string_view bullet = (level == 0) ? "• " : ((level == 1) ? "◦ " : "▪ ");
         out.push_back(ftxui::hbox({
-            ftxui::text(std::string(indent, ' ') + std::string(bullet)) | ftxui::color(to_ftxui_color(theme, "mdListBullet")),
+            ftxui::text(std::string(indent, ' ') + std::string(bullet)) |
+                ftxui::color(to_ftxui_color(theme, "mdListBullet")),
             render_inline_markdown(rest.substr(2), theme, base_color_token) | ftxui::flex,
         }));
         continue;
       }
       if (const auto ol = parse_ordered_list(rest)) {
         out.push_back(ftxui::hbox({
-            ftxui::text(std::string(indent, ' ') + std::string(ol->first)) | ftxui::color(to_ftxui_color(theme, "mdListBullet")),
+            ftxui::text(std::string(indent, ' ') + std::string(ol->first)) |
+                ftxui::color(to_ftxui_color(theme, "mdListBullet")),
             render_inline_markdown(ol->second, theme, base_color_token) | ftxui::flex,
         }));
         continue;
@@ -957,11 +1000,8 @@ ftxui::Element render_user_message(const TranscriptItem& item, const Theme& them
          ftxui::bgcolor(to_ftxui_color(theme, "userMessageBg"));
 }
 
-ThinkingPreview truncate_thinking_preview(
-    std::string_view thinking,
-    bool expand_thinking,
-    std::size_t max_lines,
-    std::size_t max_chars) {
+ThinkingPreview truncate_thinking_preview(std::string_view thinking, bool expand_thinking, std::size_t max_lines,
+                                          std::size_t max_chars) {
   if (expand_thinking || thinking.empty()) {
     return {std::string(thinking), false, 0};
   }
@@ -1003,12 +1043,8 @@ ThinkingPreview truncate_thinking_preview(
   return {std::move(out), truncated, remaining};
 }
 
-static void append_thinking_elements(
-    ftxui::Elements& parts,
-    std::string_view thinking,
-    const Theme& theme,
-    bool show_thinking,
-    bool expand_thinking) {
+static void append_thinking_elements(ftxui::Elements& parts, std::string_view thinking, const Theme& theme,
+                                     bool show_thinking, bool expand_thinking) {
   const auto think_col = to_ftxui_color(theme, "thinkingText");
   if (!show_thinking) {
     parts.push_back(ftxui::text("Thinking...") | ftxui::dim | ftxui::color(think_col));
@@ -1017,9 +1053,8 @@ static void append_thinking_elements(
   const ThinkingPreview preview = truncate_thinking_preview(thinking, expand_thinking);
   parts.push_back(ftxui::paragraph(preview.text) | ftxui::dim | ftxui::color(think_col));
   if (preview.truncated) {
-    const std::string prefix = preview.remaining_lines > 0
-                                   ? ("... (" + std::to_string(preview.remaining_lines) + " more lines, ")
-                                   : "... (";
+    const std::string prefix =
+        preview.remaining_lines > 0 ? ("... (" + std::to_string(preview.remaining_lines) + " more lines, ") : "... (";
     parts.push_back(ftxui::hbox({
         ftxui::text(prefix) | ftxui::color(to_ftxui_color(theme, "muted")),
         render_key_hint(theme, "ctrl+o", "to expand"),
@@ -1028,7 +1063,8 @@ static void append_thinking_elements(
   }
 }
 
-ftxui::Element render_assistant_message(const TranscriptItem& item, const Theme& theme, bool show_thinking, bool expand_thinking) {
+ftxui::Element render_assistant_message(const TranscriptItem& item, const Theme& theme, bool show_thinking,
+                                        bool expand_thinking) {
   ftxui::Elements parts;
   if (!item.thinking.empty()) {
     append_thinking_elements(parts, item.thinking, theme, show_thinking, expand_thinking);
@@ -1112,7 +1148,8 @@ static std::string format_duration_ms(std::int64_t ms) {
   return buf;
 }
 
-ftxui::Element render_tool_execution(const TranscriptItem& item, const Theme& theme, bool expand_tools, std::int64_t now_ms_val) {
+ftxui::Element render_tool_execution(const TranscriptItem& item, const Theme& theme, bool expand_tools,
+                                     std::int64_t now_ms_val) {
   const std::string_view bg_tok = item.pending ? "toolPendingBg" : (item.is_error ? "toolErrorBg" : "toolSuccessBg");
 
   ftxui::Elements content;
@@ -1149,7 +1186,8 @@ ftxui::Element render_tool_execution(const TranscriptItem& item, const Theme& th
         if (!expand_tools && lines.size() > preview_limit) {
           const std::size_t remaining = lines.size() - preview_limit;
           content.push_back(ftxui::hbox({
-              ftxui::text("... (" + std::to_string(remaining) + " more lines, ") | ftxui::color(to_ftxui_color(theme, "muted")),
+              ftxui::text("... (" + std::to_string(remaining) + " more lines, ") |
+                  ftxui::color(to_ftxui_color(theme, "muted")),
               render_key_hint(theme, "ctrl+o", "to expand"),
               ftxui::text(")") | ftxui::color(to_ftxui_color(theme, "muted")),
           }));
@@ -1162,7 +1200,8 @@ ftxui::Element render_tool_execution(const TranscriptItem& item, const Theme& th
       } else if (is_bash) {
         const std::size_t hidden = lines.size() - preview_limit;
         content.push_back(ftxui::hbox({
-            ftxui::text("... (" + std::to_string(hidden) + " earlier lines, ") | ftxui::color(to_ftxui_color(theme, "muted")),
+            ftxui::text("... (" + std::to_string(hidden) + " earlier lines, ") |
+                ftxui::color(to_ftxui_color(theme, "muted")),
             render_key_hint(theme, "ctrl+o", "to expand"),
             ftxui::text(")") | ftxui::color(to_ftxui_color(theme, "muted")),
         }));
@@ -1219,14 +1258,14 @@ ftxui::Element render_bash_execution(const TranscriptItem& item, const Theme& th
 
   if (!item.text.empty()) {
     const auto lines = split_lines(item.text);
-    constexpr std::size_t kBashPreview = 20;
+    constexpr std::size_t BASH_PREVIEW = 20;
     inner.push_back(ftxui::text(""));
-    if (expand_tools || lines.size() <= kBashPreview) {
+    if (expand_tools || lines.size() <= BASH_PREVIEW) {
       for (const auto& l : lines) {
         inner.push_back(ftxui::text(l) | ftxui::color(to_ftxui_color(theme, "toolOutput")));
       }
     } else {
-      const std::size_t hidden = lines.size() - kBashPreview;
+      const std::size_t hidden = lines.size() - BASH_PREVIEW;
       for (std::size_t i = hidden; i < lines.size(); ++i) {
         inner.push_back(ftxui::text(lines[i]) | ftxui::color(to_ftxui_color(theme, "toolOutput")));
       }
@@ -1248,7 +1287,8 @@ ftxui::Element render_bash_execution(const TranscriptItem& item, const Theme& th
 ftxui::Element render_system_message(const TranscriptItem& item, const Theme& theme) {
   return ftxui::hbox({
       ftxui::text(" "),
-      ftxui::paragraph(item.text) | ftxui::color(to_ftxui_color(theme, item.is_error ? "error" : "muted")) | ftxui::flex,
+      ftxui::paragraph(item.text) | ftxui::color(to_ftxui_color(theme, item.is_error ? "error" : "muted")) |
+          ftxui::flex,
       ftxui::text(" "),
   });
 }
@@ -1267,16 +1307,19 @@ ftxui::Element render_context_usage(const ContextBreakdown& b, const Theme& them
   for (const auto& [name, tok] : b.mcp_tools) mcp_tools_tokens += tok;
 
   const std::int64_t total = b.total_tokens();
-  const std::int64_t denom = (b.context_window > 0) ? static_cast<std::int64_t>(b.context_window) : std::max<std::int64_t>(1, total);
-  const std::int64_t free_tok = (b.context_window > 0) ? std::max<std::int64_t>(0, static_cast<std::int64_t>(b.context_window) - total) : 0;
+  const std::int64_t denom =
+      (b.context_window > 0) ? static_cast<std::int64_t>(b.context_window) : std::max<std::int64_t>(1, total);
+  const std::int64_t free_tok =
+      (b.context_window > 0) ? std::max<std::int64_t>(0, static_cast<std::int64_t>(b.context_window) - total) : 0;
 
-  constexpr int kRows = 10;
-  constexpr int kCols = 32;
-  constexpr int kTotalCells = kRows * kCols;
+  constexpr int ROWS = 10;
+  constexpr int COLS = 32;
+  constexpr int TOTAL_CELLS = ROWS * COLS;
 
   auto to_cells = [&](std::int64_t tok) -> int {
     if (tok <= 0 || denom <= 0) return 0;
-    return std::max(1, static_cast<int>(std::llround(static_cast<double>(tok) * kTotalCells / static_cast<double>(denom))));
+    return std::max(
+        1, static_cast<int>(std::llround(static_cast<double>(tok) * TOTAL_CELLS / static_cast<double>(denom))));
   };
 
   int user_cells = to_cells(b.user_tokens);
@@ -1286,10 +1329,11 @@ ftxui::Element render_context_usage(const ContextBreakdown& b, const Theme& them
                                     b.skills_tokens + mcp_tools_tokens + b.summary_tokens;
   int overhead_cells = to_cells(overhead_tok);
 
-  // Clamp total filled cells to kTotalCells while preserving proportions.
+  // Clamp total filled cells to TOTAL_CELLS while preserving proportions.
   int filled_sum = user_cells + agent_cells + tool_cells + overhead_cells;
-  while (filled_sum > kTotalCells) {
-    if (tool_cells >= agent_cells && tool_cells >= user_cells && tool_cells >= overhead_cells && tool_cells > 0) --tool_cells;
+  while (filled_sum > TOTAL_CELLS) {
+    if (tool_cells >= agent_cells && tool_cells >= user_cells && tool_cells >= overhead_cells && tool_cells > 0)
+      --tool_cells;
     else if (user_cells >= agent_cells && user_cells >= overhead_cells && user_cells > 0) --user_cells;
     else if (agent_cells >= overhead_cells && agent_cells > 0) --agent_cells;
     else if (overhead_cells > 0) --overhead_cells;
@@ -1299,9 +1343,9 @@ ftxui::Element render_context_usage(const ContextBreakdown& b, const Theme& them
 
   ftxui::Elements grid_rows;
   int cell_idx = 0;
-  for (int r = 0; r < kRows; ++r) {
+  for (int r = 0; r < ROWS; ++r) {
     ftxui::Elements row_els;
-    for (int c = 0; c < kCols; ++c) {
+    for (int c = 0; c < COLS; ++c) {
       if (c > 0) row_els.push_back(ftxui::text(" "));
       if (cell_idx < user_cells) {
         row_els.push_back(ftxui::text("◉") | ftxui::color(user_col));
@@ -1326,9 +1370,10 @@ ftxui::Element render_context_usage(const ContextBreakdown& b, const Theme& them
     return std::string(buf);
   };
 
-  auto make_cat_row = [&](std::string_view glyph, ftxui::Color col, std::string_view label, std::int64_t tok, bool suffix_tokens = true) {
-    std::string txt = std::string(label) + ": " + format_tokens_compact(tok) +
-                      (suffix_tokens ? " tokens (" : " (") + fmt_pct(tok) + ")";
+  auto make_cat_row = [&](std::string_view glyph, ftxui::Color col, std::string_view label, std::int64_t tok,
+                          bool suffix_tokens = true) {
+    std::string txt = std::string(label) + ": " + format_tokens_compact(tok) + (suffix_tokens ? " tokens (" : " (") +
+                      fmt_pct(tok) + ")";
     return ftxui::hbox({
         ftxui::text(std::string(glyph) + " ") | ftxui::color(col),
         ftxui::text(txt) | ftxui::color(text_col),
@@ -1342,9 +1387,10 @@ ftxui::Element render_context_usage(const ContextBreakdown& b, const Theme& them
 
   std::string compact_line;
   if (b.auto_compaction && b.context_window > 0) {
-    const std::int64_t threshold = std::max<std::int64_t>(0, static_cast<std::int64_t>(b.context_window) - b.reserve_tokens);
-    compact_line = "Auto-compact at " + format_tokens_compact(threshold) + " tokens (reserve: " +
-                   format_tokens_compact(b.reserve_tokens) + ")";
+    const std::int64_t threshold =
+        std::max<std::int64_t>(0, static_cast<std::int64_t>(b.context_window) - b.reserve_tokens);
+    compact_line = "Auto-compact at " + format_tokens_compact(threshold) +
+                   " tokens (reserve: " + format_tokens_compact(b.reserve_tokens) + ")";
   } else {
     compact_line = "Auto-compaction: off";
   }
@@ -1382,7 +1428,8 @@ ftxui::Element render_context_usage(const ContextBreakdown& b, const Theme& them
   });
 }
 
-ftxui::Element render_transcript_item(const TranscriptItem& item, const Theme& theme, bool show_thinking, bool expand_tools, std::int64_t now_ms_val) {
+ftxui::Element render_transcript_item(const TranscriptItem& item, const Theme& theme, bool show_thinking,
+                                      bool expand_tools, std::int64_t now_ms_val) {
   if (item.role == "user") return render_user_message(item, theme);
   if (item.role == "assistant") return render_assistant_message(item, theme, show_thinking, expand_tools);
   if (item.role == "tool") return render_tool_execution(item, theme, expand_tools, now_ms_val);
@@ -1391,12 +1438,8 @@ ftxui::Element render_transcript_item(const TranscriptItem& item, const Theme& t
   return render_system_message(item, theme);
 }
 
-ftxui::Element render_streaming_block(
-    std::string_view streaming_text,
-    std::string_view streaming_thinking,
-    const Theme& theme,
-    bool show_thinking,
-    bool expand_thinking) {
+ftxui::Element render_streaming_block(std::string_view streaming_text, std::string_view streaming_thinking,
+                                      const Theme& theme, bool show_thinking, bool expand_thinking) {
   ftxui::Elements parts;
   if (!streaming_thinking.empty()) {
     append_thinking_elements(parts, streaming_thinking, theme, show_thinking, expand_thinking);
@@ -1413,10 +1456,8 @@ ftxui::Element render_streaming_block(
   });
 }
 
-ftxui::Element render_pending_messages(
-    const std::vector<std::string>& steering,
-    const std::vector<std::string>& follow_up,
-    const Theme& theme) {
+ftxui::Element render_pending_messages(const std::vector<std::string>& steering,
+                                       const std::vector<std::string>& follow_up, const Theme& theme) {
   if (steering.empty() && follow_up.empty()) return ftxui::emptyElement();
   const auto dim_col = to_ftxui_color(theme, "dim");
   ftxui::Elements lines;
@@ -1431,31 +1472,26 @@ ftxui::Element render_pending_messages(
   return ftxui::vbox(std::move(lines));
 }
 
-ftxui::Element render_editor_box(
-    ftxui::Element editor_el,
-    const Theme& theme,
-    ThinkingLevel thinking_level,
-    bool is_bash_mode,
-    bool is_streaming,
-    int spinner_frame,
-    std::string_view status_notice,
-    int hidden_lines) {
+ftxui::Element render_editor_box(ftxui::Element editor_el, const Theme& theme, ThinkingLevel thinking_level,
+                                 bool is_bash_mode, bool is_streaming, int spinner_frame,
+                                 std::string_view status_notice, int hidden_lines) {
   const std::string border_tok = is_bash_mode ? "bashMode" : thinking_border_token(thinking_level);
   const auto border_col = to_ftxui_color(theme, border_tok);
 
   ftxui::Elements top_parts;
   if (is_streaming || !status_notice.empty()) {
-    const std::string msg = status_notice.empty()
-                                ? "Working... (esc to interrupt)"
-                                : (std::string(status_notice) + " (esc to interrupt)");
+    const std::string msg =
+        status_notice.empty() ? "Working... (esc to interrupt)" : (std::string(status_notice) + " (esc to interrupt)");
     top_parts.push_back(ftxui::text("── ") | ftxui::color(border_col));
-    top_parts.push_back(ftxui::text(spinner_glyph(spinner_frame) + " ") | ftxui::color(to_ftxui_color(theme, "accent")));
+    top_parts.push_back(ftxui::text(spinner_glyph(spinner_frame) + " ") |
+                        ftxui::color(to_ftxui_color(theme, "accent")));
     top_parts.push_back(ftxui::text(msg) | ftxui::color(to_ftxui_color(theme, "muted")));
     top_parts.push_back(ftxui::text(" ") | ftxui::color(border_col));
   }
   top_parts.push_back(ftxui::separatorLight() | ftxui::color(border_col) | ftxui::flex);
   if (hidden_lines > 0) {
-    top_parts.push_back(ftxui::text(" ↑ " + std::to_string(hidden_lines) + " more ") | ftxui::color(to_ftxui_color(theme, "dim")));
+    top_parts.push_back(ftxui::text(" ↑ " + std::to_string(hidden_lines) + " more ") |
+                        ftxui::color(to_ftxui_color(theme, "dim")));
     top_parts.push_back(ftxui::text("──") | ftxui::color(border_col));
   }
   auto top_border = ftxui::hbox(std::move(top_parts));
@@ -1472,10 +1508,7 @@ ftxui::Element render_editor_box(
   });
 }
 
-float step_prompt_scroll_ratio(
-    const std::vector<TranscriptItem>& items,
-    float current_ratio,
-    int direction) {
+float step_prompt_scroll_ratio(const std::vector<TranscriptItem>& items, float current_ratio, int direction) {
   if (items.empty()) return current_ratio;
   std::vector<int> user_indices;
   for (int i = 0; i < static_cast<int>(items.size()); ++i) {
@@ -1501,10 +1534,10 @@ ftxui::Element render_scrollbar(float scroll_ratio, int total_items, const Theme
   const auto track_col = to_ftxui_color(theme, "border");
   const auto thumb_col = to_ftxui_color(theme, "accent");
   if (total_items <= 1) return ftxui::text("│") | ftxui::color(track_col);
-  constexpr int kHeight = 12;
-  const int thumb_pos = std::clamp(static_cast<int>(std::round(scroll_ratio * (kHeight - 1))), 0, kHeight - 1);
+  constexpr int HEIGHT = 12;
+  const int thumb_pos = std::clamp(static_cast<int>(std::round(scroll_ratio * (HEIGHT - 1))), 0, HEIGHT - 1);
   ftxui::Elements cols;
-  for (int i = 0; i < kHeight; ++i) {
+  for (int i = 0; i < HEIGHT; ++i) {
     if (i == thumb_pos) cols.push_back(ftxui::text("┃") | ftxui::color(thumb_col));
     else cols.push_back(ftxui::text("│") | ftxui::color(track_col));
   }
@@ -1542,18 +1575,18 @@ ftxui::Element render_footer(const FooterView& view, const Theme& theme) {
     stats_ss << std::format("${:.3f} ", view.tokens.cost);
   }
 
-  const double ctx_pct = (view.context_usage_known && view.context_window > 0)
-                             ? (100.0 * static_cast<double>(view.estimated_context_tokens) / static_cast<double>(view.context_window))
-                             : 0.0;
-  const std::string pct_buf = !view.context_usage_known
-                                  ? std::format("?/{}{}", format_tokens_compact(view.context_window),
-                                                view.auto_compaction ? " (auto)" : "")
-                                  : std::format("{:.1f}%/{}{}", ctx_pct, format_tokens_compact(view.context_window),
-                                                view.auto_compaction ? " (auto)" : "");
+  const double ctx_pct =
+      (view.context_usage_known && view.context_window > 0)
+          ? (100.0 * static_cast<double>(view.estimated_context_tokens) / static_cast<double>(view.context_window))
+          : 0.0;
+  const std::string pct_buf =
+      !view.context_usage_known
+          ? std::format("?/{}{}", format_tokens_compact(view.context_window), view.auto_compaction ? " (auto)" : "")
+          : std::format("{:.1f}%/{}{}", ctx_pct, format_tokens_compact(view.context_window),
+                        view.auto_compaction ? " (auto)" : "");
 
-  const std::string ctx_tok = (!view.context_usage_known)
-                                  ? "dim"
-                                  : ((ctx_pct > 90.0) ? "error" : ((ctx_pct > 70.0) ? "warning" : "dim"));
+  const std::string ctx_tok =
+      (!view.context_usage_known) ? "dim" : ((ctx_pct > 90.0) ? "error" : ((ctx_pct > 70.0) ? "warning" : "dim"));
   const std::string_view think_str = (view.thinking_level == ThinkingLevel::Off)
                                          ? std::string_view("thinking off")
                                          : thinking_to_string(view.thinking_level);
@@ -1581,11 +1614,8 @@ ftxui::Element render_footer(const FooterView& view, const Theme& theme) {
   });
 }
 
-ftxui::Element render_inline_autocomplete(
-    const std::vector<PickerItem>& items,
-    int selected,
-    std::string_view empty_text,
-    const Theme& theme) {
+ftxui::Element render_inline_autocomplete(const std::vector<PickerItem>& items, int selected,
+                                          std::string_view empty_text, const Theme& theme) {
   const auto accent_col = to_ftxui_color(theme, "accent");
   const auto text_col = to_ftxui_color(theme, "text");
   const auto muted_col = to_ftxui_color(theme, "muted");
@@ -1594,11 +1624,11 @@ ftxui::Element render_inline_autocomplete(
     return ftxui::text("  " + std::string(empty_text)) | ftxui::color(muted_col);
   }
 
-  constexpr int kMaxVisible = 6;
+  constexpr int MAX_VISIBLE = 6;
   const int total = static_cast<int>(items.size());
   const int clamped = std::clamp(selected, 0, total - 1);
-  const int start = std::max(0, std::min(clamped - kMaxVisible / 2, total - kMaxVisible));
-  const int end = std::min(start + kMaxVisible, total);
+  const int start = std::max(0, std::min(clamped - MAX_VISIBLE / 2, total - MAX_VISIBLE));
+  const int end = std::min(start + MAX_VISIBLE, total);
 
   ftxui::Elements rows;
   for (int i = start; i < end; ++i) {
@@ -1619,18 +1649,14 @@ ftxui::Element render_inline_autocomplete(
   }
 
   if (start > 0 || end < total) {
-    rows.push_back(
-        ftxui::text("  (" + std::to_string(clamped + 1) + "/" + std::to_string(total) + ")") | ftxui::color(muted_col)
-    );
+    rows.push_back(ftxui::text("  (" + std::to_string(clamped + 1) + "/" + std::to_string(total) + ")") |
+                   ftxui::color(muted_col));
   }
 
   return ftxui::vbox(std::move(rows));
 }
 
-ftxui::Element render_selector_panel(
-    const PickerView& view,
-    ftxui::Element search_el,
-    const Theme& theme) {
+ftxui::Element render_selector_panel(const PickerView& view, ftxui::Element search_el, const Theme& theme) {
   const auto border_col = to_ftxui_color(theme, "border");
   const auto accent_col = to_ftxui_color(theme, "accent");
   const auto text_col = to_ftxui_color(theme, "text");
@@ -1661,11 +1687,11 @@ ftxui::Element render_selector_panel(
   if (view.items.empty()) {
     rows.push_back(ftxui::text("  " + view.empty_text) | ftxui::color(muted_col));
   } else {
-    constexpr int kMaxVisible = 10;
+    constexpr int MAX_VISIBLE = 10;
     const int total = static_cast<int>(view.items.size());
     const int clamped = std::clamp(view.selected, 0, total - 1);
-    const int start = std::max(0, std::min(clamped - kMaxVisible / 2, total - kMaxVisible));
-    const int end = std::min(start + kMaxVisible, total);
+    const int start = std::max(0, std::min(clamped - MAX_VISIBLE / 2, total - MAX_VISIBLE));
+    const int end = std::min(start + MAX_VISIBLE, total);
 
     for (int i = start; i < end; ++i) {
       const auto& it = view.items[static_cast<std::size_t>(i)];
@@ -1685,9 +1711,8 @@ ftxui::Element render_selector_panel(
     }
 
     if (start > 0 || end < total) {
-      rows.push_back(
-          ftxui::text("  (" + std::to_string(clamped + 1) + "/" + std::to_string(total) + ")") | ftxui::color(muted_col)
-      );
+      rows.push_back(ftxui::text("  (" + std::to_string(clamped + 1) + "/" + std::to_string(total) + ")") |
+                     ftxui::color(muted_col));
     }
   }
 
@@ -1698,21 +1723,16 @@ ftxui::Element render_selector_panel(
   return ftxui::vbox(std::move(rows));
 }
 
-ftxui::Element render_trust_selector(
-    const std::string& cwd,
-    const std::optional<ProjectTrustStoreEntry>& saved_decision,
-    bool project_trusted,
-    const std::vector<ProjectTrustOption>& options,
-    int selected,
-    const Theme& theme) {
+ftxui::Element render_trust_selector(const std::string& cwd,
+                                     const std::optional<ProjectTrustStoreEntry>& saved_decision, bool project_trusted,
+                                     const std::vector<ProjectTrustOption>& options, int selected, const Theme& theme) {
   const auto border_col = to_ftxui_color(theme, "border");
   const auto accent_col = to_ftxui_color(theme, "accent");
   const auto text_col = to_ftxui_color(theme, "text");
   const auto muted_col = to_ftxui_color(theme, "muted");
   const auto dim_col = to_ftxui_color(theme, "dim");
 
-  const std::optional<std::string> primary_saved_path =
-      options.empty() ? std::nullopt : options.front().saved_path;
+  const std::optional<std::string> primary_saved_path = options.empty() ? std::nullopt : options.front().saved_path;
 
   ftxui::Elements rows;
   rows.push_back(ftxui::separatorLight() | ftxui::color(border_col));
@@ -1720,8 +1740,10 @@ ftxui::Element render_trust_selector(
   rows.push_back(ftxui::text(" Project trust") | ftxui::bold | ftxui::color(accent_col));
   rows.push_back(ftxui::text(" " + cwd) | ftxui::color(muted_col));
   rows.push_back(ftxui::text(""));
-  rows.push_back(ftxui::text(" Saved decision: " + format_trust_decision(primary_saved_path, saved_decision)) | ftxui::color(muted_col));
-  rows.push_back(ftxui::text(std::string(" Current session: ") + (project_trusted ? "trusted" : "untrusted")) | ftxui::color(muted_col));
+  rows.push_back(ftxui::text(" Saved decision: " + format_trust_decision(primary_saved_path, saved_decision)) |
+                 ftxui::color(muted_col));
+  rows.push_back(ftxui::text(std::string(" Current session: ") + (project_trusted ? "trusted" : "untrusted")) |
+                 ftxui::color(muted_col));
   rows.push_back(ftxui::text(""));
 
   const int total = static_cast<int>(options.size());
@@ -1746,11 +1768,8 @@ ftxui::Element render_trust_selector(
   return ftxui::vbox(std::move(rows));
 }
 
-ftxui::Element render_trust_prompt(
-    const std::string& cwd,
-    const std::vector<ProjectTrustOption>& options,
-    int selected,
-    const Theme& theme) {
+ftxui::Element render_trust_prompt(const std::string& cwd, const std::vector<ProjectTrustOption>& options, int selected,
+                                   const Theme& theme) {
   const auto border_col = to_ftxui_color(theme, "border");
   const auto accent_col = to_ftxui_color(theme, "accent");
   const auto text_col = to_ftxui_color(theme, "text");
@@ -1763,7 +1782,10 @@ ftxui::Element render_trust_prompt(
   rows.push_back(ftxui::text(" Trust project folder?") | ftxui::bold | ftxui::color(accent_col));
   rows.push_back(ftxui::text(" " + cwd) | ftxui::color(muted_col));
   rows.push_back(ftxui::text(""));
-  rows.push_back(ftxui::paragraph(" This allows epsilon to load .epsilon settings and resources, install missing project packages, and execute project extensions.") | ftxui::color(text_col));
+  rows.push_back(
+      ftxui::paragraph(
+          " This allows epsilon to load .epsilon settings and resources, install missing project packages, and execute project extensions.") |
+      ftxui::color(text_col));
   rows.push_back(ftxui::text(""));
 
   const int total = static_cast<int>(options.size());
@@ -1785,10 +1807,7 @@ ftxui::Element render_trust_prompt(
   return ftxui::vbox(std::move(rows));
 }
 
-ftxui::Element render_ask_question_panel(
-    const AskQuestionView& view,
-    ftxui::Element input_el,
-    const Theme& theme) {
+ftxui::Element render_ask_question_panel(const AskQuestionView& view, ftxui::Element input_el, const Theme& theme) {
   const auto border_col = to_ftxui_color(theme, "accent");
   const auto accent_col = to_ftxui_color(theme, "accent");
   const auto text_col = to_ftxui_color(theme, "text");
@@ -1802,7 +1821,8 @@ ftxui::Element render_ask_question_panel(
     rows.push_back(ftxui::text(" Question " + std::to_string(view.index + 1) + "/" + std::to_string(view.total)) |
                    ftxui::bold | ftxui::color(accent_col));
   }
-  rows.push_back(ftxui::hbox({ftxui::text(" "), ftxui::paragraph(view.question) | ftxui::color(text_col) | ftxui::flex}));
+  rows.push_back(
+      ftxui::hbox({ftxui::text(" "), ftxui::paragraph(view.question) | ftxui::color(text_col) | ftxui::flex}));
   rows.push_back(ftxui::text(""));
 
   if (!view.options.empty()) {
@@ -1815,15 +1835,18 @@ ftxui::Element render_ask_question_panel(
       ftxui::Elements line;
       line.push_back(ftxui::text(is_sel ? "> " : "  ") | ftxui::color(is_sel ? accent_col : text_col));
       if (view.multi_select) {
-        const bool is_chk = (static_cast<std::size_t>(i) < view.checked.size()) && view.checked[static_cast<std::size_t>(i)];
+        const bool is_chk =
+            (static_cast<std::size_t>(i) < view.checked.size()) && view.checked[static_cast<std::size_t>(i)];
         line.push_back(ftxui::text(is_chk ? "[x] " : "[ ] ") | ftxui::color(is_chk ? accent_col : dim_col));
       } else {
         line.push_back(ftxui::text(std::to_string(i + 1) + ". ") | ftxui::color(is_sel ? accent_col : text_col));
       }
-      line.push_back(ftxui::text(view.options[static_cast<std::size_t>(i)]) | ftxui::color(is_sel ? accent_col : text_col));
+      line.push_back(ftxui::text(view.options[static_cast<std::size_t>(i)]) |
+                     ftxui::color(is_sel ? accent_col : text_col));
       rows.push_back(ftxui::hbox(std::move(line)));
 
-      if (static_cast<std::size_t>(i) < view.descriptions.size() && !view.descriptions[static_cast<std::size_t>(i)].empty()) {
+      if (static_cast<std::size_t>(i) < view.descriptions.size() &&
+          !view.descriptions[static_cast<std::size_t>(i)].empty()) {
         rows.push_back(ftxui::hbox({
             ftxui::text("     "),
             ftxui::paragraph(view.descriptions[static_cast<std::size_t>(i)]) | ftxui::color(muted_col) | ftxui::flex,

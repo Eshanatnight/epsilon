@@ -26,7 +26,8 @@ static std::string html_escape(std::string_view s) {
 
 static std::string safe_filename_timestamp(const std::string& iso) {
   std::string out = iso;
-  for (char& c : out) if (c == ':' || c == '.') c = '-';
+  for (char& c : out)
+    if (c == ':' || c == '.') c = '-';
   return out;
 }
 
@@ -72,7 +73,8 @@ static SessionState append_entry(SessionState state, SessionEntry entry) {
 }
 
 nlohmann::json session_header_to_json(const SessionHeader& h) {
-  nlohmann::json j = {{"type", "session"}, {"version", h.version}, {"id", h.id}, {"timestamp", h.timestamp}, {"cwd", h.cwd}};
+  nlohmann::json j = {
+      {"type", "session"}, {"version", h.version}, {"id", h.id}, {"timestamp", h.timestamp}, {"cwd", h.cwd}};
   if (h.parent_session) j["parentSession"] = *h.parent_session;
   return j;
 }
@@ -93,17 +95,15 @@ SessionHeader session_header_from_json(const nlohmann::json& j) {
 std::string encode_cwd_dir(const std::string& cwd) {
   std::string s = cwd;
   while (!s.empty() && (s.front() == '/' || s.front() == '\\')) s.erase(s.begin());
-  for (char& c : s) if (c == '/' || c == '\\' || c == ':') c = '-';
+  for (char& c : s)
+    if (c == '/' || c == '\\' || c == ':') c = '-';
   return "--" + s + "--";
 }
 
-SessionState session_create(
-    const std::filesystem::path& agent_dir,
-    const std::string& cwd,
-    const std::optional<std::filesystem::path>& session_dir_override,
-    bool persist,
-    const std::optional<std::string>& parent_session,
-    const std::optional<std::string>& explicit_id) {
+SessionState session_create(const std::filesystem::path& agent_dir, const std::string& cwd,
+                            const std::optional<std::filesystem::path>& session_dir_override, bool persist,
+                            const std::optional<std::string>& parent_session,
+                            const std::optional<std::string>& explicit_id) {
   SessionState st;
   st.agent_dir = agent_dir;
   st.cwd = cwd;
@@ -132,10 +132,8 @@ SessionState session_create(
   return st;
 }
 
-std::optional<SessionState> session_load_file(
-    const std::filesystem::path& agent_dir,
-    const std::filesystem::path& path,
-    bool persist) {
+std::optional<SessionState> session_load_file(const std::filesystem::path& agent_dir, const std::filesystem::path& path,
+                                              bool persist) {
   std::ifstream ifs(path);
   if (!ifs) return std::nullopt;
 
@@ -187,10 +185,12 @@ std::optional<SessionState> session_load_file(
         e.tokens_before = j.value("tokensBefore", std::int64_t{0});
         if (j.contains("details") && j["details"].is_object()) {
           if (j["details"].contains("readFiles") && j["details"]["readFiles"].is_array()) {
-            for (const auto& f : j["details"]["readFiles"]) if (f.is_string()) e.read_files.push_back(f.get<std::string>());
+            for (const auto& f : j["details"]["readFiles"])
+              if (f.is_string()) e.read_files.push_back(f.get<std::string>());
           }
           if (j["details"].contains("modifiedFiles") && j["details"]["modifiedFiles"].is_array()) {
-            for (const auto& f : j["details"]["modifiedFiles"]) if (f.is_string()) e.modified_files.push_back(f.get<std::string>());
+            for (const auto& f : j["details"]["modifiedFiles"])
+              if (f.is_string()) e.modified_files.push_back(f.get<std::string>());
           }
         }
       } else if (type == "branch_summary") {
@@ -228,24 +228,22 @@ std::optional<SessionState> session_load_file(
   return st;
 }
 
-std::optional<SessionState> session_import_file(
-    const std::filesystem::path& agent_dir,
-    const std::filesystem::path& source_path,
-    bool persist) {
+std::optional<SessionState> session_import_file(const std::filesystem::path& agent_dir,
+                                                const std::filesystem::path& source_path, bool persist) {
   auto loaded = session_load_file(agent_dir, source_path, persist);
   if (!loaded) return std::nullopt;
   if (loaded->persist) {
     std::error_code ec;
     std::filesystem::create_directories(loaded->session_dir, ec);
-    loaded->session_file = loaded->session_dir / (safe_filename_timestamp(loaded->header.timestamp) + "_" + loaded->header.id + ".jsonl");
+    loaded->session_file =
+        loaded->session_dir / (safe_filename_timestamp(loaded->header.timestamp) + "_" + loaded->header.id + ".jsonl");
     session_rewrite_all(*loaded);
   }
   return loaded;
 }
 
-std::optional<std::filesystem::path> session_find_latest_for_cwd(
-    const std::filesystem::path& agent_dir,
-    const std::string& cwd) {
+std::optional<std::filesystem::path> session_find_latest_for_cwd(const std::filesystem::path& agent_dir,
+                                                                 const std::string& cwd) {
   const std::filesystem::path dir = agent_dir / "sessions" / encode_cwd_dir(cwd);
   std::error_code ec;
   if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec)) return std::nullopt;
@@ -254,7 +252,10 @@ std::optional<std::filesystem::path> session_find_latest_for_cwd(
   for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
     if (entry.path().extension() == ".jsonl") {
       const auto t = entry.last_write_time(ec);
-      if (best.empty() || t > best_time) { best = entry.path(); best_time = t; }
+      if (best.empty() || t > best_time) {
+        best = entry.path();
+        best_time = t;
+      }
     }
   }
   return best.empty() ? std::nullopt : std::optional<std::filesystem::path>(best);
@@ -307,44 +308,41 @@ std::vector<SessionInfoSummary> session_list(const SessionState& state, bool all
       if (!info.id.empty()) out.push_back(std::move(info));
     }
   }
-  std::ranges::sort(out, [](const SessionInfoSummary& a, const SessionInfoSummary& b) {
-    return a.timestamp > b.timestamp;
-  });
+  std::ranges::sort(out,
+                    [](const SessionInfoSummary& a, const SessionInfoSummary& b) { return a.timestamp > b.timestamp; });
   return out;
 }
 
-SessionState session_append_message(SessionState state, const AgentMessage& msg) {
+SessionState session_append_message(const SessionState& state, const AgentMessage& msg) {
   SessionEntry e;
   e.type = "message";
   e.message = msg;
   e.raw = {{"message", agent_message_to_json(msg)}};
-  return append_entry(std::move(state), std::move(e));
+  return append_entry(state, std::move(e));
 }
 
-SessionState session_append_model_change(SessionState state, const std::string& provider, const std::string& model_id) {
+SessionState session_append_model_change(const SessionState& state, const std::string& provider,
+                                         const std::string& model_id) {
   SessionEntry e;
   e.type = "model_change";
   e.provider = provider;
   e.model_id = model_id;
   e.raw = {{"provider", provider}, {"modelId", model_id}};
-  return append_entry(std::move(state), std::move(e));
+  return append_entry(state, std::move(e));
 }
 
-SessionState session_append_thinking_level_change(SessionState state, ThinkingLevel lvl) {
+SessionState session_append_thinking_level_change(const SessionState& state, ThinkingLevel lvl) {
   SessionEntry e;
   e.type = "thinking_level_change";
   e.thinking_level = thinking_to_string(lvl);
   e.raw = {{"thinkingLevel", e.thinking_level}};
-  return append_entry(std::move(state), std::move(e));
+  return append_entry(state, std::move(e));
 }
 
-SessionState session_append_compaction(
-    SessionState state,
-    const std::string& summary,
-    const std::string& first_kept_entry_id,
-    std::int64_t tokens_before,
-    const std::vector<std::string>& read_files,
-    const std::vector<std::string>& modified_files) {
+SessionState session_append_compaction(const SessionState& state, const std::string& summary,
+                                       const std::string& first_kept_entry_id, std::int64_t tokens_before,
+                                       const std::vector<std::string>& read_files,
+                                       const std::vector<std::string>& modified_files) {
   SessionEntry e;
   e.type = "compaction";
   e.summary = summary;
@@ -352,60 +350,66 @@ SessionState session_append_compaction(
   e.tokens_before = tokens_before;
   e.read_files = read_files;
   e.modified_files = modified_files;
-  e.raw = {{"summary", summary}, {"firstKeptEntryId", first_kept_entry_id}, {"tokensBefore", tokens_before},
+  e.raw = {{"summary", summary},
+           {"firstKeptEntryId", first_kept_entry_id},
+           {"tokensBefore", tokens_before},
            {"details", {{"readFiles", read_files}, {"modifiedFiles", modified_files}}}};
-  return append_entry(std::move(state), std::move(e));
+  return append_entry(state, std::move(e));
 }
 
-SessionState session_append_branch_summary(
-    SessionState state,
-    const std::string& from_id,
-    const std::string& summary,
-    const std::vector<std::string>& read_files,
-    const std::vector<std::string>& modified_files) {
+SessionState session_append_branch_summary(const SessionState& state, const std::string& from_id,
+                                           const std::string& summary, const std::vector<std::string>& read_files,
+                                           const std::vector<std::string>& modified_files) {
   SessionEntry e;
   e.type = "branch_summary";
   e.from_id = from_id;
   e.summary = summary;
   e.read_files = read_files;
   e.modified_files = modified_files;
-  e.raw = {{"fromId", from_id}, {"summary", summary}, {"details", {{"readFiles", read_files}, {"modifiedFiles", modified_files}}}};
-  return append_entry(std::move(state), std::move(e));
+  e.raw = {{"fromId", from_id},
+           {"summary", summary},
+           {"details", {{"readFiles", read_files}, {"modifiedFiles", modified_files}}}};
+  return append_entry(state, std::move(e));
 }
 
-SessionState session_append_session_info(SessionState state, const std::string& name) {
-  state.session_name = name;
+SessionState session_append_session_info(const SessionState& state, const std::string& name) {
+  SessionState next = state;
+  next.session_name = name;
   SessionEntry e;
   e.type = "session_info";
   e.session_name = name;
   e.raw = {{"name", name}};
-  return append_entry(std::move(state), std::move(e));
+  return append_entry(std::move(next), std::move(e));
 }
 
-SessionState session_append_label(SessionState state, const std::string& target_id, const std::optional<std::string>& label) {
+SessionState session_append_label(const SessionState& state, const std::string& target_id,
+                                  const std::optional<std::string>& label) {
   SessionEntry e;
   e.type = "label";
   e.target_id = target_id;
   e.label_text = label;
   e.raw = {{"targetId", target_id}};
   if (label) e.raw["label"] = *label;
-  return append_entry(std::move(state), std::move(e));
+  return append_entry(state, std::move(e));
 }
 
-SessionState session_append_context_edit(SessionState state, const std::string& target_id, const std::optional<std::string>& replacement) {
+SessionState session_append_context_edit(const SessionState& state, const std::string& target_id,
+                                         const std::optional<std::string>& replacement) {
   SessionEntry e;
   e.type = "context_edit";
   e.target_id = target_id;
   e.replacement_content = replacement;
-  e.raw = {{"targetId", target_id}, {"replacement", replacement ? nlohmann::json{{"content", *replacement}} : nlohmann::json(nullptr)}};
-  return append_entry(std::move(state), std::move(e));
+  e.raw = {{"targetId", target_id},
+           {"replacement", replacement ? nlohmann::json{{"content", *replacement}} : nlohmann::json(nullptr)}};
+  return append_entry(state, std::move(e));
 }
 
-SessionState session_append_custom(SessionState state, const std::string& custom_type, const nlohmann::json& data) {
+SessionState session_append_custom(const SessionState& state, const std::string& custom_type,
+                                   const nlohmann::json& data) {
   SessionEntry e;
   e.type = "custom";
   e.raw = {{"customType", custom_type}, {"data", data}};
-  return append_entry(std::move(state), std::move(e));
+  return append_entry(state, std::move(e));
 }
 
 std::optional<nlohmann::json> session_latest_custom_data(const SessionState& state, const std::string& custom_type) {
@@ -417,10 +421,11 @@ std::optional<nlohmann::json> session_latest_custom_data(const SessionState& sta
   return std::nullopt;
 }
 
-std::pair<SessionState, bool> session_branch_to(SessionState state, const std::string& entry_id) {
-  if (!find_entry_by_id(state, entry_id)) return {std::move(state), false};
-  state.leaf_id = entry_id;
-  return {std::move(state), true};
+std::pair<SessionState, bool> session_branch_to(const SessionState& state, const std::string& entry_id) {
+  if (!find_entry_by_id(state, entry_id)) return {state, false};
+  SessionState next = state;
+  next.leaf_id = entry_id;
+  return {std::move(next), true};
 }
 
 std::vector<SessionEntry> session_branch_path(const SessionState& state) {
@@ -508,7 +513,8 @@ std::vector<std::pair<std::string, std::string>> session_get_fork_messages(const
   return out;
 }
 
-std::optional<std::pair<SessionState, std::string>> session_fork_from(const SessionState& state, const std::string& entry_id) {
+std::optional<std::pair<SessionState, std::string>> session_fork_from(const SessionState& state,
+                                                                      const std::string& entry_id) {
   const SessionEntry* target = find_entry_by_id(state, entry_id);
   if (!target) return std::nullopt;
   std::string out_text;
@@ -526,7 +532,8 @@ std::optional<std::pair<SessionState, std::string>> session_fork_from(const Sess
   }
   std::reverse(kept.begin(), kept.end());
 
-  const std::optional<std::string> parent = state.session_file.empty() ? std::nullopt : std::optional<std::string>(state.session_file.string());
+  const std::optional<std::string> parent =
+      state.session_file.empty() ? std::nullopt : std::optional<std::string>(state.session_file.string());
   SessionState next = session_create(state.agent_dir, state.cwd, state.session_dir, state.persist, parent);
   for (const auto& k : kept) {
     next.used_ids.insert(k.id);
@@ -539,7 +546,8 @@ std::optional<std::pair<SessionState, std::string>> session_fork_from(const Sess
 
 SessionState session_clone_current(const SessionState& state) {
   const auto path = session_branch_path(state);
-  const std::optional<std::string> parent = state.session_file.empty() ? std::nullopt : std::optional<std::string>(state.session_file.string());
+  const std::optional<std::string> parent =
+      state.session_file.empty() ? std::nullopt : std::optional<std::string>(state.session_file.string());
   SessionState next = session_create(state.agent_dir, state.cwd, state.session_dir, state.persist, parent);
   for (const auto& e : path) {
     next.used_ids.insert(e.id);
@@ -560,7 +568,8 @@ bool session_export_jsonl(const SessionState& state, const std::filesystem::path
   return true;
 }
 
-bool session_export_html(const SessionState& state, const std::optional<std::filesystem::path>& output_path, std::string& out_written_path) {
+bool session_export_html(const SessionState& state, const std::optional<std::filesystem::path>& output_path,
+                         std::string& out_written_path) {
   const std::filesystem::path dest = output_path.value_or(
       std::filesystem::path(state.cwd) / ("epsilon-session-" + state.header.id.substr(0, 8) + ".html"));
   std::error_code ec;
@@ -575,8 +584,10 @@ bool session_export_html(const SessionState& state, const std::optional<std::fil
       << ".msg{border:1px solid #333;border-radius:8px;padding:1rem;margin:1rem 0;background:#1b1b1b;}"
       << ".role{font-weight:700;margin-bottom:.5rem;color:#7dd3fc;}"
       << "pre{white-space:pre-wrap;word-break:break-word;background:#0d0d0d;padding:.75rem;border-radius:6px;}</style>\n"
-      << "</head>\n<body>\n<h1>Session " << html_escape(state.session_name.empty() ? state.header.id : state.session_name) << "</h1>\n"
-      << "<p>CWD: " << html_escape(state.header.cwd) << " | Timestamp: " << html_escape(state.header.timestamp) << "</p>\n";
+      << "</head>\n<body>\n<h1>Session "
+      << html_escape(state.session_name.empty() ? state.header.id : state.session_name) << "</h1>\n"
+      << "<p>CWD: " << html_escape(state.header.cwd) << " | Timestamp: " << html_escape(state.header.timestamp)
+      << "</p>\n";
 
   for (const auto& m : ctx.messages) {
     ofs << "<div class=\"msg\"><div class=\"role\">" << html_escape(m.role) << "</div><pre>"
@@ -593,11 +604,10 @@ std::string session_resolve_share_destination(const std::string& configured_dest
   return !radius_token.empty() ? "radius" : "gist";
 }
 
-std::pair<bool, std::string> session_share(
-    const SessionState& state,
-    const std::string& destination,
-    const std::string& radius_token_arg) {
-  const std::filesystem::path tmp_html = std::filesystem::temp_directory_path() / ("epsilon-share-" + state.header.id.substr(0, 8) + ".html");
+std::pair<bool, std::string> session_share(const SessionState& state, const std::string& destination,
+                                           const std::string& radius_token_arg) {
+  const std::filesystem::path tmp_html =
+      std::filesystem::temp_directory_path() / ("epsilon-share-" + state.header.id.substr(0, 8) + ".html");
   std::string written;
   if (!session_export_html(state, tmp_html, written)) return {false, "Failed to export session HTML for sharing"};
 
@@ -620,12 +630,9 @@ std::pair<bool, std::string> session_share(
         {"contentType", "text/html"},
         {"content", oss.str()},
     };
-    const auto resp = http_request(
-        "POST",
-        endpoint,
-        {{"Content-Type", "application/json"}, {"Authorization", "Bearer " + radius_token}},
-        body.dump(),
-        30);
+    const auto resp = http_request("POST", endpoint,
+                                   {{"Content-Type", "application/json"}, {"Authorization", "Bearer " + radius_token}},
+                                   body.dump(), 30);
     if (resp.error.empty() && resp.status_code < 400) {
       try {
         const auto j = nlohmann::json::parse(resp.body);
@@ -633,7 +640,8 @@ std::pair<bool, std::string> session_share(
       } catch (const nlohmann::json::exception&) {}
       return {true, trim_str(resp.body)};
     }
-    return {false, !resp.error.empty() ? resp.error : ("Radius upload failed: HTTP " + std::to_string(resp.status_code))};
+    return {false,
+            !resp.error.empty() ? resp.error : ("Radius upload failed: HTTP " + std::to_string(resp.status_code))};
   }
 
   if (auto res = run_argv_capture({"gh", "gist", "create", written})) {
@@ -667,7 +675,8 @@ SessionContext session_build_context(const SessionState& state) {
   }
 
   std::map<std::string, std::optional<std::string>> edits;
-  for (const auto& e : path) if (e.type == "context_edit") edits[e.target_id] = e.replacement_content;
+  for (const auto& e : path)
+    if (e.type == "context_edit") edits[e.target_id] = e.replacement_content;
 
   auto emit_entry = [&](const SessionEntry& e) {
     if (e.type == "message" && e.message) {
@@ -728,7 +737,8 @@ SessionStats session_get_stats(const SessionState& state) {
       st.tokens.cache_write += m.usage.cache_write;
       st.tokens.total_tokens += m.usage.total_tokens;
       st.tokens.cost += m.usage.cost;
-      for (const auto& b : m.content) if (b.type == "toolCall") ++st.tool_calls;
+      for (const auto& b : m.content)
+        if (b.type == "toolCall") ++st.tool_calls;
     } else if (m.role == "toolResult") ++st.tool_results;
   }
   return st;
@@ -765,8 +775,7 @@ std::vector<std::string> prompt_history_load(const std::filesystem::path& path, 
           out.push_back(prompt);
         }
       }
-    } catch (const nlohmann::json::exception&) {
-    }
+    } catch (const nlohmann::json::exception&) {}
   }
 
   if (max_entries > 0 && out.size() > max_entries) {

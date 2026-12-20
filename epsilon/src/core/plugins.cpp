@@ -1,17 +1,17 @@
 #include "core/plugins.hpp"
 #include "core/json_util.hpp"
 
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
-#include <fcntl.h>
 #include <fstream>
-#include <poll.h>
 #include <regex>
 #include <set>
 #include <sstream>
-#include <sys/wait.h>
-#include <unistd.h>
 
 namespace {
 
@@ -100,13 +100,8 @@ void parse_plugin_mcp(const std::filesystem::path& root, const std::string& root
   }
 }
 
-void parse_hook_entries(
-    const nlohmann::json& arr,
-    const std::string& event,
-    const std::string& default_matcher,
-    const std::string& plugin_name,
-    const std::string& root_str,
-    std::vector<PluginHook>& out) {
+void parse_hook_entries(const nlohmann::json& arr, const std::string& event, const std::string& default_matcher,
+                        const std::string& plugin_name, const std::string& root_str, std::vector<PluginHook>& out) {
   if (!arr.is_array()) return;
   for (const auto& item : arr) {
     if (!item.is_object()) continue;
@@ -184,9 +179,12 @@ ExecOutput run_hook_process(const PluginHook& hk, const std::string& stdin_paylo
 
   const pid_t pid = ::fork();
   if (pid < 0) {
-    ::close(in_pipe[0]); ::close(in_pipe[1]);
-    ::close(out_pipe[0]); ::close(out_pipe[1]);
-    ::close(err_pipe[0]); ::close(err_pipe[1]);
+    ::close(in_pipe[0]);
+    ::close(in_pipe[1]);
+    ::close(out_pipe[0]);
+    ::close(out_pipe[1]);
+    ::close(err_pipe[0]);
+    ::close(err_pipe[1]);
     res.exit_code = -1;
     res.stderr_text = "fork() failed";
     return res;
@@ -301,11 +299,8 @@ std::optional<AgentPlugin> plugin_load_dir(const std::filesystem::path& plugin_d
   return pl;
 }
 
-PluginState plugins_discover(
-    const std::filesystem::path& agent_dir,
-    const std::string& cwd,
-    const std::vector<std::string>& extra_plugins,
-    bool trust_project) {
+PluginState plugins_discover(const std::filesystem::path& agent_dir, const std::string& cwd,
+                             const std::vector<std::string>& extra_plugins, bool trust_project) {
   PluginState st;
   std::set<std::string> seen;
 
@@ -369,11 +364,8 @@ McpState plugins_merge_mcp(McpState mcp, const PluginState& plugins) {
   return mcp;
 }
 
-HookResult plugins_run_hooks(
-    const PluginState& plugins,
-    const std::string& event,
-    const nlohmann::json& payload,
-    const std::string& cwd) {
+HookResult plugins_run_hooks(const PluginState& plugins, const std::string& event, const nlohmann::json& payload,
+                             const std::string& cwd) {
   HookResult out;
   const std::string payload_str = payload.dump();
 
@@ -391,7 +383,8 @@ HookResult plugins_run_hooks(
         try {
           const auto j = nlohmann::json::parse(stdout_trimmed);
           parsed_json = true;
-          if (j.value("decision", "") == "block" || (j.contains("continue") && j["continue"].is_boolean() && !j["continue"].get<bool>())) {
+          if (j.value("decision", "") == "block" ||
+              (j.contains("continue") && j["continue"].is_boolean() && !j["continue"].get<bool>())) {
             out.blocked = true;
             out.reason = j.value("reason", j.value("stopReason", stderr_trimmed));
             if (out.reason.empty()) out.reason = "Blocked by plugin hook (" + pl.name + ")";
@@ -400,7 +393,7 @@ HookResult plugins_run_hooks(
           if (j.contains("additionalContext") && j["additionalContext"].is_string()) {
             const std::string ctx = trim_str(j["additionalContext"].get<std::string>());
             if (!ctx.empty()) {
-              if (!out.additional_context.empty()) out.additional_context += "\n";
+              if (!out.additional_context.empty()) out.additional_context += '\n';
               out.additional_context += ctx;
             }
           }
@@ -409,12 +402,14 @@ HookResult plugins_run_hooks(
 
       if (exec_res.exit_code != 0) {
         out.blocked = true;
-        out.reason = !stderr_trimmed.empty() ? stderr_trimmed : (!stdout_trimmed.empty() ? stdout_trimmed : ("Blocked by plugin hook (" + pl.name + ")"));
+        out.reason = !stderr_trimmed.empty()
+                         ? stderr_trimmed
+                         : (!stdout_trimmed.empty() ? stdout_trimmed : ("Blocked by plugin hook (" + pl.name + ")"));
         return out;
       }
 
       if (!parsed_json && !stdout_trimmed.empty()) {
-        if (!out.additional_context.empty()) out.additional_context += "\n";
+        if (!out.additional_context.empty()) out.additional_context += '\n';
         out.additional_context += stdout_trimmed;
       }
     }

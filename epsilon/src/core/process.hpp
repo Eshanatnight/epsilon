@@ -1,13 +1,13 @@
 #pragma once
 
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <array>
 #include <cstdio>
 #include <expected>
-#include <fcntl.h>
 #include <memory>
 #include <string>
-#include <sys/wait.h>
-#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -64,9 +64,8 @@ class UniqueFd {
   return out;
 }
 
-[[nodiscard]] inline std::expected<std::string, int> run_argv_capture(
-    const std::vector<std::string>& args,
-    const std::string& cwd = "") {
+[[nodiscard]] inline std::expected<std::string, int> run_argv_capture(const std::vector<std::string>& args,
+                                                                      const std::string& cwd = "") {
   if (args.empty()) return std::unexpected(-1);
 
   int pipefd[2];

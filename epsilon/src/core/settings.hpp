@@ -30,7 +30,11 @@ struct CompactionPolicySettings {
 struct EpsilonSettings {
   std::optional<std::string> default_provider;
   std::optional<std::string> default_model;
+  std::optional<std::string> subagent_model;
   std::optional<ThinkingLevel> default_thinking_level;
+  std::string default_mode = "api"; // "api" | "acp"
+  std::string acp_mode = "antigravity"; // "antigravity" | "claude" | "codex"
+  std::optional<std::string> acp_command;
   std::map<std::string, ThinkingLevel> model_thinking_levels;
   std::map<std::string, int> thinking_budgets;
   std::optional<std::vector<std::string>> default_tools;
@@ -56,9 +60,10 @@ struct EpsilonSettings {
   bool images_block = false;
 };
 
-EpsilonSettings settings_load(
-    const std::filesystem::path& agent_dir,
-    const std::string& cwd,
-    bool trust_project = true);
+std::filesystem::path settings_config_toml_path(const std::filesystem::path& agent_dir);
+bool settings_ensure_config_toml(const std::filesystem::path& agent_dir);
+
+EpsilonSettings settings_load(const std::filesystem::path& agent_dir, const std::string& cwd,
+                              bool trust_project = true);
 
 void settings_patch_global(const std::filesystem::path& agent_dir, const nlohmann::json& patch);

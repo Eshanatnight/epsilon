@@ -65,14 +65,12 @@ bool supports_epsilon_logo();
 ftxui::Element render_epsilon_logo();
 ftxui::Element render_epsilon_wordmark();
 ftxui::Element render_key_hint(const Theme& theme, std::string_view key, std::string_view desc);
-ftxui::Element render_header(
-    const Theme& theme,
-    bool expanded,
-    std::string_view version = "0.1.0",
-    const HeaderResources& resources = {});
+ftxui::Element render_header(const Theme& theme, bool expanded, std::string_view version = "0.1.0",
+                             const HeaderResources& resources = {});
 std::string language_from_path(std::string_view path);
 ftxui::Element render_syntax_line(std::string_view line, std::string_view lang, const Theme& theme);
-ftxui::Element render_inline_markdown(std::string_view line, const Theme& theme, std::string_view base_color_token = "text");
+ftxui::Element render_inline_markdown(std::string_view line, const Theme& theme,
+                                      std::string_view base_color_token = "text");
 std::string render_latex_text(std::string_view expr);
 std::vector<std::string> render_mermaid_ascii(std::string_view src);
 
@@ -82,39 +80,27 @@ struct ThinkingPreview {
   std::size_t remaining_lines = 0;
 };
 
-ThinkingPreview truncate_thinking_preview(
-    std::string_view thinking,
-    bool expand_thinking,
-    std::size_t max_lines = 5,
-    std::size_t max_chars = 400);
+ThinkingPreview truncate_thinking_preview(std::string_view thinking, bool expand_thinking, std::size_t max_lines = 5,
+                                          std::size_t max_chars = 400);
 
 ftxui::Element render_markdown(std::string_view text, const Theme& theme, std::string_view base_color_token = "text");
 ftxui::Element render_user_message(const TranscriptItem& item, const Theme& theme);
-ftxui::Element render_assistant_message(const TranscriptItem& item, const Theme& theme, bool show_thinking, bool expand_thinking = false);
-ftxui::Element render_tool_execution(const TranscriptItem& item, const Theme& theme, bool expand_tools, std::int64_t now_ms_val = 0);
+ftxui::Element render_assistant_message(const TranscriptItem& item, const Theme& theme, bool show_thinking,
+                                        bool expand_thinking = false);
+ftxui::Element render_tool_execution(const TranscriptItem& item, const Theme& theme, bool expand_tools,
+                                     std::int64_t now_ms_val = 0);
 ftxui::Element render_bash_execution(const TranscriptItem& item, const Theme& theme, bool expand_tools);
 ftxui::Element render_system_message(const TranscriptItem& item, const Theme& theme);
 ftxui::Element render_context_usage(const ContextBreakdown& b, const Theme& theme);
-ftxui::Element render_transcript_item(const TranscriptItem& item, const Theme& theme, bool show_thinking, bool expand_tools, std::int64_t now_ms_val = 0);
-ftxui::Element render_streaming_block(
-    std::string_view streaming_text,
-    std::string_view streaming_thinking,
-    const Theme& theme,
-    bool show_thinking,
-    bool expand_thinking = false);
-ftxui::Element render_pending_messages(
-    const std::vector<std::string>& steering,
-    const std::vector<std::string>& follow_up,
-    const Theme& theme);
-ftxui::Element render_editor_box(
-    ftxui::Element editor_el,
-    const Theme& theme,
-    ThinkingLevel thinking_level,
-    bool is_bash_mode,
-    bool is_streaming,
-    int spinner_frame,
-    std::string_view status_notice,
-    int hidden_lines = 0);
+ftxui::Element render_transcript_item(const TranscriptItem& item, const Theme& theme, bool show_thinking,
+                                      bool expand_tools, std::int64_t now_ms_val = 0);
+ftxui::Element render_streaming_block(std::string_view streaming_text, std::string_view streaming_thinking,
+                                      const Theme& theme, bool show_thinking, bool expand_thinking = false);
+ftxui::Element render_pending_messages(const std::vector<std::string>& steering,
+                                       const std::vector<std::string>& follow_up, const Theme& theme);
+ftxui::Element render_editor_box(ftxui::Element editor_el, const Theme& theme, ThinkingLevel thinking_level,
+                                 bool is_bash_mode, bool is_streaming, int spinner_frame,
+                                 std::string_view status_notice, int hidden_lines = 0);
 struct PickerItem {
   std::string value;
   std::string primary;
@@ -133,33 +119,17 @@ struct PickerView {
 };
 
 double compute_latest_cache_hit_rate(const std::vector<AgentMessage>& messages);
-float step_prompt_scroll_ratio(
-    const std::vector<TranscriptItem>& items,
-    float current_ratio,
-    int direction);
+float step_prompt_scroll_ratio(const std::vector<TranscriptItem>& items, float current_ratio, int direction);
 ftxui::Element render_scrollbar(float scroll_ratio, int total_items, const Theme& theme);
 ftxui::Element render_footer(const FooterView& view, const Theme& theme);
-ftxui::Element render_inline_autocomplete(
-    const std::vector<PickerItem>& items,
-    int selected,
-    std::string_view empty_text,
-    const Theme& theme);
-ftxui::Element render_selector_panel(
-    const PickerView& view,
-    ftxui::Element search_el,
-    const Theme& theme);
-ftxui::Element render_trust_selector(
-    const std::string& cwd,
-    const std::optional<ProjectTrustStoreEntry>& saved_decision,
-    bool project_trusted,
-    const std::vector<ProjectTrustOption>& options,
-    int selected,
-    const Theme& theme);
-ftxui::Element render_trust_prompt(
-    const std::string& cwd,
-    const std::vector<ProjectTrustOption>& options,
-    int selected,
-    const Theme& theme);
+ftxui::Element render_inline_autocomplete(const std::vector<PickerItem>& items, int selected,
+                                          std::string_view empty_text, const Theme& theme);
+ftxui::Element render_selector_panel(const PickerView& view, ftxui::Element search_el, const Theme& theme);
+ftxui::Element render_trust_selector(const std::string& cwd,
+                                     const std::optional<ProjectTrustStoreEntry>& saved_decision, bool project_trusted,
+                                     const std::vector<ProjectTrustOption>& options, int selected, const Theme& theme);
+ftxui::Element render_trust_prompt(const std::string& cwd, const std::vector<ProjectTrustOption>& options, int selected,
+                                   const Theme& theme);
 
 struct AskQuestionView {
   std::string question;
@@ -174,7 +144,4 @@ struct AskQuestionView {
   bool typing_other = false;
 };
 
-ftxui::Element render_ask_question_panel(
-    const AskQuestionView& view,
-    ftxui::Element input_el,
-    const Theme& theme);
+ftxui::Element render_ask_question_panel(const AskQuestionView& view, ftxui::Element input_el, const Theme& theme);

@@ -19,8 +19,7 @@ struct Overloaded : Ts... {
 };
 
 [[nodiscard]] inline std::int64_t now_ms() {
-  return std::chrono::duration_cast<std::chrono::milliseconds>(
-             std::chrono::system_clock::now().time_since_epoch())
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
       .count();
 }
 
@@ -34,32 +33,23 @@ struct Overloaded : Ts... {
 #else
   gmtime_r(&t, &tm_utc);
 #endif
-  return std::format(
-      "{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}.{:03d}Z",
-      tm_utc.tm_year + 1900,
-      tm_utc.tm_mon + 1,
-      tm_utc.tm_mday,
-      tm_utc.tm_hour,
-      tm_utc.tm_min,
-      tm_utc.tm_sec,
-      ms.count());
+  return std::format("{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}.{:03d}Z", tm_utc.tm_year + 1900, tm_utc.tm_mon + 1,
+                     tm_utc.tm_mday, tm_utc.tm_hour, tm_utc.tm_min, tm_utc.tm_sec, ms.count());
 }
 
 [[nodiscard]] inline std::string generate_uuid_v4() {
-  thread_local std::mt19937_64 gen(std::random_device{}());
+  thread_local std::mt19937_64 gen = []() {
+    std::random_device rd;
+    return std::mt19937_64(rd());
+  }();
   std::uniform_int_distribution<std::uint64_t> dis;
   std::uint64_t a = dis(gen);
   std::uint64_t b = dis(gen);
   a = (a & 0xFFFFFFFFFFFF0FFFULL) | 0x0000000000004000ULL;
   b = (b & 0x3FFFFFFFFFFFFFFFULL) | 0x8000000000000000ULL;
 
-  return std::format(
-      "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
-      (a >> 32) & 0xFFFFFFFFULL,
-      (a >> 16) & 0xFFFFULL,
-      a & 0xFFFFULL,
-      (b >> 48) & 0xFFFFULL,
-      b & 0xFFFFFFFFFFFFULL);
+  return std::format("{:08x}-{:04x}-{:04x}-{:04x}-{:012x}", (a >> 32) & 0xFFFFFFFFULL, (a >> 16) & 0xFFFFULL,
+                     a & 0xFFFFULL, (b >> 48) & 0xFFFFULL, b & 0xFFFFFFFFFFFFULL);
 }
 
 [[nodiscard]] inline std::string generate_short_id(const std::set<std::string>& existing = {}) {
@@ -71,7 +61,7 @@ struct Overloaded : Ts... {
 }
 
 [[nodiscard]] inline std::string base64_encode(std::string_view input) {
-  static constexpr char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  static constexpr char TBL[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   std::string out;
   out.reserve(((input.size() + 2) / 3) * 4);
   int val = 0;
@@ -80,11 +70,11 @@ struct Overloaded : Ts... {
     val = (val << 8) + c;
     valb += 8;
     while (valb >= 0) {
-      out.push_back(tbl[(val >> valb) & 0x3F]);
+      out.push_back(TBL[(val >> valb) & 0x3F]);
       valb -= 6;
     }
   }
-  if (valb > -6) out.push_back(tbl[((val << 8) >> (valb + 8)) & 0x3F]);
+  if (valb > -6) out.push_back(TBL[((val << 8) >> (valb + 8)) & 0x3F]);
   while (out.size() % 4) out.push_back('=');
   return out;
 }
@@ -119,8 +109,9 @@ struct Overloaded : Ts... {
 
 [[nodiscard]] inline std::string to_lower_str(std::string_view sv) {
   return sv | std::views::transform([](unsigned char c) {
-    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c);
-  }) | std::ranges::to<std::string>();
+           return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c);
+         }) |
+         std::ranges::to<std::string>();
 }
 
 [[nodiscard]] inline std::string utf8_tail_slice(std::string_view sv, size_t max_bytes) {

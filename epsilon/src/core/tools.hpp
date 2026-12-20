@@ -35,7 +35,8 @@ std::vector<std::string> readonly_tool_names();
 
 std::vector<RegisteredTool> create_builtin_tools(const std::vector<std::string>& enabled_names);
 
-std::string build_unified_diff(const std::string& old_text, const std::string& new_text, int context_lines = 4, int* first_changed_line = nullptr);
+std::string build_unified_diff(const std::string& old_text, const std::string& new_text, int context_lines = 4,
+                               int* first_changed_line = nullptr);
 
 std::vector<std::string> find_workspace_files(const std::string& cwd, const std::string& query, size_t max_items = 14);
 ToolResult tool_read(const nlohmann::json& args, ToolContext& ctx);
@@ -57,10 +58,6 @@ struct ShellRunResult {
   std::optional<std::string> full_output_path;
 };
 
-ShellRunResult run_shell_command(
-    const std::string& shell_bin,
-    const std::vector<std::string>& shell_args,
-    const std::string& command,
-    double timeout_seconds,
-    ToolContext& ctx,
-    const std::string& log_prefix = "epsilon-bash-");
+ShellRunResult run_shell_command(const std::string& shell_bin, const std::vector<std::string>& shell_args,
+                                 const std::string& command, double timeout_seconds, ToolContext& ctx,
+                                 const std::string& log_prefix = "epsilon-bash-");

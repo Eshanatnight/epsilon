@@ -7,10 +7,8 @@
 #include <mutex>
 #include <thread>
 
-int run_print_mode(
-    AgentContext& agent,
-    const std::string& initial_prompt,
-    const std::vector<ContentBlock>& initial_images) {
+int run_print_mode(AgentContext& agent, const std::string& initial_prompt,
+                   const std::vector<ContentBlock>& initial_images) {
   if (initial_prompt.empty() && initial_images.empty()) {
     std::cerr << "Error: No prompt provided in print mode.\n";
     return 1;
@@ -38,10 +36,8 @@ int run_print_mode(
   return 0;
 }
 
-int run_json_mode(
-    AgentContext& agent,
-    const std::string& initial_prompt,
-    const std::vector<ContentBlock>& initial_images) {
+int run_json_mode(AgentContext& agent, const std::string& initial_prompt,
+                  const std::vector<ContentBlock>& initial_images) {
   if (initial_prompt.empty() && initial_images.empty()) {
     std::cerr << "Error: No prompt provided in JSON mode.\n";
     return 1;
@@ -66,11 +62,8 @@ int run_rpc_mode(AgentContext& agent) {
     std::cout << j.dump() << '\n' << std::flush;
   };
 
-  auto send_resp = [&](const std::optional<std::string>& id,
-                       const std::string& cmd,
-                       bool success,
-                       const nlohmann::json& data = nullptr,
-                       const std::string& error = "") {
+  auto send_resp = [&](const std::optional<std::string>& id, const std::string& cmd, bool success,
+                       const nlohmann::json& data = nullptr, const std::string& error = "") {
     nlohmann::json r = {{"type", "response"}, {"command", cmd}, {"success", success}};
     if (id) r["id"] = *id;
     if (success && !data.is_null()) r["data"] = data;
@@ -84,14 +77,20 @@ int run_rpc_mode(AgentContext& agent) {
   std::thread bash_thread;
   std::atomic<bool> bash_cancel{false};
 
-  auto join_prompt = [&]() { if (prompt_thread.joinable()) prompt_thread.join(); };
-  auto join_bash = [&]() { if (bash_thread.joinable()) bash_thread.join(); };
+  auto join_prompt = [&]() {
+    if (prompt_thread.joinable()) prompt_thread.join();
+  };
+  auto join_bash = [&]() {
+    if (bash_thread.joinable()) bash_thread.join();
+  };
 
   auto parse_images = [](const nlohmann::json& j) {
     std::vector<ContentBlock> imgs;
     if (j.contains("images") && j["images"].is_array()) {
       for (const auto& img : j["images"]) {
-        if (img.is_object()) imgs.push_back({.type = "image", .data = img.value("data", ""), .mime_type = img.value("mimeType", "image/png")});
+        if (img.is_object())
+          imgs.push_back(
+              {.type = "image", .data = img.value("data", ""), .mime_type = img.value("mimeType", "image/png")});
       }
     }
     return imgs;
@@ -103,8 +102,12 @@ int run_rpc_mode(AgentContext& agent) {
     if (line.empty()) continue;
 
     nlohmann::json req;
-    try { req = nlohmann::json::parse(line); }
-    catch (const std::exception& e) { send_resp(std::nullopt, "parse", false, nullptr, e.what()); continue; }
+    try {
+      req = nlohmann::json::parse(line);
+    } catch (const std::exception& e) {
+      send_resp(std::nullopt, "parse", false, nullptr, e.what());
+      continue;
+    }
 
     std::optional<std::string> id;
     if (req.contains("id") && req["id"].is_string()) id = req["id"].get<std::string>();
@@ -115,9 +118,13 @@ int run_rpc_mode(AgentContext& agent) {
       const auto imgs = parse_images(req);
       if (agent.streaming.load()) {
         const std::string beh = req.value("streamingBehavior", "");
-        if (beh == "steer") { agent_steer(agent, msg, imgs); send_resp(id, cmd, true, {{"disposition", "queued"}}); }
-        else if (beh == "followUp") { agent_follow_up(agent, msg, imgs); send_resp(id, cmd, true, {{"disposition", "queued"}}); }
-        else send_resp(id, cmd, false, nullptr, "Agent is streaming; specify streamingBehavior: steer|followUp");
+        if (beh == "steer") {
+          agent_steer(agent, msg, imgs);
+          send_resp(id, cmd, true, {{"disposition", "queued"}});
+        } else if (beh == "followUp") {
+          agent_follow_up(agent, msg, imgs);
+          send_resp(id, cmd, true, {{"disposition", "queued"}});
+        } else send_resp(id, cmd, false, nullptr, "Agent is streaming; specify streamingBehavior: steer|followUp");
       } else {
         join_prompt();
         prompt_thread = std::thread([&agent, msg, imgs]() { agent_prompt(agent, msg, imgs); });
@@ -140,26 +147,26 @@ int run_rpc_mode(AgentContext& agent) {
       agent_abort(agent);
       join_prompt();
       std::optional<std::string> ps;
-      if (req.contains("parentSession") && req["parentSession"].is_string()) ps = req["parentSession"].get<std::string>();
+      if (req.contains("parentSession") && req["parentSession"].is_string())
+        ps = req["parentSession"].get<std::string>();
       std::lock_guard<std::mutex> lock(agent.state_mutex);
-      agent.session = session_create(agent.config.agent_dir, agent.config.cwd, agent.session.session_dir, agent.session.persist, ps);
+      agent.session = session_create(agent.config.agent_dir, agent.config.cwd, agent.session.session_dir,
+                                     agent.session.persist, ps);
       send_resp(id, cmd, true, {{"cancelled", false}});
     } else if (cmd == "get_state") {
       std::lock_guard<std::mutex> lock(agent.state_mutex);
       const auto ctx = session_build_context(agent.session);
-      nlohmann::json data = {
-          {"model", model_to_json(agent.model)},
-          {"thinkingLevel", thinking_to_string(agent.thinking_level)},
-          {"isStreaming", agent.streaming.load()},
-          {"isCompacting", agent.compacting.load()},
-          {"steeringMode", agent.steering_mode == QueueMode::All ? "all" : "one-at-a-time"},
-          {"followUpMode", agent.follow_up_mode == QueueMode::All ? "all" : "one-at-a-time"},
-          {"sessionFile", agent.session.session_file.string()},
-          {"sessionId", agent.session.header.id},
-          {"autoCompactionEnabled", agent.config.auto_compaction},
-          {"messageCount", ctx.messages.size()},
-          {"pendingMessageCount", agent.steering_queue.size() + agent.follow_up_queue.size()}
-      };
+      nlohmann::json data = {{"model", model_to_json(agent.model)},
+                             {"thinkingLevel", thinking_to_string(agent.thinking_level)},
+                             {"isStreaming", agent.streaming.load()},
+                             {"isCompacting", agent.compacting.load()},
+                             {"steeringMode", agent.steering_mode == QueueMode::All ? "all" : "one-at-a-time"},
+                             {"followUpMode", agent.follow_up_mode == QueueMode::All ? "all" : "one-at-a-time"},
+                             {"sessionFile", agent.session.session_file.string()},
+                             {"sessionId", agent.session.header.id},
+                             {"autoCompactionEnabled", agent.config.auto_compaction},
+                             {"messageCount", ctx.messages.size()},
+                             {"pendingMessageCount", agent.steering_queue.size() + agent.follow_up_queue.size()}};
       if (!agent.session.session_name.empty()) data["sessionName"] = agent.session.session_name;
       send_resp(id, cmd, true, data);
     } else if (cmd == "get_messages") {
@@ -171,13 +178,16 @@ int run_rpc_mode(AgentContext& agent) {
     } else if (cmd == "set_model") {
       if (auto m = models_get(agent.models, req.value("provider", ""), req.value("modelId", ""))) {
         if (agent_set_model(agent, *m)) send_resp(id, cmd, true, model_to_json(*m));
-        else send_resp(id, cmd, false, nullptr, agent.acp.last_error.empty() ? "Failed to set model" : agent.acp.last_error);
+        else
+          send_resp(id, cmd, false, nullptr,
+                    agent.acp.last_error.empty() ? "Failed to set model" : agent.acp.last_error);
       } else send_resp(id, cmd, false, nullptr, "Model not found");
     } else if (cmd == "cycle_model") {
       const auto scoped = models_resolved_scoped(agent.models);
       std::vector<Model> pool;
       const bool is_scoped = !scoped.empty();
-      if (is_scoped) for (const auto& sm : scoped) pool.push_back(sm.model);
+      if (is_scoped)
+        for (const auto& sm : scoped) pool.push_back(sm.model);
       else if (agent.config.use_acp && agent.model.api == "acp") {
         for (const auto& m : agent.models.models) {
           if (m.api == "acp") pool.push_back(m);
@@ -187,12 +197,19 @@ int run_rpc_mode(AgentContext& agent) {
       else {
         size_t idx = 0;
         for (size_t i = 0; i < pool.size(); ++i) {
-          if (pool[i].provider == agent.model.provider && pool[i].id == agent.model.id) { idx = (i + 1) % pool.size(); break; }
+          if (pool[i].provider == agent.model.provider && pool[i].id == agent.model.id) {
+            idx = (i + 1) % pool.size();
+            break;
+          }
         }
         if (agent_set_model(agent, pool[idx])) {
-          send_resp(id, cmd, true, {{"model", model_to_json(pool[idx])}, {"thinkingLevel", thinking_to_string(agent.thinking_level)}, {"isScoped", is_scoped}});
+          send_resp(id, cmd, true,
+                    {{"model", model_to_json(pool[idx])},
+                     {"thinkingLevel", thinking_to_string(agent.thinking_level)},
+                     {"isScoped", is_scoped}});
         } else {
-          send_resp(id, cmd, false, nullptr, agent.acp.last_error.empty() ? "Failed to set model" : agent.acp.last_error);
+          send_resp(id, cmd, false, nullptr,
+                    agent.acp.last_error.empty() ? "Failed to set model" : agent.acp.last_error);
         }
       }
     } else if (cmd == "get_available_models") {
@@ -200,8 +217,10 @@ int run_rpc_mode(AgentContext& agent) {
       for (const auto& m : agent.models.models) arr.push_back(model_to_json(m));
       send_resp(id, cmd, true, {{"models", arr}});
     } else if (cmd == "set_thinking_level") {
-      if (auto lvl = parse_thinking_level(req.value("level", ""))) { agent_set_thinking_level(agent, *lvl); send_resp(id, cmd, true); }
-      else send_resp(id, cmd, false, nullptr, "Invalid thinking level");
+      if (auto lvl = parse_thinking_level(req.value("level", ""))) {
+        agent_set_thinking_level(agent, *lvl);
+        send_resp(id, cmd, true);
+      } else send_resp(id, cmd, false, nullptr, "Invalid thinking level");
     } else if (cmd == "cycle_thinking_level") {
       agent_set_thinking_level(agent, next_thinking_level(agent.model, agent.thinking_level));
       send_resp(id, cmd, true, {{"level", thinking_to_string(agent.thinking_level)}});
@@ -218,9 +237,12 @@ int run_rpc_mode(AgentContext& agent) {
     } else if (cmd == "compact") {
       const auto res = agent_compact(agent, req.value("customInstructions", ""));
       if (res.success) {
-        send_resp(id, cmd, true, {{"summary", res.summary}, {"firstKeptEntryId", res.first_kept_entry_id},
-                                  {"tokensBefore", res.tokens_before}, {"estimatedTokensAfter", res.estimated_tokens_after},
-                                  {"details", {{"readFiles", res.read_files}, {"modifiedFiles", res.modified_files}}}});
+        send_resp(id, cmd, true,
+                  {{"summary", res.summary},
+                   {"firstKeptEntryId", res.first_kept_entry_id},
+                   {"tokensBefore", res.tokens_before},
+                   {"estimatedTokensAfter", res.estimated_tokens_after},
+                   {"details", {{"readFiles", res.read_files}, {"modifiedFiles", res.modified_files}}}});
       } else send_resp(id, cmd, false, nullptr, res.error);
     } else if (cmd == "set_auto_compaction") {
       agent.config.auto_compaction = req.value("enabled", true);
@@ -260,9 +282,13 @@ int run_rpc_mode(AgentContext& agent) {
         bm.full_output_path = r.full_output_path;
         bm.exclude_from_context = excl;
         bm.timestamp = now_ms();
-        { std::lock_guard<std::mutex> lock(agent.state_mutex); agent.session = session_append_message(std::move(agent.session), bm); }
+        {
+          std::lock_guard<std::mutex> lock(agent.state_mutex);
+          agent.session = session_append_message(std::move(agent.session), bm);
+        }
 
-        nlohmann::json data = {{"output", r.output}, {"exitCode", r.exit_code}, {"cancelled", r.cancelled}, {"truncated", r.truncated}};
+        nlohmann::json data = {
+            {"output", r.output}, {"exitCode", r.exit_code}, {"cancelled", r.cancelled}, {"truncated", r.truncated}};
         if (r.full_output_path) data["fullOutputPath"] = *r.full_output_path;
         send_resp(id, "bash", true, data);
       });
@@ -273,14 +299,21 @@ int run_rpc_mode(AgentContext& agent) {
     } else if (cmd == "get_session_stats") {
       std::lock_guard<std::mutex> lock(agent.state_mutex);
       const auto st = session_get_stats(agent.session);
-      send_resp(id, cmd, true, {
-          {"sessionFile", st.session_file}, {"sessionId", st.session_id},
-          {"userMessages", st.user_messages}, {"assistantMessages", st.assistant_messages},
-          {"toolCalls", st.tool_calls}, {"toolResults", st.tool_results}, {"totalMessages", st.total_messages},
-          {"tokens", {{"input", st.tokens.input}, {"output", st.tokens.output}, {"cacheRead", st.tokens.cache_read},
-                      {"cacheWrite", st.tokens.cache_write}, {"total", st.tokens.total_tokens}}},
-          {"cost", st.tokens.cost}
-      });
+      send_resp(id, cmd, true,
+                {{"sessionFile", st.session_file},
+                 {"sessionId", st.session_id},
+                 {"userMessages", st.user_messages},
+                 {"assistantMessages", st.assistant_messages},
+                 {"toolCalls", st.tool_calls},
+                 {"toolResults", st.tool_results},
+                 {"totalMessages", st.total_messages},
+                 {"tokens",
+                  {{"input", st.tokens.input},
+                   {"output", st.tokens.output},
+                   {"cacheRead", st.tokens.cache_read},
+                   {"cacheWrite", st.tokens.cache_write},
+                   {"total", st.tokens.total_tokens}}},
+                 {"cost", st.tokens.cost}});
     } else if (cmd == "export_html") {
       std::optional<std::filesystem::path> outp;
       if (req.contains("outputPath") && req["outputPath"].is_string()) outp = req["outputPath"].get<std::string>();
@@ -308,7 +341,8 @@ int run_rpc_mode(AgentContext& agent) {
     } else if (cmd == "get_fork_messages") {
       std::lock_guard<std::mutex> lock(agent.state_mutex);
       nlohmann::json arr = nlohmann::json::array();
-      for (const auto& [eid, txt] : session_get_fork_messages(agent.session)) arr.push_back({{"entryId", eid}, {"text", txt}});
+      for (const auto& [eid, txt] : session_get_fork_messages(agent.session))
+        arr.push_back({{"entryId", eid}, {"text", txt}});
       send_resp(id, cmd, true, {{"messages", arr}});
     } else if (cmd == "get_entries") {
       std::lock_guard<std::mutex> lock(agent.state_mutex);
@@ -317,7 +351,10 @@ int run_rpc_mode(AgentContext& agent) {
       if (req.contains("since") && req["since"].is_string()) since = req["since"].get<std::string>();
       bool found = !since.has_value();
       for (const auto& e : agent.session.entries) {
-        if (!found) { if (e.id == *since) found = true; continue; }
+        if (!found) {
+          if (e.id == *since) found = true;
+          continue;
+        }
         arr.push_back(e.raw);
       }
       if (!found) send_resp(id, cmd, false, nullptr, "Unknown since entryId");
@@ -346,7 +383,10 @@ int run_rpc_mode(AgentContext& agent) {
       if (req.contains("label") && req["label"].is_string() && !req["label"].get<std::string>().empty()) {
         label = req["label"].get<std::string>();
       }
-      { std::lock_guard<std::mutex> lock(agent.state_mutex); agent.session = session_append_label(std::move(agent.session), target_id, label); }
+      {
+        std::lock_guard<std::mutex> lock(agent.state_mutex);
+        agent.session = session_append_label(std::move(agent.session), target_id, label);
+      }
       send_resp(id, cmd, true);
     } else if (cmd == "context_edit") {
       const std::string target_id = req.value("targetId", "");
@@ -354,16 +394,23 @@ int run_rpc_mode(AgentContext& agent) {
       if (req.contains("replacement") && req["replacement"].is_string()) {
         repl = req["replacement"].get<std::string>();
       }
-      { std::lock_guard<std::mutex> lock(agent.state_mutex); agent.session = session_append_context_edit(std::move(agent.session), target_id, repl); }
+      {
+        std::lock_guard<std::mutex> lock(agent.state_mutex);
+        agent.session = session_append_context_edit(std::move(agent.session), target_id, repl);
+      }
       send_resp(id, cmd, true);
     } else if (cmd == "get_commands") {
       nlohmann::json arr = nlohmann::json::array();
       for (const auto& s : agent.ext.skills) {
-        arr.push_back({{"name", "skill:" + s.name}, {"description", s.description}, {"source", "skill"},
+        arr.push_back({{"name", "skill:" + s.name},
+                       {"description", s.description},
+                       {"source", "skill"},
                        {"sourceInfo", {{"path", s.path}, {"source", s.source}, {"baseDir", s.base_dir}}}});
       }
       for (const auto& t : agent.ext.templates) {
-        arr.push_back({{"name", t.name}, {"description", t.description}, {"source", "prompt"},
+        arr.push_back({{"name", t.name},
+                       {"description", t.description},
+                       {"source", "prompt"},
                        {"sourceInfo", {{"path", t.path}, {"source", t.source}}}});
       }
       send_resp(id, cmd, true, {{"commands", arr}});

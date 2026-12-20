@@ -44,16 +44,19 @@ static void mcp_save_auth(const McpState& state) {
 static std::optional<std::string> mcp_resolve_auth_token(McpState& state, const std::string& server_name) {
   if (auto oit = state.oauth_tokens.find(server_name); oit != state.oauth_tokens.end()) {
     auto& ot = oit->second;
-    if (ot.expires_at > 0 && now_ms() + 60000 >= ot.expires_at && !ot.refresh_token.empty() && !ot.token_endpoint.empty()) {
+    if (ot.expires_at > 0 && now_ms() + 60000 >= ot.expires_at && !ot.refresh_token.empty() &&
+        !ot.token_endpoint.empty()) {
       const std::string body = "grant_type=refresh_token&refresh_token=" + ot.refresh_token +
-          (ot.client_id.empty() ? "" : ("&client_id=" + ot.client_id));
-      const auto resp = http_request("POST", ot.token_endpoint, {{"Content-Type", "application/x-www-form-urlencoded"}}, body, 30);
+                               (ot.client_id.empty() ? "" : ("&client_id=" + ot.client_id));
+      const auto resp =
+          http_request("POST", ot.token_endpoint, {{"Content-Type", "application/x-www-form-urlencoded"}}, body, 30);
       if (resp.error.empty() && resp.status_code < 400) {
         try {
           const auto j = nlohmann::json::parse(resp.body);
           if (j.contains("access_token") && j["access_token"].is_string()) {
             ot.access_token = j["access_token"].get<std::string>();
-            if (j.contains("refresh_token") && j["refresh_token"].is_string()) ot.refresh_token = j["refresh_token"].get<std::string>();
+            if (j.contains("refresh_token") && j["refresh_token"].is_string())
+              ot.refresh_token = j["refresh_token"].get<std::string>();
             ot.expires_at = now_ms() + j.value("expires_in", std::int64_t{3600}) * 1000;
             mcp_save_auth(state);
           }
@@ -112,7 +115,8 @@ McpState mcp_load(const std::filesystem::path& agent_dir, const std::string& cwd
         if (is_override && st.servers.contains(name)) {
           auto& cfg = st.servers[name].config;
           if (val.contains("enabled") && val["enabled"].is_boolean()) cfg.enabled = val["enabled"].get<bool>();
-          if (val.contains("exposure") && val["exposure"].is_string()) cfg.exposure = val["exposure"].get<std::string>();
+          if (val.contains("exposure") && val["exposure"].is_string())
+            cfg.exposure = val["exposure"].get<std::string>();
           continue;
         }
         McpServerConfig cfg;
@@ -121,15 +125,18 @@ McpState mcp_load(const std::filesystem::path& agent_dir, const std::string& cwd
         if (cfg.type == "streamable-http") cfg.type = "http";
         cfg.command = val.value("command", "");
         if (val.contains("args") && val["args"].is_array()) {
-          for (const auto& a : val["args"]) if (a.is_string()) cfg.args.push_back(a.get<std::string>());
+          for (const auto& a : val["args"])
+            if (a.is_string()) cfg.args.push_back(a.get<std::string>());
         }
         if (val.contains("env") && val["env"].is_object()) {
-          for (const auto& [ek, ev] : val["env"].items()) if (ev.is_string()) cfg.env[ek] = ev.get<std::string>();
+          for (const auto& [ek, ev] : val["env"].items())
+            if (ev.is_string()) cfg.env[ek] = ev.get<std::string>();
         }
         cfg.cwd = val.value("cwd", "");
         cfg.url = val.value("url", "");
         if (val.contains("headers") && val["headers"].is_object()) {
-          for (const auto& [hk, hv] : val["headers"].items()) if (hv.is_string()) cfg.headers[hk] = hv.get<std::string>();
+          for (const auto& [hk, hv] : val["headers"].items())
+            if (hv.is_string()) cfg.headers[hk] = hv.get<std::string>();
         }
         cfg.enabled = val.value("enabled", true);
         cfg.exposure = val.value("exposure", "direct");
@@ -183,11 +190,12 @@ static std::pair<std::string, std::string> split_sse_url(const std::string& url)
   return {url.substr(0, path_start), url.substr(path_start)};
 }
 
-static std::optional<nlohmann::json> mcp_http_rpc_call(
-    McpState& state, McpServerState& st, const std::string& method, const nlohmann::json& params) {
+static std::optional<nlohmann::json> mcp_http_rpc_call(McpState& state, McpServerState& st, const std::string& method,
+                                                       const nlohmann::json& params) {
   const int id = st.http_next_id++;
   const nlohmann::json req = {{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", params}};
-  std::map<std::string, std::string> hdrs = {{"Content-Type", "application/json"}, {"Accept", "application/json, text/event-stream"}};
+  std::map<std::string, std::string> hdrs = {{"Content-Type", "application/json"},
+                                             {"Accept", "application/json, text/event-stream"}};
   for (const auto& [hk, hv] : st.config.headers) hdrs[hk] = resolve_mcp_env_expr(hv);
   if (const auto tok = mcp_resolve_auth_token(state, st.config.name)) {
     hdrs["Authorization"] = "Bearer " + *tok;
@@ -202,7 +210,10 @@ static std::optional<nlohmann::json> mcp_http_rpc_call(
   if (auto it = resp.headers.find("mcp-session-id"); it != resp.headers.end()) st.http_session_id = it->second;
   try {
     const auto j = nlohmann::json::parse(resp.body);
-    if (j.contains("error")) { st.last_error = j["error"].dump(); return std::nullopt; }
+    if (j.contains("error")) {
+      st.last_error = j["error"].dump();
+      return std::nullopt;
+    }
     return j.contains("result") ? j["result"] : nlohmann::json::object();
   } catch (const nlohmann::json::exception&) {
     st.last_error = "Invalid JSON response from MCP server";
@@ -238,7 +249,10 @@ McpState mcp_connect_server(McpState state, const std::string& name) {
 
   if (st.config.type == "stdio") {
     std::signal(SIGPIPE, SIG_IGN);
-    if (st.config.command.empty()) { st.last_error = "Missing command"; return state; }
+    if (st.config.command.empty()) {
+      st.last_error = "Missing command";
+      return state;
+    }
     std::string cmd = st.config.command;
     for (const auto& a : st.config.args) {
       cmd += " ";
@@ -259,9 +273,8 @@ McpState mcp_connect_server(McpState state, const std::string& name) {
         info.tool_name = t.name;
         info.registered_name = "mcp__" + name + "__" + t.name;
         info.description = t.description;
-        info.input_schema = t.parameters_schema.is_object()
-            ? nlohmann::json::parse(t.parameters_schema.dump())
-            : nlohmann::json{{"type", "object"}};
+        info.input_schema = t.parameters_schema.is_object() ? nlohmann::json::parse(t.parameters_schema.dump())
+                                                            : nlohmann::json{{"type", "object"}};
         if (!info.tool_name.empty()) st.tools.push_back(std::move(info));
       }
       st.client = std::move(client);
@@ -273,7 +286,10 @@ McpState mcp_connect_server(McpState state, const std::string& name) {
   }
 
   if (st.config.type == "sse") {
-    if (st.config.url.empty()) { st.last_error = "Missing URL"; return state; }
+    if (st.config.url.empty()) {
+      st.last_error = "Missing URL";
+      return state;
+    }
     try {
       const auto [scheme_host_port, endpoint] = split_sse_url(st.config.url);
       auto client = std::make_shared<mcp::sse_client>(scheme_host_port, endpoint);
@@ -292,9 +308,8 @@ McpState mcp_connect_server(McpState state, const std::string& name) {
         info.tool_name = t.name;
         info.registered_name = "mcp__" + name + "__" + t.name;
         info.description = t.description;
-        info.input_schema = t.parameters_schema.is_object()
-            ? nlohmann::json::parse(t.parameters_schema.dump())
-            : nlohmann::json{{"type", "object"}};
+        info.input_schema = t.parameters_schema.is_object() ? nlohmann::json::parse(t.parameters_schema.dump())
+                                                            : nlohmann::json{{"type", "object"}};
         if (!info.tool_name.empty()) st.tools.push_back(std::move(info));
       }
       st.client = std::move(client);
@@ -305,11 +320,10 @@ McpState mcp_connect_server(McpState state, const std::string& name) {
     return state;
   }
 
-  const auto init_res = mcp_http_rpc_call(state, st, "initialize", {
-      {"protocolVersion", "2024-11-05"},
-      {"capabilities", nlohmann::json::object()},
-      {"clientInfo", {{"name", "epsilon"}, {"version", "0.1.0"}}}
-  });
+  const auto init_res = mcp_http_rpc_call(state, st, "initialize",
+                                          {{"protocolVersion", "2024-11-05"},
+                                           {"capabilities", nlohmann::json::object()},
+                                           {"clientInfo", {{"name", "epsilon"}, {"version", "0.1.0"}}}});
   if (!init_res) return state;
 
   const auto list_res = mcp_http_rpc_call(state, st, "tools/list", nlohmann::json::object());
@@ -330,7 +344,8 @@ McpState mcp_connect_server(McpState state, const std::string& name) {
 
 McpState mcp_connect_all(McpState state) {
   std::vector<std::string> names;
-  for (const auto& [name, st] : state.servers) if (st.config.enabled) names.push_back(name);
+  for (const auto& [name, st] : state.servers)
+    if (st.config.enabled) names.push_back(name);
   for (const auto& n : names) state = mcp_connect_server(std::move(state), n);
   return state;
 }
@@ -351,9 +366,9 @@ McpState mcp_set_exposure(McpState state, const std::string& name, const std::st
   return state;
 }
 
-McpState mcp_add_server(McpState state, McpServerConfig cfg) {
+McpState mcp_add_server(McpState state, const McpServerConfig& cfg) {
   const std::string name = cfg.name;
-  state.servers[name] = McpServerState{.config = std::move(cfg)};
+  state.servers[name] = McpServerState{.config = cfg};
   mcp_save_user_config(state);
   return mcp_connect_server(std::move(state), name);
 }
@@ -372,9 +387,9 @@ McpState mcp_set_bearer_token(McpState state, const std::string& server_name, co
   return state;
 }
 
-McpState mcp_set_oauth_token(McpState state, const std::string& server_name, McpOAuthToken token) {
+McpState mcp_set_oauth_token(McpState state, const std::string& server_name, const McpOAuthToken& token) {
   state.auth_tokens[server_name] = token.access_token;
-  state.oauth_tokens[server_name] = std::move(token);
+  state.oauth_tokens[server_name] = token;
   mcp_save_auth(state);
   return state;
 }
@@ -386,7 +401,8 @@ McpState mcp_clear_bearer_token(McpState state, const std::string& server_name) 
   return state;
 }
 
-ToolResult mcp_call_tool(McpState& state, const std::string& server_name, const std::string& tool_name, const nlohmann::json& args) {
+ToolResult mcp_call_tool(McpState& state, const std::string& server_name, const std::string& tool_name,
+                         const nlohmann::json& args) {
   auto it = state.servers.find(server_name);
   if (it == state.servers.end() || !it->second.connected) {
     return {.content = {{.type = "text", .text = "MCP server not connected: " + server_name}}, .is_error = true};
@@ -472,7 +488,8 @@ ToolResult mcp_read_resource(McpState& state, const std::string& server_name, co
   return {.content = {{.type = "text", .text = res->dump(2)}}};
 }
 
-std::vector<RegisteredTool> mcp_registered_tools(std::shared_ptr<std::mutex> state_mtx, std::shared_ptr<McpState> state_ptr) {
+std::vector<RegisteredTool> mcp_registered_tools(std::shared_ptr<std::mutex> state_mtx,
+                                                 std::shared_ptr<McpState> state_ptr) {
   if (!state_mtx || !state_ptr) return {};
   std::lock_guard<std::mutex> lock(*state_mtx);
   std::vector<RegisteredTool> out;
@@ -488,75 +505,73 @@ std::vector<RegisteredTool> mcp_registered_tools(std::shared_ptr<std::mutex> sta
         if (!state_ptr->activated_deferred_tools.contains(t.registered_name)) continue;
         const std::string sname = t.server_name;
         const std::string tname = t.tool_name;
-        out.push_back({
-            {t.registered_name, t.description, t.input_schema},
-            [state_mtx, state_ptr, sname, tname](const nlohmann::json& args, ToolContext&) -> ToolResult {
-              std::lock_guard<std::mutex> lk(*state_mtx);
-              return mcp_call_tool(*state_ptr, sname, tname, args);
-            }
-        });
+        out.push_back({{t.registered_name, t.description, t.input_schema},
+                       [state_mtx, state_ptr, sname, tname](const nlohmann::json& args, ToolContext&) -> ToolResult {
+                         std::lock_guard<std::mutex> lk(*state_mtx);
+                         return mcp_call_tool(*state_ptr, sname, tname, args);
+                       }});
       }
       continue;
     }
     for (const auto& t : st.tools) {
       const std::string sname = t.server_name;
       const std::string tname = t.tool_name;
-      out.push_back({
-          {t.registered_name, t.description, t.input_schema},
-          [state_mtx, state_ptr, sname, tname](const nlohmann::json& args, ToolContext&) -> ToolResult {
-            std::lock_guard<std::mutex> lk(*state_mtx);
-            return mcp_call_tool(*state_ptr, sname, tname, args);
-          }
-      });
+      out.push_back({{t.registered_name, t.description, t.input_schema},
+                     [state_mtx, state_ptr, sname, tname](const nlohmann::json& args, ToolContext&) -> ToolResult {
+                       std::lock_guard<std::mutex> lk(*state_mtx);
+                       return mcp_call_tool(*state_ptr, sname, tname, args);
+                     }});
     }
   }
   if (any_deferred) {
-    out.push_back({
-        {"tool_search", "Search and activate deferred MCP tools by keyword",
-         {{"type", "object"}, {"properties", {{"query", {{"type", "string"}, {"description", "Search query"}}}}}, {"required", {"query"}}}},
-        [state_mtx, state_ptr](const nlohmann::json& args, ToolContext&) -> ToolResult {
-          std::lock_guard<std::mutex> lk(*state_mtx);
-          const std::string q = to_lower_str(args.value("query", ""));
-          nlohmann::json matched = nlohmann::json::array();
-          for (const auto& [name, st] : state_ptr->servers) {
-            if (!st.connected || st.config.exposure != "deferred") continue;
-            for (const auto& t : st.tools) {
-              if (q.empty() || to_lower_str(t.registered_name).find(q) != std::string::npos ||
-                  to_lower_str(t.description).find(q) != std::string::npos) {
-                state_ptr->activated_deferred_tools.insert(t.registered_name);
-                matched.push_back({{"name", t.registered_name}, {"description", t.description}});
-              }
-            }
-          }
-          return {.content = {{.type = "text", .text = matched.dump(2)}}};
-        }
-    });
+    out.push_back({{"tool_search",
+                    "Search and activate deferred MCP tools by keyword",
+                    {{"type", "object"},
+                     {"properties", {{"query", {{"type", "string"}, {"description", "Search query"}}}}},
+                     {"required", {"query"}}}},
+                   [state_mtx, state_ptr](const nlohmann::json& args, ToolContext&) -> ToolResult {
+                     std::lock_guard<std::mutex> lk(*state_mtx);
+                     const std::string q = to_lower_str(args.value("query", ""));
+                     nlohmann::json matched = nlohmann::json::array();
+                     for (const auto& [name, st] : state_ptr->servers) {
+                       if (!st.connected || st.config.exposure != "deferred") continue;
+                       for (const auto& t : st.tools) {
+                         if (q.empty() || to_lower_str(t.registered_name).find(q) != std::string::npos ||
+                             to_lower_str(t.description).find(q) != std::string::npos) {
+                           state_ptr->activated_deferred_tools.insert(t.registered_name);
+                           matched.push_back({{"name", t.registered_name}, {"description", t.description}});
+                         }
+                       }
+                     }
+                     return {.content = {{.type = "text", .text = matched.dump(2)}}};
+                   }});
   }
   if (any_connected) {
-    out.push_back({
-        {"list_mcp_resources", "List resources exposed by a connected MCP server",
-         {{"type", "object"}, {"properties", {{"server", {{"type", "string"}}}, {"cursor", {{"type", "string"}}}}}, {"required", {"server"}}}},
-        [state_mtx, state_ptr](const nlohmann::json& args, ToolContext&) -> ToolResult {
-          std::lock_guard<std::mutex> lk(*state_mtx);
-          return mcp_list_resources(*state_ptr, args.value("server", ""), args.value("cursor", ""));
-        }
-    });
-    out.push_back({
-        {"list_mcp_resource_templates", "List resource templates exposed by a connected MCP server",
-         {{"type", "object"}, {"properties", {{"server", {{"type", "string"}}}}}, {"required", {"server"}}}},
-        [state_mtx, state_ptr](const nlohmann::json& args, ToolContext&) -> ToolResult {
-          std::lock_guard<std::mutex> lk(*state_mtx);
-          return mcp_list_resource_templates(*state_ptr, args.value("server", ""));
-        }
-    });
-    out.push_back({
-        {"read_mcp_resource", "Read a resource URI from a connected MCP server",
-         {{"type", "object"}, {"properties", {{"server", {{"type", "string"}}}, {"uri", {{"type", "string"}}}}}, {"required", {"server", "uri"}}}},
-        [state_mtx, state_ptr](const nlohmann::json& args, ToolContext&) -> ToolResult {
-          std::lock_guard<std::mutex> lk(*state_mtx);
-          return mcp_read_resource(*state_ptr, args.value("server", ""), args.value("uri", ""));
-        }
-    });
+    out.push_back({{"list_mcp_resources",
+                    "List resources exposed by a connected MCP server",
+                    {{"type", "object"},
+                     {"properties", {{"server", {{"type", "string"}}}, {"cursor", {{"type", "string"}}}}},
+                     {"required", {"server"}}}},
+                   [state_mtx, state_ptr](const nlohmann::json& args, ToolContext&) -> ToolResult {
+                     std::lock_guard<std::mutex> lk(*state_mtx);
+                     return mcp_list_resources(*state_ptr, args.value("server", ""), args.value("cursor", ""));
+                   }});
+    out.push_back({{"list_mcp_resource_templates",
+                    "List resource templates exposed by a connected MCP server",
+                    {{"type", "object"}, {"properties", {{"server", {{"type", "string"}}}}}, {"required", {"server"}}}},
+                   [state_mtx, state_ptr](const nlohmann::json& args, ToolContext&) -> ToolResult {
+                     std::lock_guard<std::mutex> lk(*state_mtx);
+                     return mcp_list_resource_templates(*state_ptr, args.value("server", ""));
+                   }});
+    out.push_back({{"read_mcp_resource",
+                    "Read a resource URI from a connected MCP server",
+                    {{"type", "object"},
+                     {"properties", {{"server", {{"type", "string"}}}, {"uri", {{"type", "string"}}}}},
+                     {"required", {"server", "uri"}}}},
+                   [state_mtx, state_ptr](const nlohmann::json& args, ToolContext&) -> ToolResult {
+                     std::lock_guard<std::mutex> lk(*state_mtx);
+                     return mcp_read_resource(*state_ptr, args.value("server", ""), args.value("uri", ""));
+                   }});
   }
   return out;
 }

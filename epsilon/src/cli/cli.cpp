@@ -42,7 +42,7 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
       stop_opts = true;
       continue;
     }
-    if (!stop_opts && raw.starts_with("-") && raw != "-") {
+    if (!stop_opts && raw.starts_with('-') && raw != "-") {
       std::string flag = raw;
       std::optional<std::string> eq_val;
       if (raw.starts_with("--")) {
@@ -78,29 +78,29 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
         if (!no_value_allowed()) return opts;
         opts.show_help = true;
         if (opts.provider && !opts.model) {
-    opts.error = "--provider requires --model";
-    return opts;
-  }
-  if (opts.api_key && !opts.model) {
-    opts.error = "--api-key requires --model";
-    return opts;
-  }
+          opts.error = "--provider requires --model";
+          return opts;
+        }
+        if (opts.api_key && !opts.model) {
+          opts.error = "--api-key requires --model";
+          return opts;
+        }
 
-  return opts;
+        return opts;
       }
       if (flag == "-v" || flag == "--version") {
         if (!no_value_allowed()) return opts;
         opts.show_version = true;
         if (opts.provider && !opts.model) {
-    opts.error = "--provider requires --model";
-    return opts;
-  }
-  if (opts.api_key && !opts.model) {
-    opts.error = "--api-key requires --model";
-    return opts;
-  }
+          opts.error = "--provider requires --model";
+          return opts;
+        }
+        if (opts.api_key && !opts.model) {
+          opts.error = "--api-key requires --model";
+          return opts;
+        }
 
-  return opts;
+        return opts;
       }
       if (flag == "--provider") {
         std::string v;
@@ -125,10 +125,11 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
         if (!take_value(v)) return opts;
         const auto lvl = parse_thinking_level(v);
         if (!lvl) {
-          opts.error = "Invalid thinking level \"" + v + "\". Valid values: off, minimal, low, medium, high, xhigh, max";
+          opts.error =
+              "Invalid thinking level \"" + v + "\". Valid values: off, minimal, low, medium, high, xhigh, max";
           return opts;
         }
-        opts.thinking = *lvl;
+        opts.thinking = lvl;
         continue;
       }
       if (flag == "--models") {
@@ -141,14 +142,22 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
         opts.list_models = true;
         if (eq_val.has_value()) {
           opts.list_models_filter = *eq_val;
-        } else if (i + 1 < args.size() && !args[i + 1].starts_with("-")) {
+        } else if (i + 1 < args.size() && !args[i + 1].starts_with('-')) {
           opts.list_models_filter = args[++i];
         }
+        continue;
+      }
+      if (flag == "--api") {
+        if (!no_value_allowed()) return opts;
+        opts.force_api = true;
+        opts.use_acp = false;
         continue;
       }
       if (flag == "--agy-acp") {
         if (!no_value_allowed()) return opts;
         opts.use_acp = true;
+        opts.use_agy_acp = true;
+        opts.force_api = false;
         continue;
       }
       if (flag == "--claude-acp") {
@@ -345,15 +354,15 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
         } else {
           opts.error = "Invalid tui-mode \"" + v + "\". Valid values: fullscreen, regular";
           if (opts.provider && !opts.model) {
-    opts.error = "--provider requires --model";
-    return opts;
-  }
-  if (opts.api_key && !opts.model) {
-    opts.error = "--api-key requires --model";
-    return opts;
-  }
+            opts.error = "--provider requires --model";
+            return opts;
+          }
+          if (opts.api_key && !opts.model) {
+            opts.error = "--api-key requires --model";
+            return opts;
+          }
 
-  return opts;
+          return opts;
         }
         continue;
       }
@@ -368,15 +377,15 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
         if (v != "text" && v != "json" && v != "rpc") {
           opts.error = "Invalid mode \"" + v + "\". Valid values: text, json, rpc";
           if (opts.provider && !opts.model) {
-    opts.error = "--provider requires --model";
-    return opts;
-  }
-  if (opts.api_key && !opts.model) {
-    opts.error = "--api-key requires --model";
-    return opts;
-  }
+            opts.error = "--provider requires --model";
+            return opts;
+          }
+          if (opts.api_key && !opts.model) {
+            opts.error = "--api-key requires --model";
+            return opts;
+          }
 
-  return opts;
+          return opts;
         }
         opts.mode = std::move(v);
         continue;
@@ -385,7 +394,7 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
         std::string v;
         if (!take_value(v)) return opts;
         opts.export_in = std::move(v);
-        if (!eq_val.has_value() && i + 1 < args.size() && !args[i + 1].starts_with("-")) {
+        if (!eq_val.has_value() && i + 1 < args.size() && !args[i + 1].starts_with('-')) {
           opts.export_out = args[++i];
         }
         continue;
@@ -393,15 +402,15 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
 
       opts.error = "Unknown option: " + flag;
       if (opts.provider && !opts.model) {
-    opts.error = "--provider requires --model";
-    return opts;
-  }
-  if (opts.api_key && !opts.model) {
-    opts.error = "--api-key requires --model";
-    return opts;
-  }
+        opts.error = "--provider requires --model";
+        return opts;
+      }
+      if (opts.api_key && !opts.model) {
+        opts.error = "--api-key requires --model";
+        return opts;
+      }
 
-  return opts;
+      return opts;
     }
 
     if (!stop_opts && opts.positional.empty()) {
@@ -444,7 +453,7 @@ McpAddOptions parse_mcp_add_args(const std::vector<std::string>& args) {
       else out.args.push_back(raw);
       continue;
     }
-    if (raw.starts_with("-") && raw != "-") {
+    if (raw.starts_with('-') && raw != "-") {
       std::string flag = raw;
       std::optional<std::string> eq_val;
       if (raw.starts_with("--")) {
@@ -455,14 +464,29 @@ McpAddOptions parse_mcp_add_args(const std::vector<std::string>& args) {
         }
       }
       auto take_val = [&](std::string& dst) -> bool {
-        if (eq_val.has_value()) { dst = *eq_val; return true; }
-        if (i + 1 >= args.size()) { out.error = "Missing value for " + flag; return false; }
+        if (eq_val.has_value()) {
+          dst = *eq_val;
+          return true;
+        }
+        if (i + 1 >= args.size()) {
+          out.error = "Missing value for " + flag;
+          return false;
+        }
         dst = args[++i];
         return true;
       };
-      if (flag == "--type") { if (!take_val(out.type)) return out; continue; }
-      if (flag == "--command") { if (!take_val(out.command)) return out; continue; }
-      if (flag == "--url") { if (!take_val(out.url)) return out; continue; }
+      if (flag == "--type") {
+        if (!take_val(out.type)) return out;
+        continue;
+      }
+      if (flag == "--command") {
+        if (!take_val(out.command)) return out;
+        continue;
+      }
+      if (flag == "--url") {
+        if (!take_val(out.url)) return out;
+        continue;
+      }
       if (flag == "--args") {
         std::string v;
         if (!take_val(v)) return out;
@@ -490,7 +514,10 @@ McpAddOptions parse_mcp_add_args(const std::vector<std::string>& args) {
         continue;
       }
       if (flag == "--disabled") {
-        if (eq_val.has_value()) { out.error = "Option does not take a value: " + flag; return out; }
+        if (eq_val.has_value()) {
+          out.error = "Option does not take a value: " + flag;
+          return out;
+        }
         out.enabled = false;
         continue;
       }
@@ -503,7 +530,8 @@ McpAddOptions parse_mcp_add_args(const std::vector<std::string>& args) {
   }
 
   if (out.name.empty()) {
-    out.error = "Usage: ep mcp add <name> [--type stdio|http] [--command <cmd> | --url <url>] [--args <csv>] [--env K=V] [--header K=V] [--disabled] [-- <cmd> [args...]]";
+    out.error =
+        "Usage: ep mcp add <name> [--type stdio|http] [--command <cmd> | --url <url>] [--args <csv>] [--env K=V] [--header K=V] [--disabled] [-- <cmd> [args...]]";
     return out;
   }
   if (out.type.empty()) {

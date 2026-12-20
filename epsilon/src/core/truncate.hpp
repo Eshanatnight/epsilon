@@ -30,5 +30,6 @@ struct TruncateOptions {
 
 [[nodiscard]] TruncationResult truncate_head(std::string_view content, TruncateOptions opts = {});
 [[nodiscard]] TruncationResult truncate_tail(std::string_view content, TruncateOptions opts = {});
-[[nodiscard]] std::pair<std::string, bool> truncate_line(std::string_view line, size_t max_chars = GREP_MAX_LINE_LENGTH);
+[[nodiscard]] std::pair<std::string, bool> truncate_line(std::string_view line,
+                                                         size_t max_chars = GREP_MAX_LINE_LENGTH);
 [[nodiscard]] std::string format_size(size_t bytes);

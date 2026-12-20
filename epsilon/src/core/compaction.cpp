@@ -6,8 +6,7 @@
 #include <set>
 #include <sstream>
 
-static void collect_files(const std::vector<SessionEntry>& entries,
-                          std::set<std::string>& read_files,
+static void collect_files(const std::vector<SessionEntry>& entries, std::set<std::string>& read_files,
                           std::set<std::string>& modified_files) {
   for (const auto& e : entries) {
     if (e.type == "compaction") {
@@ -104,7 +103,8 @@ std::string serialize_conversation(const std::vector<AgentMessage>& messages) {
       const std::string txt = message_plain_text(m);
       if (!txt.empty()) oss << "[Assistant]: " << txt << "\n\n";
       std::vector<std::string> calls;
-      for (const auto& b : m.content) if (b.type == "toolCall") calls.push_back(b.name + "(" + b.arguments.dump() + ")");
+      for (const auto& b : m.content)
+        if (b.type == "toolCall") calls.push_back(b.name + "(" + b.arguments.dump() + ")");
       if (!calls.empty()) {
         oss << "[Assistant tool calls]: ";
         for (size_t i = 0; i < calls.size(); ++i) {
@@ -127,13 +127,8 @@ std::string serialize_conversation(const std::vector<AgentMessage>& messages) {
 }
 
 std::pair<SessionState, CompactionResult> compact_session(
-    SessionState session,
-    const Model& model,
-    const std::string& api_key,
-    const std::string& custom_instructions,
-    const CompactionSettings& settings,
-    std::atomic<bool>* cancel_flag,
-    CompactionCompletionFn completion_fn) {
+    SessionState session, const Model& model, const std::string& api_key, const std::string& custom_instructions,
+    const CompactionSettings& settings, std::atomic<bool>* cancel_flag, const CompactionCompletionFn& completion_fn) {
   CompactionResult res;
   res.tokens_before = estimate_session_context_tokens(session);
 
@@ -167,7 +162,8 @@ std::pair<SessionState, CompactionResult> compact_session(
   }
   if (to_summarize.empty()) {
     cut_idx = path.size() > 1 ? path.size() - 1 : 0;
-    for (size_t i = 0; i < cut_idx; ++i) if (path[i].message) to_summarize.push_back(*path[i].message);
+    for (size_t i = 0; i < cut_idx; ++i)
+      if (path[i].message) to_summarize.push_back(*path[i].message);
   }
 
   std::set<std::string> read_set, mod_set;
@@ -220,7 +216,8 @@ std::pair<SessionState, CompactionResult> compact_session(
   }
 
   std::string first_kept_id = (cut_idx < path.size()) ? path[cut_idx].id : "";
-  session = session_append_compaction(std::move(session), summary, first_kept_id, res.tokens_before, res.read_files, res.modified_files);
+  session =
+      session_append_compaction(session, summary, first_kept_id, res.tokens_before, res.read_files, res.modified_files);
   if (first_kept_id.empty()) first_kept_id = session.leaf_id.value_or("");
 
   res.success = true;

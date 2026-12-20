@@ -10,8 +10,7 @@ static void compute_usage_cost(const Model& m, Usage& u) {
   if (u.total_tokens == 0) {
     u.total_tokens = u.input + u.output + u.cache_read + u.cache_write;
   }
-  u.cost = (static_cast<double>(u.input) * m.cost.input +
-            static_cast<double>(u.output) * m.cost.output +
+  u.cost = (static_cast<double>(u.input) * m.cost.input + static_cast<double>(u.output) * m.cost.output +
             static_cast<double>(u.cache_read) * m.cost.cache_read +
             static_cast<double>(u.cache_write) * m.cost.cache_write) /
            1000000.0;
@@ -58,8 +57,8 @@ static AgentMessage make_provider_error(const Model& m, const std::string& err, 
 nlohmann::json build_anthropic_payload(const CompletionRequest& req) {
   nlohmann::json messages = nlohmann::json::array();
   for (const auto& m : req.messages) {
-    if (m.role == "user" || m.role == "custom" || m.role == "bashExecution" ||
-        m.role == "compactionSummary" || m.role == "branchSummary") {
+    if (m.role == "user" || m.role == "custom" || m.role == "bashExecution" || m.role == "compactionSummary" ||
+        m.role == "branchSummary") {
       nlohmann::json content = nlohmann::json::array();
       if (m.role == "bashExecution") {
         content.push_back({{"type", "text"}, {"text", "Ran command: " + m.command + "\n" + m.output}});
@@ -69,7 +68,8 @@ nlohmann::json build_anthropic_payload(const CompletionRequest& req) {
         for (const auto& b : m.content) {
           if (b.type == "text") content.push_back({{"type", "text"}, {"text", b.text}});
           else if (b.type == "image") {
-            content.push_back({{"type", "image"}, {"source", {{"type", "base64"}, {"media_type", b.mime_type}, {"data", b.data}}}});
+            content.push_back(
+                {{"type", "image"}, {"source", {{"type", "base64"}, {"media_type", b.mime_type}, {"data", b.data}}}});
           }
         }
       }
@@ -78,7 +78,8 @@ nlohmann::json build_anthropic_payload(const CompletionRequest& req) {
       nlohmann::json content = nlohmann::json::array();
       for (const auto& b : m.content) {
         if (b.type == "text" && !b.text.empty()) content.push_back({{"type", "text"}, {"text", b.text}});
-        else if (b.type == "toolCall") content.push_back({{"type", "tool_use"}, {"id", b.id}, {"name", b.name}, {"input", b.arguments}});
+        else if (b.type == "toolCall")
+          content.push_back({{"type", "tool_use"}, {"id", b.id}, {"name", b.name}, {"input", b.arguments}});
       }
       if (!content.empty()) messages.push_back({{"role", "assistant"}, {"content", content}});
     } else if (m.role == "toolResult") {
@@ -86,13 +87,14 @@ nlohmann::json build_anthropic_payload(const CompletionRequest& req) {
       for (const auto& b : m.content) {
         if (b.type == "text") tr_content.push_back({{"type", "text"}, {"text", b.text}});
         else if (b.type == "image") {
-          tr_content.push_back({{"type", "image"}, {"source", {{"type", "base64"}, {"media_type", b.mime_type}, {"data", b.data}}}});
+          tr_content.push_back(
+              {{"type", "image"}, {"source", {{"type", "base64"}, {"media_type", b.mime_type}, {"data", b.data}}}});
         }
       }
-      nlohmann::json block = {{"type", "tool_result"}, {"tool_use_id", m.tool_call_id}, {"content", tr_content}, {"is_error", m.is_error}};
-      if (!messages.empty() && messages.back()["role"] == "user" &&
-          messages.back()["content"].is_array() && !messages.back()["content"].empty() &&
-          messages.back()["content"][0].value("type", "") == "tool_result") {
+      nlohmann::json block = {
+          {"type", "tool_result"}, {"tool_use_id", m.tool_call_id}, {"content", tr_content}, {"is_error", m.is_error}};
+      if (!messages.empty() && messages.back()["role"] == "user" && messages.back()["content"].is_array() &&
+          !messages.back()["content"].empty() && messages.back()["content"][0].value("type", "") == "tool_result") {
         messages.back()["content"].push_back(block);
       } else {
         messages.push_back({{"role", "user"}, {"content", nlohmann::json::array({block})}});
@@ -100,9 +102,11 @@ nlohmann::json build_anthropic_payload(const CompletionRequest& req) {
     }
   }
 
-  nlohmann::json body = {{"model", req.model.id}, {"max_tokens", req.model.max_tokens}, {"stream", true}, {"messages", messages}};
+  nlohmann::json body = {
+      {"model", req.model.id}, {"max_tokens", req.model.max_tokens}, {"stream", true}, {"messages", messages}};
   if (!req.system_prompt.empty()) {
-    body["system"] = nlohmann::json::array({{{"type", "text"}, {"text", req.system_prompt}, {"cache_control", {{"type", "ephemeral"}}}}});
+    body["system"] = nlohmann::json::array(
+        {{{"type", "text"}, {"text", req.system_prompt}, {"cache_control", {{"type", "ephemeral"}}}}});
   }
   if (!req.tools.empty()) {
     nlohmann::json tools = nlohmann::json::array();
@@ -125,21 +129,24 @@ nlohmann::json build_openai_completions_payload(const CompletionRequest& req) {
   nlohmann::json messages = nlohmann::json::array();
   if (!req.system_prompt.empty()) messages.push_back({{"role", "system"}, {"content", req.system_prompt}});
   for (const auto& m : req.messages) {
-    if (m.role == "user" || m.role == "custom" || m.role == "bashExecution" ||
-        m.role == "compactionSummary" || m.role == "branchSummary") {
+    if (m.role == "user" || m.role == "custom" || m.role == "bashExecution" || m.role == "compactionSummary" ||
+        m.role == "branchSummary") {
       if (m.role == "bashExecution") {
         messages.push_back({{"role", "user"}, {"content", "Ran command: " + m.command + "\n" + m.output}});
       } else if (m.role == "compactionSummary" || m.role == "branchSummary") {
         messages.push_back({{"role", "user"}, {"content", m.summary}});
       } else {
-        const bool has_image = std::any_of(m.content.begin(), m.content.end(), [](const ContentBlock& b) { return b.type == "image"; });
+        const bool has_image =
+            std::any_of(m.content.begin(), m.content.end(), [](const ContentBlock& b) { return b.type == "image"; });
         if (!has_image) {
           messages.push_back({{"role", "user"}, {"content", message_plain_text(m)}});
         } else {
           nlohmann::json parts = nlohmann::json::array();
           for (const auto& b : m.content) {
             if (b.type == "text") parts.push_back({{"type", "text"}, {"text", b.text}});
-            else if (b.type == "image") parts.push_back({{"type", "image_url"}, {"image_url", {{"url", "data:" + b.mime_type + ";base64," + b.data}}}});
+            else if (b.type == "image")
+              parts.push_back(
+                  {{"type", "image_url"}, {"image_url", {{"url", "data:" + b.mime_type + ";base64," + b.data}}}});
           }
           messages.push_back({{"role", "user"}, {"content", parts}});
         }
@@ -151,7 +158,9 @@ nlohmann::json build_openai_completions_payload(const CompletionRequest& req) {
       nlohmann::json tcs = nlohmann::json::array();
       for (const auto& b : m.content) {
         if (b.type == "toolCall") {
-          tcs.push_back({{"id", b.id}, {"type", "function"}, {"function", {{"name", b.name}, {"arguments", b.arguments.dump()}}}});
+          tcs.push_back({{"id", b.id},
+                         {"type", "function"},
+                         {"function", {{"name", b.name}, {"arguments", b.arguments.dump()}}}});
         }
       }
       if (!tcs.empty()) msg["tool_calls"] = tcs;
@@ -161,17 +170,16 @@ nlohmann::json build_openai_completions_payload(const CompletionRequest& req) {
     }
   }
 
-  nlohmann::json body = {
-      {"model", req.model.id},
-      {"messages", messages},
-      {"stream", true},
-      {"stream_options", {{"include_usage", true}}},
-      {"max_completion_tokens", req.model.max_tokens}
-  };
+  nlohmann::json body = {{"model", req.model.id},
+                         {"messages", messages},
+                         {"stream", true},
+                         {"stream_options", {{"include_usage", true}}},
+                         {"max_completion_tokens", req.model.max_tokens}};
   if (!req.tools.empty()) {
     nlohmann::json tools = nlohmann::json::array();
     for (const auto& t : req.tools) {
-      tools.push_back({{"type", "function"}, {"function", {{"name", t.name}, {"description", t.description}, {"parameters", t.parameters}}}});
+      tools.push_back({{"type", "function"},
+                       {"function", {{"name", t.name}, {"description", t.description}, {"parameters", t.parameters}}}});
     }
     body["tools"] = tools;
   }
@@ -184,38 +192,51 @@ nlohmann::json build_openai_completions_payload(const CompletionRequest& req) {
 nlohmann::json build_openai_responses_payload(const CompletionRequest& req) {
   nlohmann::json input = nlohmann::json::array();
   for (const auto& m : req.messages) {
-    if (m.role == "user" || m.role == "custom" || m.role == "bashExecution" ||
-        m.role == "compactionSummary" || m.role == "branchSummary") {
+    if (m.role == "user" || m.role == "custom" || m.role == "bashExecution" || m.role == "compactionSummary" ||
+        m.role == "branchSummary") {
       nlohmann::json parts = nlohmann::json::array();
-      if (m.role == "bashExecution") parts.push_back({{"type", "input_text"}, {"text", "Ran command: " + m.command + "\n" + m.output}});
-      else if (m.role == "compactionSummary" || m.role == "branchSummary") parts.push_back({{"type", "input_text"}, {"text", m.summary}});
+      if (m.role == "bashExecution")
+        parts.push_back({{"type", "input_text"}, {"text", "Ran command: " + m.command + "\n" + m.output}});
+      else if (m.role == "compactionSummary" || m.role == "branchSummary")
+        parts.push_back({{"type", "input_text"}, {"text", m.summary}});
       else {
         for (const auto& b : m.content) {
           if (b.type == "text") parts.push_back({{"type", "input_text"}, {"text", b.text}});
-          else if (b.type == "image") parts.push_back({{"type", "input_image"}, {"image_url", "data:" + b.mime_type + ";base64," + b.data}});
+          else if (b.type == "image")
+            parts.push_back({{"type", "input_image"}, {"image_url", "data:" + b.mime_type + ";base64," + b.data}});
         }
       }
       input.push_back({{"role", "user"}, {"content", parts}});
     } else if (m.role == "assistant") {
       const std::string txt = message_plain_text(m);
       if (!txt.empty()) {
-        input.push_back({{"type", "message"}, {"role", "assistant"}, {"content", nlohmann::json::array({{{"type", "output_text"}, {"text", txt}}})}});
+        input.push_back({{"type", "message"},
+                         {"role", "assistant"},
+                         {"content", nlohmann::json::array({{{"type", "output_text"}, {"text", txt}}})}});
       }
       for (const auto& b : m.content) {
         if (b.type == "toolCall") {
-          input.push_back({{"type", "function_call"}, {"call_id", b.id}, {"name", b.name}, {"arguments", b.arguments.dump()}});
+          input.push_back(
+              {{"type", "function_call"}, {"call_id", b.id}, {"name", b.name}, {"arguments", b.arguments.dump()}});
         }
       }
     } else if (m.role == "toolResult") {
-      input.push_back({{"type", "function_call_output"}, {"call_id", m.tool_call_id}, {"output", message_plain_text(m)}});
+      input.push_back(
+          {{"type", "function_call_output"}, {"call_id", m.tool_call_id}, {"output", message_plain_text(m)}});
     }
   }
 
-  nlohmann::json body = {{"model", req.model.id}, {"input", input}, {"stream", true}, {"store", false}, {"max_output_tokens", req.model.max_tokens}};
+  nlohmann::json body = {{"model", req.model.id},
+                         {"input", input},
+                         {"stream", true},
+                         {"store", false},
+                         {"max_output_tokens", req.model.max_tokens}};
   if (!req.system_prompt.empty()) body["instructions"] = req.system_prompt;
   if (!req.tools.empty()) {
     nlohmann::json tools = nlohmann::json::array();
-    for (const auto& t : req.tools) tools.push_back({{"type", "function"}, {"name", t.name}, {"description", t.description}, {"parameters", t.parameters}});
+    for (const auto& t : req.tools)
+      tools.push_back(
+          {{"type", "function"}, {"name", t.name}, {"description", t.description}, {"parameters", t.parameters}});
     body["tools"] = tools;
   }
   if (req.model.reasoning && req.thinking_level != ThinkingLevel::Off) {
@@ -227,8 +248,8 @@ nlohmann::json build_openai_responses_payload(const CompletionRequest& req) {
 nlohmann::json build_google_payload(const CompletionRequest& req) {
   nlohmann::json contents = nlohmann::json::array();
   for (const auto& m : req.messages) {
-    if (m.role == "user" || m.role == "custom" || m.role == "bashExecution" ||
-        m.role == "compactionSummary" || m.role == "branchSummary") {
+    if (m.role == "user" || m.role == "custom" || m.role == "bashExecution" || m.role == "compactionSummary" ||
+        m.role == "branchSummary") {
       nlohmann::json parts = nlohmann::json::array();
       if (m.role == "bashExecution") parts.push_back({{"text", "Ran command: " + m.command + "\n" + m.output}});
       else if (m.role == "compactionSummary" || m.role == "branchSummary") parts.push_back({{"text", m.summary}});
@@ -247,10 +268,11 @@ nlohmann::json build_google_payload(const CompletionRequest& req) {
       }
       if (!parts.empty()) contents.push_back({{"role", "model"}, {"parts", parts}});
     } else if (m.role == "toolResult") {
-      nlohmann::json part = {{"functionResponse", {{"name", m.tool_name}, {"response", {{"result", message_plain_text(m)}, {"isError", m.is_error}}}}}};
-      if (!contents.empty() && contents.back()["role"] == "user" &&
-          contents.back()["parts"].is_array() && !contents.back()["parts"].empty() &&
-          contents.back()["parts"][0].contains("functionResponse")) {
+      nlohmann::json part = {
+          {"functionResponse",
+           {{"name", m.tool_name}, {"response", {{"result", message_plain_text(m)}, {"isError", m.is_error}}}}}};
+      if (!contents.empty() && contents.back()["role"] == "user" && contents.back()["parts"].is_array() &&
+          !contents.back()["parts"].empty() && contents.back()["parts"][0].contains("functionResponse")) {
         contents.back()["parts"].push_back(part);
       } else {
         contents.push_back({{"role", "user"}, {"parts", nlohmann::json::array({part})}});
@@ -263,10 +285,12 @@ nlohmann::json build_google_payload(const CompletionRequest& req) {
     gen_cfg["thinkingConfig"] = {{"includeThoughts", true}, {"thinkingBudget", thinking_to_budget(req.thinking_level)}};
   }
   nlohmann::json body = {{"contents", contents}, {"generationConfig", gen_cfg}};
-  if (!req.system_prompt.empty()) body["systemInstruction"] = {{"parts", nlohmann::json::array({{{"text", req.system_prompt}}})}};
+  if (!req.system_prompt.empty())
+    body["systemInstruction"] = {{"parts", nlohmann::json::array({{{"text", req.system_prompt}}})}};
   if (!req.tools.empty()) {
     nlohmann::json decls = nlohmann::json::array();
-    for (const auto& t : req.tools) decls.push_back({{"name", t.name}, {"description", t.description}, {"parameters", t.parameters}});
+    for (const auto& t : req.tools)
+      decls.push_back({{"name", t.name}, {"description", t.description}, {"parameters", t.parameters}});
     body["tools"] = nlohmann::json::array({{{"functionDeclarations", decls}}});
   }
   return body;
@@ -292,7 +316,9 @@ static AgentMessage stream_anthropic(const CompletionRequest& req, const StreamC
   out.thinking_level = req.thinking_level;
   out.stop_reason = "stop";
 
-  struct BlockState { std::string type, id, name, text, partial_json; };
+  struct BlockState {
+    std::string type, id, name, text, partial_json;
+  };
   std::map<int, BlockState> blocks;
   bool started = false;
 
@@ -305,7 +331,10 @@ static AgentMessage stream_anthropic(const CompletionRequest& req, const StreamC
           const auto j = nlohmann::json::parse(ev.data);
           const std::string type = j.value("type", ev.event);
           if (type == "message_start") {
-            if (!started && cb.on_start) { started = true; cb.on_start(); }
+            if (!started && cb.on_start) {
+              started = true;
+              cb.on_start();
+            }
             if (j.contains("message") && j["message"].contains("usage")) {
               const auto& u = j["message"]["usage"];
               out.usage.input = u.value("input_tokens", std::int64_t{0});
@@ -356,7 +385,11 @@ static AgentMessage stream_anthropic(const CompletionRequest& req, const StreamC
                 if (cb.on_thinking_end) cb.on_thinking_end(idx, st.text);
               } else if (st.type == "tool_use") {
                 nlohmann::json args = nlohmann::json::object();
-                if (!st.partial_json.empty()) { try { args = nlohmann::json::parse(st.partial_json); } catch (const nlohmann::json::exception&) {} }
+                if (!st.partial_json.empty()) {
+                  try {
+                    args = nlohmann::json::parse(st.partial_json);
+                  } catch (const nlohmann::json::exception&) {}
+                }
                 ContentBlock tc{.type = "toolCall", .id = st.id, .name = st.name, .arguments = args};
                 out.content.push_back(tc);
                 if (cb.on_toolcall_end) cb.on_toolcall_end(idx, tc);
@@ -380,7 +413,8 @@ static AgentMessage stream_anthropic(const CompletionRequest& req, const StreamC
       err, req.cancel_flag);
 
   if (req.cancel_flag && req.cancel_flag->load()) return make_provider_error(req.model, "Aborted", true);
-  if (!err.empty() || status >= 400) return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
+  if (!err.empty() || status >= 400)
+    return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
   compute_usage_cost(req.model, out.usage);
   return out;
 }
@@ -389,7 +423,10 @@ void process_openai_completions_sse_data(const std::string& data, OpenAIStreamSt
   if (data.empty() || data == "[DONE]") return;
   try {
     const auto j = nlohmann::json::parse(data);
-    if (!state.started) { state.started = true; if (cb.on_start) cb.on_start(); }
+    if (!state.started) {
+      state.started = true;
+      if (cb.on_start) cb.on_start();
+    }
     if (j.contains("usage") && j["usage"].is_object()) {
       state.out.usage.input = j["usage"].value("prompt_tokens", std::int64_t{0});
       state.out.usage.output = j["usage"].value("completion_tokens", std::int64_t{0});
@@ -407,7 +444,10 @@ void process_openai_completions_sse_data(const std::string& data, OpenAIStreamSt
         think_delta = d["reasoning"].get<std::string>();
       }
       if (!think_delta.empty()) {
-        if (!state.think_started) { state.think_started = true; if (cb.on_thinking_start) cb.on_thinking_start(0); }
+        if (!state.think_started) {
+          state.think_started = true;
+          if (cb.on_thinking_start) cb.on_thinking_start(0);
+        }
         state.acc_think += think_delta;
         if (cb.on_thinking_delta) cb.on_thinking_delta(0, think_delta);
       }
@@ -417,7 +457,10 @@ void process_openai_completions_sse_data(const std::string& data, OpenAIStreamSt
           state.think_ended = true;
           if (cb.on_thinking_end) cb.on_thinking_end(0, state.acc_think);
         }
-        if (!state.text_started) { state.text_started = true; if (cb.on_text_start) cb.on_text_start(0); }
+        if (!state.text_started) {
+          state.text_started = true;
+          if (cb.on_text_start) cb.on_text_start(0);
+        }
         state.acc_text += t;
         if (cb.on_text_delta) cb.on_text_delta(0, t);
       }
@@ -450,20 +493,23 @@ void process_openai_completions_sse_data(const std::string& data, OpenAIStreamSt
   } catch (const nlohmann::json::exception&) {}
 }
 
-void process_openai_responses_sse_data(
-    const std::string& event_type,
-    const std::string& data,
-    OpenAIStreamState& state,
-    const StreamCallbacks& cb) {
+void process_openai_responses_sse_data(const std::string& event_type, const std::string& data, OpenAIStreamState& state,
+                                       const StreamCallbacks& cb) {
   if (data.empty() || data == "[DONE]") return;
   try {
     const auto j = nlohmann::json::parse(data);
     const std::string type = j.value("type", event_type);
-    if (!state.started) { state.started = true; if (cb.on_start) cb.on_start(); }
+    if (!state.started) {
+      state.started = true;
+      if (cb.on_start) cb.on_start();
+    }
     if (type == "response.reasoning_summary_text.delta" || type == "response.reasoning_text.delta") {
       const std::string d = j.value("delta", "");
       if (!d.empty()) {
-        if (!state.think_started) { state.think_started = true; if (cb.on_thinking_start) cb.on_thinking_start(0); }
+        if (!state.think_started) {
+          state.think_started = true;
+          if (cb.on_thinking_start) cb.on_thinking_start(0);
+        }
         state.acc_think += d;
         if (cb.on_thinking_delta) cb.on_thinking_delta(0, d);
       }
@@ -474,14 +520,18 @@ void process_openai_responses_sse_data(
       }
     } else if (type == "response.output_text.delta") {
       const std::string d = j.value("delta", "");
-      if (!state.text_started) { state.text_started = true; if (cb.on_text_start) cb.on_text_start(0); }
+      if (!state.text_started) {
+        state.text_started = true;
+        if (cb.on_text_start) cb.on_text_start(0);
+      }
       state.acc_text += d;
       if (cb.on_text_delta) cb.on_text_delta(0, d);
     } else if (type == "response.output_item.added" && j.contains("item")) {
       const auto& item = j["item"];
       const int idx = j.value("output_index", 0);
       if (item.value("type", "") == "function_call") {
-        OpenAIStreamState::TcState st{.id = item.value("call_id", generate_short_id()), .name = item.value("name", ""), .started = true};
+        OpenAIStreamState::TcState st{
+            .id = item.value("call_id", generate_short_id()), .name = item.value("name", ""), .started = true};
         state.tool_calls[idx] = st;
         if (cb.on_toolcall_start) cb.on_toolcall_start(idx, st.id, st.name);
       }
@@ -492,7 +542,8 @@ void process_openai_responses_sse_data(
       if (cb.on_toolcall_delta) cb.on_toolcall_delta(idx, d);
     } else if (type == "response.function_call_arguments.done") {
       const int idx = j.value("output_index", 0);
-      if (j.contains("arguments") && j["arguments"].is_string()) state.tool_calls[idx].args_str = j["arguments"].get<std::string>();
+      if (j.contains("arguments") && j["arguments"].is_string())
+        state.tool_calls[idx].args_str = j["arguments"].get<std::string>();
     } else if (type == "response.completed" && j.contains("response")) {
       const auto& resp = j["response"];
       if (resp.contains("usage") && resp["usage"].is_object()) {
@@ -524,7 +575,11 @@ void finalize_openai_stream_state(const Model& model, OpenAIStreamState& state, 
     if (model.api == "openai-responses") state.out.stop_reason = "toolUse";
     for (const auto& [idx, st] : state.tool_calls) {
       nlohmann::json args = nlohmann::json::object();
-      if (!st.args_str.empty()) { try { args = nlohmann::json::parse(st.args_str); } catch (const nlohmann::json::exception&) {} }
+      if (!st.args_str.empty()) {
+        try {
+          args = nlohmann::json::parse(st.args_str);
+        } catch (const nlohmann::json::exception&) {}
+      }
       ContentBlock b{.type = "toolCall", .id = st.id, .name = st.name, .arguments = args};
       state.out.content.push_back(b);
       if (cb.on_toolcall_end) cb.on_toolcall_end(idx + (model.api == "openai-completions" ? 1 : 0), b);
@@ -554,11 +609,11 @@ static AgentMessage stream_openai_completions(const CompletionRequest& req, cons
   std::string err;
   const long status = http_stream_sse(
       url, headers, build_openai_completions_payload(req).dump(),
-      [&](const SseEvent& ev) { process_openai_completions_sse_data(ev.data, state, cb); },
-      err, req.cancel_flag);
+      [&](const SseEvent& ev) { process_openai_completions_sse_data(ev.data, state, cb); }, err, req.cancel_flag);
 
   if (req.cancel_flag && req.cancel_flag->load()) return make_provider_error(req.model, "Aborted", true);
-  if (!err.empty() || status >= 400) return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
+  if (!err.empty() || status >= 400)
+    return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
 
   finalize_openai_stream_state(req.model, state, cb);
   return state.out;
@@ -588,24 +643,26 @@ static AgentMessage stream_openai_responses(const CompletionRequest& req, const 
     const bool cached = (req.transport == "websocket-cached");
     status = http_stream_ws(
         url, headers, build_openai_responses_payload(req).dump(),
-        [&](const std::string& msg) { process_openai_responses_sse_data("", msg, state, cb); },
-        err, req.cancel_flag, std::max(1, req.timeout_ms / 1000), cached);
+        [&](const std::string& msg) { process_openai_responses_sse_data("", msg, state, cb); }, err, req.cancel_flag,
+        std::max(1, req.timeout_ms / 1000), cached);
   } else {
     status = http_stream_sse(
         url, headers, build_openai_responses_payload(req).dump(),
-        [&](const SseEvent& ev) { process_openai_responses_sse_data(ev.event, ev.data, state, cb); },
-        err, req.cancel_flag, std::max(1, req.timeout_ms / 1000));
+        [&](const SseEvent& ev) { process_openai_responses_sse_data(ev.event, ev.data, state, cb); }, err,
+        req.cancel_flag, std::max(1, req.timeout_ms / 1000));
   }
 
   if (req.cancel_flag && req.cancel_flag->load()) return make_provider_error(req.model, "Aborted", true);
-  if (!err.empty() || status >= 400) return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
+  if (!err.empty() || status >= 400)
+    return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
 
   finalize_openai_stream_state(req.model, state, cb);
   return state.out;
 }
 
 static AgentMessage stream_google(const CompletionRequest& req, const StreamCallbacks& cb) {
-  std::string base = req.model.base_url.empty() ? "https://generativelanguage.googleapis.com/v1beta" : req.model.base_url;
+  std::string base =
+      req.model.base_url.empty() ? "https://generativelanguage.googleapis.com/v1beta" : req.model.base_url;
   if (base.back() == '/') base.pop_back();
   const std::string url = base + "/models/" + req.model.id + ":streamGenerateContent?alt=sse&key=" + req.api_key;
 
@@ -632,7 +689,10 @@ static AgentMessage stream_google(const CompletionRequest& req, const StreamCall
         if (ev.data.empty()) return;
         try {
           const auto j = nlohmann::json::parse(ev.data);
-          if (!started) { started = true; if (cb.on_start) cb.on_start(); }
+          if (!started) {
+            started = true;
+            if (cb.on_start) cb.on_start();
+          }
           if (j.contains("usageMetadata") && j["usageMetadata"].is_object()) {
             const auto& u = j["usageMetadata"];
             out.usage.input = u.value("promptTokenCount", std::int64_t{0});
@@ -649,11 +709,17 @@ static AgentMessage stream_google(const CompletionRequest& req, const StreamCall
               if (part.contains("text") && part["text"].is_string()) {
                 const std::string t = part["text"].get<std::string>();
                 if (is_thought) {
-                  if (!thinking_started) { thinking_started = true; if (cb.on_thinking_start) cb.on_thinking_start(0); }
+                  if (!thinking_started) {
+                    thinking_started = true;
+                    if (cb.on_thinking_start) cb.on_thinking_start(0);
+                  }
                   acc_thinking += t;
                   if (cb.on_thinking_delta) cb.on_thinking_delta(0, t);
                 } else {
-                  if (!text_started) { text_started = true; if (cb.on_text_start) cb.on_text_start(1); }
+                  if (!text_started) {
+                    text_started = true;
+                    if (cb.on_text_start) cb.on_text_start(1);
+                  }
                   acc_text += t;
                   if (cb.on_text_delta) cb.on_text_delta(1, t);
                 }
@@ -670,7 +736,8 @@ static AgentMessage stream_google(const CompletionRequest& req, const StreamCall
               }
             }
           }
-          if (cand.contains("finishReason") && cand["finishReason"].is_string() && cand["finishReason"].get<std::string>() == "MAX_TOKENS") {
+          if (cand.contains("finishReason") && cand["finishReason"].is_string() &&
+              cand["finishReason"].get<std::string>() == "MAX_TOKENS") {
             out.stop_reason = "length";
           }
         } catch (const nlohmann::json::exception&) {}
@@ -678,10 +745,17 @@ static AgentMessage stream_google(const CompletionRequest& req, const StreamCall
       err, req.cancel_flag);
 
   if (req.cancel_flag && req.cancel_flag->load()) return make_provider_error(req.model, "Aborted", true);
-  if (!err.empty() || status >= 400) return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
+  if (!err.empty() || status >= 400)
+    return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
 
-  if (thinking_started) { out.content.push_back({.type = "thinking", .thinking = acc_thinking}); if (cb.on_thinking_end) cb.on_thinking_end(0, acc_thinking); }
-  if (text_started) { out.content.push_back({.type = "text", .text = acc_text}); if (cb.on_text_end) cb.on_text_end(1, acc_text); }
+  if (thinking_started) {
+    out.content.push_back({.type = "thinking", .thinking = acc_thinking});
+    if (cb.on_thinking_end) cb.on_thinking_end(0, acc_thinking);
+  }
+  if (text_started) {
+    out.content.push_back({.type = "text", .text = acc_text});
+    if (cb.on_text_end) cb.on_text_end(1, acc_text);
+  }
   if (!tool_calls.empty()) {
     out.stop_reason = "toolUse";
     for (auto& tc : tool_calls) out.content.push_back(std::move(tc));
@@ -731,7 +805,10 @@ nlohmann::json build_bedrock_converse_payload(const CompletionRequest& req) {
         if (b.type == "text" && !b.text.empty()) {
           content.push_back({{"text", b.text}});
         } else if (b.type == "toolCall") {
-          content.push_back({{"toolUse", {{"toolUseId", b.id}, {"name", b.name}, {"input", b.arguments.is_object() ? b.arguments : nlohmann::json::object()}}}});
+          content.push_back({{"toolUse",
+                              {{"toolUseId", b.id},
+                               {"name", b.name},
+                               {"input", b.arguments.is_object() ? b.arguments : nlohmann::json::object()}}}});
         }
       }
       if (!content.empty()) messages.push_back({{"role", "assistant"}, {"content", std::move(content)}});
@@ -740,33 +817,32 @@ nlohmann::json build_bedrock_converse_payload(const CompletionRequest& req) {
       std::string txt;
       for (const auto& b : m.content) {
         if (b.type == "text" && !b.text.empty()) {
-          if (!txt.empty()) txt += "\n";
+          if (!txt.empty()) txt += '\n';
           txt += b.text;
         }
       }
       res_content.push_back({{"text", txt.empty() ? "(empty)" : txt}});
-      messages.push_back({
-          {"role", "user"},
-          {"content", nlohmann::json::array({{{"toolResult", {{"toolUseId", m.tool_call_id}, {"content", res_content}, {"status", m.is_error ? "error" : "success"}}}}})}
-      });
+      messages.push_back({{"role", "user"},
+                          {"content", nlohmann::json::array({{{"toolResult",
+                                                               {{"toolUseId", m.tool_call_id},
+                                                                {"content", res_content},
+                                                                {"status", m.is_error ? "error" : "success"}}}}})}});
     }
   }
 
-  nlohmann::json payload = {
-      {"messages", std::move(messages)},
-      {"inferenceConfig", {{"maxTokens", std::min(req.model.max_tokens, 8192)}}}
-  };
+  nlohmann::json payload = {{"messages", std::move(messages)},
+                            {"inferenceConfig", {{"maxTokens", std::min(req.model.max_tokens, 8192)}}}};
   if (!req.system_prompt.empty()) {
     payload["system"] = nlohmann::json::array({{{"text", req.system_prompt}}});
   }
   if (!req.tools.empty()) {
     nlohmann::json tools = nlohmann::json::array();
     for (const auto& t : req.tools) {
-      tools.push_back({{"toolSpec", {
-          {"name", t.name},
-          {"description", t.description},
-          {"inputSchema", {{"json", t.parameters.is_object() ? t.parameters : nlohmann::json{{"type", "object"}}}}}
-      }}});
+      tools.push_back({{"toolSpec",
+                        {{"name", t.name},
+                         {"description", t.description},
+                         {"inputSchema",
+                          {{"json", t.parameters.is_object() ? t.parameters : nlohmann::json{{"type", "object"}}}}}}}});
     }
     payload["toolConfig"] = {{"tools", std::move(tools)}};
   }
@@ -780,13 +856,14 @@ static AgentMessage stream_azure_openai_responses(const CompletionRequest& req, 
       base = "https://" + std::string(res) + ".openai.azure.com";
     }
   }
-  if (base.empty()) return make_provider_error(req.model, "Missing baseUrl or AZURE_OPENAI_RESOURCE_NAME for Azure OpenAI");
+  if (base.empty())
+    return make_provider_error(req.model, "Missing baseUrl or AZURE_OPENAI_RESOURCE_NAME for Azure OpenAI");
   while (!base.empty() && base.back() == '/') base.pop_back();
   const char* ver_env = std::getenv("AZURE_OPENAI_API_VERSION");
   const std::string api_ver = (ver_env && *ver_env) ? std::string(ver_env) : "preview";
   const std::string url = (base.find("/openai") != std::string::npos)
-      ? (base + "/v1/responses?api-version=" + api_ver)
-      : (base + "/openai/v1/responses?api-version=" + api_ver);
+                              ? (base + "/v1/responses?api-version=" + api_ver)
+                              : (base + "/openai/v1/responses?api-version=" + api_ver);
 
   std::map<std::string, std::string> headers = req.model.headers;
   headers["Content-Type"] = "application/json";
@@ -807,16 +884,17 @@ static AgentMessage stream_azure_openai_responses(const CompletionRequest& req, 
     const bool cached = (req.transport == "websocket-cached");
     status = http_stream_ws(
         url, headers, build_openai_responses_payload(req).dump(),
-        [&](const std::string& msg) { process_openai_responses_sse_data("", msg, state, cb); },
-        err, req.cancel_flag, std::max(1, req.timeout_ms / 1000), cached);
+        [&](const std::string& msg) { process_openai_responses_sse_data("", msg, state, cb); }, err, req.cancel_flag,
+        std::max(1, req.timeout_ms / 1000), cached);
   } else {
     status = http_stream_sse(
         url, headers, build_openai_responses_payload(req).dump(),
-        [&](const SseEvent& ev) { process_openai_responses_sse_data(ev.event, ev.data, state, cb); },
-        err, req.cancel_flag, std::max(1, req.timeout_ms / 1000));
+        [&](const SseEvent& ev) { process_openai_responses_sse_data(ev.event, ev.data, state, cb); }, err,
+        req.cancel_flag, std::max(1, req.timeout_ms / 1000));
   }
   if (req.cancel_flag && req.cancel_flag->load()) return make_provider_error(req.model, "Aborted", true);
-  if (!err.empty() || status >= 400) return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
+  if (!err.empty() || status >= 400)
+    return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
   finalize_openai_stream_state(req.model, state, cb);
   return state.out;
 }
@@ -847,10 +925,11 @@ static AgentMessage stream_openai_codex_responses(const CompletionRequest& req, 
   std::string err;
   const long status = http_stream_sse(
       url, headers, payload.dump(),
-      [&](const SseEvent& ev) { process_openai_responses_sse_data(ev.event, ev.data, state, cb); },
-      err, req.cancel_flag);
+      [&](const SseEvent& ev) { process_openai_responses_sse_data(ev.event, ev.data, state, cb); }, err,
+      req.cancel_flag);
   if (req.cancel_flag && req.cancel_flag->load()) return make_provider_error(req.model, "Aborted", true);
-  if (!err.empty() || status >= 400) return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
+  if (!err.empty() || status >= 400)
+    return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
   finalize_openai_stream_state(req.model, state, cb);
   return state.out;
 }
@@ -876,10 +955,10 @@ static AgentMessage stream_mistral_conversations(const CompletionRequest& req, c
   std::string err;
   const long status = http_stream_sse(
       url, headers, build_openai_completions_payload(req).dump(),
-      [&](const SseEvent& ev) { process_openai_completions_sse_data(ev.data, state, cb); },
-      err, req.cancel_flag);
+      [&](const SseEvent& ev) { process_openai_completions_sse_data(ev.data, state, cb); }, err, req.cancel_flag);
   if (req.cancel_flag && req.cancel_flag->load()) return make_provider_error(req.model, "Aborted", true);
-  if (!err.empty() || status >= 400) return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
+  if (!err.empty() || status >= 400)
+    return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
   finalize_openai_stream_state(req.model, state, cb);
   return state.out;
 }
@@ -894,9 +973,10 @@ static AgentMessage stream_google_bearer(const CompletionRequest& req, const Str
       const char* proj_env = std::getenv("GOOGLE_CLOUD_PROJECT");
       const std::string loc = (loc_env && *loc_env) ? std::string(loc_env) : "us-central1";
       const std::string proj = (proj_env && *proj_env) ? std::string(proj_env) : "";
-      if (proj.empty()) return make_provider_error(req.model, "Missing GOOGLE_CLOUD_PROJECT or baseUrl for google-vertex");
-      url = "https://" + loc + "-aiplatform.googleapis.com/v1/projects/" + proj +
-            "/locations/" + loc + "/publishers/google/models/" + req.model.id + ":streamGenerateContent?alt=sse";
+      if (proj.empty())
+        return make_provider_error(req.model, "Missing GOOGLE_CLOUD_PROJECT or baseUrl for google-vertex");
+      url = "https://" + loc + "-aiplatform.googleapis.com/v1/projects/" + proj + "/locations/" + loc +
+            "/publishers/google/models/" + req.model.id + ":streamGenerateContent?alt=sse";
     }
   }
 
@@ -931,14 +1011,20 @@ static AgentMessage stream_google_bearer(const CompletionRequest& req, const Str
         try {
           auto j = nlohmann::json::parse(ev.data);
           if (j.contains("response") && j["response"].is_object()) j = j["response"];
-          if (!started) { started = true; if (cb.on_start) cb.on_start(); }
+          if (!started) {
+            started = true;
+            if (cb.on_start) cb.on_start();
+          }
           if (j.contains("candidates") && j["candidates"].is_array() && !j["candidates"].empty()) {
             const auto& cand = j["candidates"][0];
             if (cand.contains("content") && cand["content"].contains("parts")) {
               for (const auto& part : cand["content"]["parts"]) {
                 if (part.contains("text") && part["text"].is_string() && !part.value("thought", false)) {
                   const std::string t = part["text"].get<std::string>();
-                  if (!text_started) { text_started = true; if (cb.on_text_start) cb.on_text_start(0); }
+                  if (!text_started) {
+                    text_started = true;
+                    if (cb.on_text_start) cb.on_text_start(0);
+                  }
                   acc_text += t;
                   if (cb.on_text_delta) cb.on_text_delta(0, t);
                 }
@@ -949,8 +1035,12 @@ static AgentMessage stream_google_bearer(const CompletionRequest& req, const Str
       },
       err, req.cancel_flag);
   if (req.cancel_flag && req.cancel_flag->load()) return make_provider_error(req.model, "Aborted", true);
-  if (!err.empty() || status >= 400) return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
-  if (text_started) { out.content.push_back({.type = "text", .text = acc_text}); if (cb.on_text_end) cb.on_text_end(0, acc_text); }
+  if (!err.empty() || status >= 400)
+    return make_provider_error(req.model, err.empty() ? ("HTTP " + std::to_string(status)) : err);
+  if (text_started) {
+    out.content.push_back({.type = "text", .text = acc_text});
+    if (cb.on_text_end) cb.on_text_end(0, acc_text);
+  }
   compute_usage_cost(req.model, out.usage);
   return out;
 }
@@ -958,9 +1048,8 @@ static AgentMessage stream_google_bearer(const CompletionRequest& req, const Str
 static AgentMessage stream_bedrock_converse(const CompletionRequest& req, const StreamCallbacks& cb) {
   const char* reg_env = std::getenv("AWS_REGION");
   const std::string region = (reg_env && *reg_env) ? std::string(reg_env) : "us-east-1";
-  std::string base = req.model.base_url.empty()
-      ? ("https://bedrock-runtime." + region + ".amazonaws.com")
-      : req.model.base_url;
+  std::string base =
+      req.model.base_url.empty() ? ("https://bedrock-runtime." + region + ".amazonaws.com") : req.model.base_url;
   while (!base.empty() && base.back() == '/') base.pop_back();
   const std::string url = base + "/model/" + req.model.id + "/converse";
 
@@ -970,7 +1059,8 @@ static AgentMessage stream_bedrock_converse(const CompletionRequest& req, const 
 
   const auto resp = http_request("POST", url, headers, build_bedrock_converse_payload(req).dump(), 120);
   if (!resp.error.empty() || resp.status_code >= 400) {
-    return make_provider_error(req.model, !resp.error.empty() ? resp.error : ("HTTP " + std::to_string(resp.status_code)));
+    return make_provider_error(req.model,
+                               !resp.error.empty() ? resp.error : ("HTTP " + std::to_string(resp.status_code)));
   }
 
   AgentMessage out;
@@ -1020,7 +1110,8 @@ static AgentMessage stream_bedrock_converse(const CompletionRequest& req, const 
 }
 
 bool is_retryable_http_status(long status_code) {
-  return status_code == 408 || status_code == 429 || status_code == 500 || status_code == 502 || status_code == 503 || status_code == 504;
+  return status_code == 408 || status_code == 429 || status_code == 500 || status_code == 502 || status_code == 503 ||
+         status_code == 504;
 }
 
 bool cache_warmer_should_warm(const std::string& mode, bool is_streaming) {

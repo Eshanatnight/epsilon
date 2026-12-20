@@ -51,15 +51,11 @@ std::shared_ptr<SubagentManager> subagent_manager_create();
 void subagent_manager_shutdown(const std::shared_ptr<SubagentManager>& mgr);
 
 std::vector<SubagentDefinition> subagent_builtin_definitions();
-std::vector<SubagentDefinition> subagent_discover_agents(
-    const std::filesystem::path& agent_dir,
-    const std::string& cwd,
-    bool project_trusted,
-    const std::string& scope = "both");
+std::vector<SubagentDefinition> subagent_discover_agents(const std::filesystem::path& agent_dir, const std::string& cwd,
+                                                         bool project_trusted, const std::string& scope = "both");
 
-std::optional<SubagentDefinition> subagent_find_agent(
-    const std::vector<SubagentDefinition>& defs,
-    const std::string& name_or_alias);
+std::optional<SubagentDefinition> subagent_find_agent(const std::vector<SubagentDefinition>& defs,
+                                                      const std::string& name_or_alias);
 
 std::vector<RegisteredTool> subagent_create_tools(AgentContext& parent);
 std::vector<SubagentRunSummary> subagent_list_runs(const std::shared_ptr<SubagentManager>& mgr);
