@@ -4,8 +4,11 @@
 #include "core/types.hpp"
 
 #include <atomic>
+#include <functional>
 #include <string>
 #include <vector>
+
+struct CompletionRequest;
 
 struct CompactionSettings {
   bool enabled = true;
@@ -31,10 +34,13 @@ std::int64_t estimate_session_context_tokens(const SessionState& session);
 bool should_compact(std::int64_t context_tokens, int context_window, const CompactionSettings& settings = {});
 std::string serialize_conversation(const std::vector<AgentMessage>& messages);
 
+using CompactionCompletionFn = std::function<AgentMessage(const CompletionRequest&)>;
+
 std::pair<SessionState, CompactionResult> compact_session(
     SessionState session,
     const Model& model,
     const std::string& api_key,
     const std::string& custom_instructions = "",
     const CompactionSettings& settings = {},
-    std::atomic<bool>* cancel_flag = nullptr);
+    std::atomic<bool>* cancel_flag = nullptr,
+    CompactionCompletionFn completion_fn = {});

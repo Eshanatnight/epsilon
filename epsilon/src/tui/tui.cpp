@@ -522,10 +522,22 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           transcript.push_back(std::move(ti));
         }
       } else if (type == "compaction_start") {
-        status_notice = "Compacting context...";
+        status_notice = (ev.value("reason", "") == "threshold")
+                            ? "Auto-compacting context..."
+                            : "Compacting context...";
       } else if (type == "compaction_end") {
         status_notice.clear();
-        if (ev.contains("result")) transcript.push_back({"system", "Compacted", "Context compacted successfully.", "", "", "", "", false, false, false, 0, -1, std::nullopt});
+        if (ev.contains("result")) {
+          const auto& r = ev["result"];
+          std::string msg = "Context compacted successfully.";
+          if (r.contains("tokensBefore") && r.contains("estimatedTokensAfter")) {
+            msg = "Compacted (" + std::to_string(r["tokensBefore"].get<std::int64_t>()) + " -> " +
+                  std::to_string(r["estimatedTokensAfter"].get<std::int64_t>()) + " est. tokens)";
+          }
+          transcript.push_back({"system", "Compacted", msg, "", "", "", "", false, false, false, 0, -1, std::nullopt});
+        } else if (ev.contains("errorMessage")) {
+          transcript.push_back({"system", "Error", "Compaction failed: " + ev["errorMessage"].get<std::string>(), "", "", "", "", true, false, false, 0, -1, std::nullopt});
+        }
       }
     }
     screen.PostEvent(ftxui::Event::Custom);
@@ -615,10 +627,15 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       return false;
     }
     if (cmd == "/compact") {
-      add_system_msg("Compacting context...");
-      const auto res = agent_compact(agent, arg);
-      if (res.success) add_system_msg("Compacted (" + std::to_string(res.tokens_before) + " -> " + std::to_string(res.estimated_tokens_after) + " est. tokens)");
-      else add_system_msg("Compaction failed: " + res.error, true);
+      if (agent.streaming.load() || agent.compacting.load()) {
+        add_system_msg("Agent is busy.", true);
+        return false;
+      }
+      if (agent_thread.joinable()) agent_thread.join();
+      agent_thread = std::thread([&agent, arg, &screen]() {
+        agent_compact(agent, arg);
+        screen.PostEvent(ftxui::Event::Custom);
+      });
       return false;
     }
     if (cmd == "/login") {
@@ -1395,7 +1412,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         theme,
         agent.thinking_level,
         is_bash_mode,
-        agent.streaming.load(),
+        agent.streaming.load() || agent.compacting.load(),
         spinner_frame.load(),
         status_notice,
         hidden_editor_lines
@@ -1663,7 +1680,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         ac_dismissed = true;
         return true;
       }
-      if (agent.streaming.load()) {
+      if (agent.streaming.load() || agent.compacting.load()) {
         agent_abort(agent);
         const auto [st, fu] = agent_clear_queue(agent);
         std::string restored;

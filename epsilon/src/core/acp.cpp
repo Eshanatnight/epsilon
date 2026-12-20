@@ -496,6 +496,16 @@ void acp_stop(AcpState& st) {
   st.read_buf.clear();
 }
 
+void acp_reset_session(AcpState& st) {
+  if (st.active_turn) {
+    if (st.mcp_bridge) st.mcp_bridge->reject_all("ACP session reset");
+    if (st.active_turn->worker.joinable()) st.active_turn->worker.join();
+    st.active_turn.reset();
+  }
+  st.session_id.clear();
+  st.synced_user_turns = 0;
+}
+
 static void append_config_select_options(const nlohmann::json& options, std::vector<AcpModelInfo>& out) {
   if (!options.is_array()) return;
   for (const auto& entry : options) {
@@ -1020,20 +1030,30 @@ static bool is_internal_epsilon_mcp_tool_call(const nlohmann::json& upd, const s
 
 static std::string build_prior_context_handoff(const std::vector<AgentMessage>& messages, size_t last_user_idx) {
   std::vector<std::string> lines;
-  size_t budget = 12000;
+  size_t budget = 16000;
   for (size_t idx = last_user_idx; idx > 0; --idx) {
     const auto& m = messages[idx - 1];
-    if (m.role != "user" && m.role != "assistant") continue;
     std::string text;
-    for (const auto& b : m.content) {
-      if (b.type == "text" && !b.text.empty()) {
-        if (!text.empty()) text.push_back('\n');
-        text += b.text;
+    const char* prefix = nullptr;
+    size_t max_entry_chars = 1500;
+    if (m.role == "compactionSummary" || m.role == "branchSummary") {
+      text = m.summary;
+      prefix = "[Summary]: ";
+      max_entry_chars = 6000;
+    } else if (m.role == "user" || m.role == "assistant") {
+      for (const auto& b : m.content) {
+        if (b.type == "text" && !b.text.empty()) {
+          if (!text.empty()) text.push_back('\n');
+          text += b.text;
+        }
       }
+      prefix = (m.role == "user") ? "[User]: " : "[Assistant]: ";
+    } else {
+      continue;
     }
     if (text.empty()) continue;
-    if (text.size() > 1500) text = text.substr(0, 1500) + "...";
-    const std::string entry = std::string(m.role == "user" ? "[User]: " : "[Assistant]: ") + text;
+    if (text.size() > max_entry_chars) text = text.substr(0, max_entry_chars) + "...";
+    const std::string entry = std::string(prefix) + text;
     if (entry.size() + 2 > budget && !lines.empty()) break;
     lines.push_back(entry);
     budget = (entry.size() + 2 <= budget) ? (budget - entry.size() - 2) : 0;
@@ -1132,7 +1152,7 @@ AgentMessage stream_acp_completion(
           user_text += b.text;
         }
       }
-      if (user_turn_count > 1 && st.synced_user_turns == 0) {
+      if (last_user_idx > 0 && last_user_idx < req.messages.size() && st.synced_user_turns == 0) {
         const std::string handoff = build_prior_context_handoff(req.messages, last_user_idx);
         if (!handoff.empty()) {
           user_text = user_text.empty() ? handoff : (handoff + "\n\n" + user_text);

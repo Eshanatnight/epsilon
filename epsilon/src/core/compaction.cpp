@@ -132,7 +132,8 @@ std::pair<SessionState, CompactionResult> compact_session(
     const std::string& api_key,
     const std::string& custom_instructions,
     const CompactionSettings& settings,
-    std::atomic<bool>* cancel_flag) {
+    std::atomic<bool>* cancel_flag,
+    CompactionCompletionFn completion_fn) {
   CompactionResult res;
   res.tokens_before = estimate_session_context_tokens(session);
 
@@ -200,7 +201,7 @@ std::pair<SessionState, CompactionResult> compact_session(
   req.thinking_level = ThinkingLevel::Off;
   req.cancel_flag = cancel_flag;
 
-  const AgentMessage resp = stream_completion(req, {});
+  const AgentMessage resp = completion_fn ? completion_fn(req) : stream_completion(req, {});
   if (resp.stop_reason == "error" || resp.stop_reason == "aborted") {
     res.error = resp.error_message.value_or("Compaction summarization failed");
     return {std::move(session), res};

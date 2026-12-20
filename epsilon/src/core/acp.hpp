@@ -50,6 +50,7 @@ struct AcpState {
 bool acp_is_running(const AcpState& st);
 bool acp_start(AcpState& st);
 void acp_stop(AcpState& st);
+void acp_reset_session(AcpState& st);
 void acp_apply_config_options(AcpState& st, const nlohmann::json& config_options);
 void acp_apply_session_models(AcpState& st, const nlohmann::json& session_result);
 std::vector<Model> acp_catalog_models(const AcpState& st);

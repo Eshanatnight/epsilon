@@ -295,6 +295,11 @@ TEST_CASE("TUI pure renderers match epsilon layout") {
         80, 4);
     CHECK(ed_working.find("⠋ Working... (esc to interrupt)") != std::string::npos);
 
+    const std::string ed_compacting = render_element_to_string(
+        render_editor_box(ftxui::text("hello"), dark, ThinkingLevel::High, false, true, 1, "Auto-compacting context..."),
+        80, 4);
+    CHECK(ed_compacting.find("⠙ Auto-compacting context... (esc to interrupt)") != std::string::npos);
+
     FooterView fv;
     fv.cwd = "/tmp/demo";
     fv.git_branch = "main";
@@ -2342,6 +2347,162 @@ for raw in sys.stdin:
   CHECK(message_plain_text(msgs.back()).find("Codex done: Q: Use Codex ACP?") != std::string::npos);
 
   acp_stop(agent->acp);
+}
+
+TEST_CASE("ACP compaction: auto-compaction and manual compaction") {
+  TempDir tmp;
+  const auto script_path = tmp.path / "mock_acp_compact.py";
+  const auto log_path = tmp.path / "acp_calls.jsonl";
+  {
+    std::ofstream ofs(script_path);
+    ofs << R"PY(import json, sys
+
+log_path = sys.argv[1]
+session_counter = 0
+
+def write_msg(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def log_event(obj):
+    with open(log_path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(obj) + "\n")
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    mid = msg.get("id")
+    method = msg.get("method", "")
+    params = msg.get("params", {})
+    if method == "initialize":
+        write_msg({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "mock-acp", "version": "1.0"}}})
+    elif method == "session/new":
+        session_counter += 1
+        sid = f"sess-{session_counter}"
+        log_event({"method": "session/new", "sessionId": sid})
+        write_msg({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid}})
+    elif method == "session/prompt":
+        sid = params.get("sessionId", "")
+        blocks = params.get("prompt", [])
+        text = "\n".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+        log_event({"method": "session/prompt", "sessionId": sid, "text": text})
+        if "Summarize the following coding session conversation" in text:
+            reply = "## Goal\nCompacted ACP goal\n## Progress\n### Done\nStep 1"
+        else:
+            reply = f"ack {sid}"
+        write_msg({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}}},
+        })
+        write_msg({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+)PY";
+  }
+
+  auto make_acp_agent = [&]() {
+    AgentConfig cfg;
+    cfg.agent_dir = tmp.path / "agent";
+    cfg.cwd = tmp.path.string();
+    cfg.use_acp = true;
+    cfg.auto_compaction = true;
+    cfg.acp_command = "python3";
+    cfg.acp_args = {script_path.string(), log_path.string()};
+    auto agent = agent_create(
+        std::move(cfg),
+        auth_load(tmp.path / "agent"),
+        models_load(tmp.path / "agent"),
+        session_create(tmp.path / "agent", tmp.path.string(), std::nullopt, false),
+        mcp_load(tmp.path / "agent", tmp.path.string(), false),
+        ext_load(tmp.path / "agent", tmp.path.string(), {.trust_project = false}));
+    agent->model.context_window = 20000;
+    return agent;
+  };
+
+  auto seed_large_history = [](AgentContext& agent) {
+    for (int i = 0; i < 6; ++i) {
+      AgentMessage um;
+      um.role = "user";
+      um.content.push_back({.type = "text", .text = std::string(2000, 'u')});
+      agent.session = session_append_message(std::move(agent.session), um);
+      AgentMessage am;
+      am.role = "assistant";
+      am.api = "acp";
+      am.provider = "acp";
+      am.model = "agy";
+      am.stop_reason = "stop";
+      am.content.push_back({.type = "text", .text = std::string(2000, 'a')});
+      agent.session = session_append_message(std::move(agent.session), am);
+    }
+  };
+
+  SUBCASE("auto-compaction triggers on threshold and hands off summary to fresh ACP session") {
+    auto agent = make_acp_agent();
+    seed_large_history(*agent);
+
+    bool saw_start = false;
+    bool saw_end = false;
+    std::string end_summary;
+    std::string end_error;
+    agent_add_listener(*agent, [&](const nlohmann::json& ev) {
+      if (ev.value("type", "") == "compaction_start" && ev.value("reason", "") == "threshold") {
+        saw_start = true;
+      } else if (ev.value("type", "") == "compaction_end" && ev.value("reason", "") == "threshold") {
+        saw_end = true;
+        if (ev.contains("result")) end_summary = ev["result"].value("summary", "");
+        end_error = ev.value("errorMessage", "");
+      }
+    });
+
+    agent_prompt(*agent, "continue work");
+    CHECK(saw_start);
+    CHECK(saw_end);
+    CHECK(end_error.empty());
+    CHECK(end_summary.find("Compacted ACP goal") != std::string::npos);
+
+    bool has_compaction_entry = false;
+    for (const auto& e : agent->session.entries) {
+      if (e.type == "compaction") has_compaction_entry = true;
+    }
+    CHECK(has_compaction_entry);
+
+    std::vector<nlohmann::json> events;
+    {
+      std::ifstream ifs(log_path);
+      std::string line;
+      while (std::getline(ifs, line)) {
+        if (!line.empty()) events.push_back(nlohmann::json::parse(line));
+      }
+    }
+    std::vector<nlohmann::json> prompts;
+    for (const auto& ev : events) {
+      if (ev.value("method", "") == "session/prompt") prompts.push_back(ev);
+    }
+    REQUIRE(prompts.size() == 2);
+    CHECK(prompts[0].value("sessionId", "") != prompts[1].value("sessionId", ""));
+    CHECK(prompts[0].value("text", "").find("Summarize the following coding session conversation") != std::string::npos);
+    const std::string followup_text = prompts[1].value("text", "");
+    CHECK(followup_text.find("<epsilon_conversation_context>") != std::string::npos);
+    CHECK(followup_text.find("[Summary]: ## Goal\nCompacted ACP goal") != std::string::npos);
+    CHECK(followup_text.find("continue work") != std::string::npos);
+
+    acp_stop(agent->acp);
+  }
+
+  SUBCASE("manual compaction via agent_compact works in ACP mode") {
+    auto agent = make_acp_agent();
+    seed_large_history(*agent);
+
+    const CompactionResult res = agent_compact(*agent, "focus on tests");
+    CHECK(res.error.empty());
+    CHECK(res.success);
+    CHECK(res.summary.find("Compacted ACP goal") != std::string::npos);
+    CHECK(agent->acp.session_id.empty());
+    CHECK(agent->acp.synced_user_turns == 0);
+
+    acp_stop(agent->acp);
+  }
 }
 
 TEST_CASE("Subagents: discovery, async delegation, truncation, artifacts, and session sharing") {

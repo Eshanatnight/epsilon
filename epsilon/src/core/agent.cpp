@@ -560,8 +560,23 @@ void agent_wait_idle(const AgentContext& ctx) {
   }
 }
 
+namespace {
+
+CompactionCompletionFn make_compaction_completion_fn(AgentContext& ctx) {
+  return [&ctx](const CompletionRequest& req) -> AgentMessage {
+    if (req.model.api != "acp") return stream_completion(req, {});
+    acp_reset_session(ctx.acp);
+    AgentMessage resp = stream_acp_completion(ctx.acp, req, {});
+    acp_reset_session(ctx.acp);
+    return resp;
+  };
+}
+
+}  // namespace
+
 CompactionResult agent_compact(AgentContext& ctx, const std::string& custom_instructions) {
   ctx.compacting.store(true);
+  ctx.cancel_flag.store(false);
   agent_emit_event(ctx, {{"type", "compaction_start"}, {"reason", "manual"}});
 
   Model m;
@@ -574,7 +589,8 @@ CompactionResult agent_compact(AgentContext& ctx, const std::string& custom_inst
     sess = ctx.session;
   }
 
-  auto [next_sess, res] = compact_session(std::move(sess), m, key, custom_instructions, {}, &ctx.cancel_flag);
+  auto [next_sess, res] = compact_session(
+      std::move(sess), m, key, custom_instructions, {}, &ctx.cancel_flag, make_compaction_completion_fn(ctx));
   {
     std::lock_guard<std::mutex> lock(ctx.state_mutex);
     ctx.session = std::move(next_sess);
@@ -658,15 +674,17 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
       std::lock_guard<std::mutex> lock(ctx.state_mutex);
       current_context_tokens = estimate_session_context_tokens(ctx.session);
     }
-    if (ctx.config.auto_compaction && cur_model.api != "acp" &&
+    if (ctx.config.auto_compaction && (cur_model.api != "acp" || !ctx.acp.active_turn) &&
         should_compact(current_context_tokens, cur_model.context_window)) {
       agent_emit_event(ctx, {{"type", "compaction_start"}, {"reason", "threshold"}});
       SessionState sess_copy;
       { std::lock_guard<std::mutex> lock(ctx.state_mutex); sess_copy = ctx.session; }
-      auto [next_sess, cres] = compact_session(std::move(sess_copy), cur_model, api_key, "", {}, &ctx.cancel_flag);
+      auto [next_sess, cres] = compact_session(
+          std::move(sess_copy), cur_model, api_key, "", {}, &ctx.cancel_flag, make_compaction_completion_fn(ctx));
       { std::lock_guard<std::mutex> lock(ctx.state_mutex); ctx.session = std::move(next_sess); sctx = session_build_context(ctx.session); }
       nlohmann::json cev = {{"type", "compaction_end"}, {"reason", "threshold"}, {"aborted", ctx.cancel_flag.load()}, {"willRetry", false}};
       if (cres.success) cev["result"] = {{"summary", cres.summary}, {"firstKeptEntryId", cres.first_kept_entry_id}, {"tokensBefore", cres.tokens_before}, {"estimatedTokensAfter", cres.estimated_tokens_after}};
+      else if (!cres.error.empty()) cev["errorMessage"] = cres.error;
       agent_emit_event(ctx, cev);
     }
 
