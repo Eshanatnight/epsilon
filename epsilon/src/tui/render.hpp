@@ -115,6 +115,11 @@ struct PickerView {
 };
 
 double compute_latest_cache_hit_rate(const std::vector<AgentMessage>& messages);
+float step_prompt_scroll_ratio(
+    const std::vector<TranscriptItem>& items,
+    float current_ratio,
+    int direction);
+ftxui::Element render_scrollbar(float scroll_ratio, int total_items, const Theme& theme);
 ftxui::Element render_footer(const FooterView& view, const Theme& theme);
 ftxui::Element render_inline_autocomplete(
     const std::vector<PickerItem>& items,

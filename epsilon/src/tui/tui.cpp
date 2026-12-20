@@ -105,6 +105,8 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   bool expand_tools = false;
   bool auto_follow = true;
   float scroll_ratio = 1.0f;
+  bool mouse_dragging = false;
+  int drag_start_y = -1;
   const std::string git_branch = detect_git_branch(agent.config.cwd);
   auto update_terminal_title = [&]() {
     const std::string label = agent.session.session_name.empty()
@@ -940,11 +942,13 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     }
 
     if (auto_follow) scroll_ratio = 1.0f;
-    auto transcript_view = ftxui::vbox(std::move(items_dom)) |
+    auto transcript_core = ftxui::vbox(std::move(items_dom)) |
                            ftxui::focusPositionRelative(0.0f, scroll_ratio) |
                            ftxui::yframe |
-                           ftxui::vscroll_indicator |
                            ftxui::flex;
+    auto transcript_view = (opts.mode == TuiMode::Fullscreen)
+        ? ftxui::hbox({std::move(transcript_core), render_scrollbar(scroll_ratio, static_cast<int>(transcript.size()), theme)}) | ftxui::flex
+        : std::move(transcript_core);
 
     const auto stats = session_get_stats(agent.session);
     const auto sctx = session_build_context(agent.session);
@@ -1152,6 +1156,36 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         if (scroll_ratio >= 0.99f) { scroll_ratio = 1.0f; auto_follow = true; }
         return true;
       }
+      if (ev.mouse().button == ftxui::Mouse::Left && ev.mouse().motion == ftxui::Mouse::Pressed) {
+        mouse_dragging = true;
+        drag_start_y = ev.mouse().y;
+        return false;
+      }
+      if (ev.mouse().button == ftxui::Mouse::Left && ev.mouse().motion == ftxui::Mouse::Released && mouse_dragging) {
+        mouse_dragging = false;
+        if (std::abs(ev.mouse().y - drag_start_y) >= 1) {
+          std::lock_guard<std::mutex> lock(ui_mutex);
+          if (!transcript.empty()) {
+            const int idx = std::clamp(static_cast<int>(std::round(scroll_ratio * static_cast<float>(transcript.size() - 1))), 0, static_cast<int>(transcript.size()) - 1);
+            if (!transcript[static_cast<size_t>(idx)].text.empty() && clipboard_copy_text(transcript[static_cast<size_t>(idx)].text)) {
+              status_notice = "Copied selection to clipboard";
+            }
+          }
+        }
+        return false;
+      }
+    }
+    if (ev == ftxui::Event::PageUp) {
+      std::lock_guard<std::mutex> lock(ui_mutex);
+      auto_follow = false;
+      scroll_ratio = step_prompt_scroll_ratio(transcript, scroll_ratio, -1);
+      return true;
+    }
+    if (ev == ftxui::Event::PageDown) {
+      std::lock_guard<std::mutex> lock(ui_mutex);
+      scroll_ratio = step_prompt_scroll_ratio(transcript, scroll_ratio, 1);
+      if (scroll_ratio >= 0.99f) { scroll_ratio = 1.0f; auto_follow = true; }
+      return true;
     }
 
     const std::string key_spec = ftxui_event_to_key_spec(ev);

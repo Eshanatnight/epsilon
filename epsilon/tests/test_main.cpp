@@ -1091,3 +1091,23 @@ TEST_CASE("Mermaid and LaTeX rendering in markdown") {
   CHECK(md_out.find("π r²") != std::string::npos);
   CHECK(md_out.find("[Input] ──▶ [Output]") != std::string::npos);
 }
+
+TEST_CASE("Fullscreen ScrollView prompt navigation and scrollbar rendering") {
+  std::vector<TranscriptItem> items = {
+      {.role = "user", .text = "first"},
+      {.role = "assistant", .text = "reply 1"},
+      {.role = "user", .text = "second"},
+      {.role = "assistant", .text = "reply 2"},
+  };
+  const float r1 = step_prompt_scroll_ratio(items, 1.0f, -1);
+  CHECK(r1 < 1.0f);
+  CHECK(r1 > 0.0f);
+  const float r0 = step_prompt_scroll_ratio(items, r1, -1);
+  CHECK(r0 == doctest::Approx(0.0f));
+  const float r2 = step_prompt_scroll_ratio(items, 0.0f, 1);
+  CHECK(r2 > 0.0f);
+
+  const std::string sb = render_element_to_string(render_scrollbar(0.5f, 10, theme_builtin_dark()), 2, 12);
+  CHECK(sb.find("┃") != std::string::npos);
+  CHECK(sb.find("│") != std::string::npos);
+}

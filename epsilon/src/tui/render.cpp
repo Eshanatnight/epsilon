@@ -1188,6 +1188,45 @@ ftxui::Element render_editor_box(
   });
 }
 
+float step_prompt_scroll_ratio(
+    const std::vector<TranscriptItem>& items,
+    float current_ratio,
+    int direction) {
+  if (items.empty()) return current_ratio;
+  std::vector<int> user_indices;
+  for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+    if (items[static_cast<size_t>(i)].role == "user") user_indices.push_back(i);
+  }
+  if (user_indices.empty()) {
+    return std::clamp(current_ratio + (direction > 0 ? 0.15f : -0.15f), 0.0f, 1.0f);
+  }
+  const int cur_idx = static_cast<int>(std::round(current_ratio * static_cast<float>(items.size() - 1)));
+  if (direction < 0) {
+    for (auto it = user_indices.rbegin(); it != user_indices.rend(); ++it) {
+      if (*it < cur_idx) return static_cast<float>(*it) / std::max(1, static_cast<int>(items.size()) - 1);
+    }
+    return 0.0f;
+  }
+  for (int idx : user_indices) {
+    if (idx > cur_idx) return static_cast<float>(idx) / std::max(1, static_cast<int>(items.size()) - 1);
+  }
+  return 1.0f;
+}
+
+ftxui::Element render_scrollbar(float scroll_ratio, int total_items, const Theme& theme) {
+  const auto track_col = to_ftxui_color(theme, "border");
+  const auto thumb_col = to_ftxui_color(theme, "accent");
+  if (total_items <= 1) return ftxui::text("│") | ftxui::color(track_col);
+  constexpr int kHeight = 12;
+  const int thumb_pos = std::clamp(static_cast<int>(std::round(scroll_ratio * (kHeight - 1))), 0, kHeight - 1);
+  ftxui::Elements cols;
+  for (int i = 0; i < kHeight; ++i) {
+    if (i == thumb_pos) cols.push_back(ftxui::text("┃") | ftxui::color(thumb_col));
+    else cols.push_back(ftxui::text("│") | ftxui::color(track_col));
+  }
+  return ftxui::vbox(std::move(cols));
+}
+
 double compute_latest_cache_hit_rate(const std::vector<AgentMessage>& messages) {
   for (auto it = messages.rbegin(); it != messages.rend(); ++it) {
     if (it->role != "assistant") continue;
