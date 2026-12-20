@@ -1799,6 +1799,239 @@ ftxui::Element render_selector_panel(const PickerView& view, ftxui::Element sear
   return ftxui::vbox(std::move(rows));
 }
 
+namespace {
+
+std::string single_line_preview(std::string_view text, std::size_t max_chars = 160) {
+  std::string out;
+  out.reserve(std::min(text.size(), max_chars + 4));
+  bool prev_space = true;
+  for (const unsigned char ch : text) {
+    if (ch == '\n' || ch == '\r' || ch == '\t' || ch == ' ') {
+      if (!prev_space && !out.empty()) {
+        out.push_back(' ');
+        prev_space = true;
+      }
+      continue;
+    }
+    if (out.size() >= max_chars) {
+      out += "...";
+      break;
+    }
+    out.push_back(static_cast<char>(ch));
+    prev_space = false;
+  }
+  while (!out.empty() && out.back() == ' ') out.pop_back();
+  return out;
+}
+
+std::string format_tool_call_summary(const std::string& name, const nlohmann::json& args, const std::string& cwd) {
+  if (!args.is_object()) return name;
+  if (name == "bash") {
+    return name + ": " + single_line_preview(args.value("command", ""), 72);
+  }
+  if (name == "read" || name == "edit" || name == "write") {
+    const std::string raw_p = args.value("path", args.value("file_path", ""));
+    std::string arg = shorten_path_for_tool(raw_p, cwd);
+    if (name == "read") {
+      const std::int64_t off = args.value("offset", std::int64_t{0});
+      const std::int64_t lim = args.value("limit", std::int64_t{0});
+      if (off > 0 && lim > 0) arg += ":" + std::to_string(off) + "-" + std::to_string(off + lim - 1);
+      else if (off > 0) arg += ":" + std::to_string(off);
+    }
+    return name + ": " + arg;
+  }
+  if (args.contains("pattern") && args["pattern"].is_string()) {
+    return name + ": " + single_line_preview(args["pattern"].get<std::string>(), 60);
+  }
+  if (args.contains("command") && args["command"].is_string()) {
+    return name + ": " + single_line_preview(args["command"].get<std::string>(), 60);
+  }
+  return name;
+}
+
+} // namespace
+
+std::vector<SessionTreeRow> build_session_tree_rows(const SessionState& session, const std::string& filter_mode,
+                                                    const std::string& cwd) {
+  const auto entries = session_filter_tree_entries(session, filter_mode);
+  const auto labels = session_entry_labels(session);
+  std::vector<SessionTreeRow> rows;
+
+  for (const auto& e : entries) {
+    const std::string lbl = labels.contains(e.id) ? labels.at(e.id) : "";
+    const bool is_cur = (session.leaf_id && *session.leaf_id == e.id);
+
+    if (e.type == "message" && e.message) {
+      const auto& m = *e.message;
+      if (m.role == "toolResult") {
+        if (filter_mode == "all") {
+          const std::string txt = tool_result_plain_text({m.content, m.details, m.is_error});
+          rows.push_back(SessionTreeRow{
+              .entry_id = e.id,
+              .role = "tool",
+              .summary = "[" + m.tool_name + " result: " + single_line_preview(txt, 80) + "]",
+              .label = lbl,
+              .copy_text = txt,
+              .timestamp = e.timestamp,
+              .is_current = is_cur,
+          });
+        }
+        continue;
+      }
+      if (m.role == "user") {
+        const std::string full = message_plain_text(m);
+        rows.push_back(SessionTreeRow{
+            .entry_id = e.id,
+            .role = "user",
+            .summary = single_line_preview(full),
+            .label = lbl,
+            .copy_text = full,
+            .timestamp = e.timestamp,
+            .is_current = is_cur,
+        });
+        continue;
+      }
+      if (m.role == "assistant") {
+        const std::string full = message_plain_text(m);
+        if (!full.empty()) {
+          rows.push_back(SessionTreeRow{
+              .entry_id = e.id,
+              .role = "assistant",
+              .summary = single_line_preview(full),
+              .label = lbl,
+              .copy_text = full,
+              .timestamp = e.timestamp,
+              .is_current = is_cur,
+          });
+        }
+        for (const auto& b : m.content) {
+          if (b.type == "toolCall") {
+            rows.push_back(SessionTreeRow{
+                .entry_id = e.id,
+                .role = "tool",
+                .summary = "[" + format_tool_call_summary(b.name, b.arguments, cwd) + "]",
+                .label = full.empty() ? lbl : "",
+                .copy_text = b.arguments.dump(2),
+                .timestamp = e.timestamp,
+                .is_current = is_cur && full.empty(),
+            });
+          }
+        }
+        continue;
+      }
+    }
+
+    if (e.type == "compaction") {
+      rows.push_back(SessionTreeRow{
+          .entry_id = e.id,
+          .role = "compaction",
+          .summary = "[compaction: " + format_tokens_compact(e.tokens_before) + " tokens]",
+          .label = lbl,
+          .copy_text = e.summary,
+          .timestamp = e.timestamp,
+          .is_current = is_cur,
+      });
+      continue;
+    }
+
+    std::string detail = e.summary.empty() ? e.id : single_line_preview(e.summary, 100);
+    rows.push_back(SessionTreeRow{
+        .entry_id = e.id,
+        .role = "system",
+        .summary = "[" + e.type + ": " + detail + "]",
+        .label = lbl,
+        .copy_text = e.summary.empty() ? e.id : e.summary,
+        .timestamp = e.timestamp,
+        .is_current = is_cur,
+    });
+  }
+  return rows;
+}
+
+ftxui::Element render_session_tree(const SessionTreeView& view, ftxui::Element search_el, ftxui::Element label_el,
+                                   const Theme& theme) {
+  const auto border_col = to_ftxui_color(theme, "border");
+  const auto accent_col = to_ftxui_color(theme, "accent");
+  const auto text_col = to_ftxui_color(theme, "text");
+  const auto muted_col = to_ftxui_color(theme, "muted");
+  const auto dim_col = to_ftxui_color(theme, "dim");
+  const auto success_col = to_ftxui_color(theme, "success");
+  const auto warn_col = to_ftxui_color(theme, "warning");
+  const auto sel_bg = to_ftxui_color(theme, "selectedBg");
+
+  ftxui::Elements header_rows;
+  header_rows.push_back(ftxui::separatorLight() | ftxui::color(border_col));
+  header_rows.push_back(ftxui::text(" Session Tree") | ftxui::bold | ftxui::color(text_col));
+  header_rows.push_back(
+      ftxui::text("↑/↓ move · ←/→ page · option+←/→ branch · ctrl+x copy · shift+l label · shift+t label time · "
+                  "filters ctrl+d/t/u/l/a") |
+      ftxui::color(dim_col));
+  const std::string filter_suffix =
+      (view.filter_mode == "default") ? "" : ("  [" + view.filter_mode + "]");
+  header_rows.push_back(ftxui::text("cycle ctrl+o/shift+ctrl+o" + filter_suffix) | ftxui::color(dim_col));
+  if (view.labeling) {
+    header_rows.push_back(ftxui::hbox({
+        ftxui::text("Label (Enter to save · Esc to cancel): ") | ftxui::color(accent_col),
+        std::move(label_el) | ftxui::flex,
+    }));
+  } else {
+    header_rows.push_back(ftxui::hbox({
+        ftxui::text("Type to search: ") | ftxui::color(dim_col),
+        std::move(search_el) | ftxui::flex,
+    }));
+  }
+  header_rows.push_back(ftxui::separatorLight() | ftxui::color(border_col));
+
+  ftxui::Elements tree_rows;
+  const int total = static_cast<int>(view.rows.size());
+  const int clamped = (total > 0) ? std::clamp(view.selected, 0, total - 1) : 0;
+
+  if (view.rows.empty()) {
+    tree_rows.push_back(ftxui::text("  No matching entries") | ftxui::color(muted_col));
+  } else {
+    for (int i = 0; i < total; ++i) {
+      const auto& row = view.rows[static_cast<std::size_t>(i)];
+      const bool is_sel = (i == clamped);
+
+      ftxui::Elements line;
+      line.push_back(ftxui::text(is_sel ? "› " : "  ") | ftxui::color(is_sel ? accent_col : dim_col));
+      line.push_back(ftxui::text(std::string(static_cast<std::size_t>(row.depth) * 2, ' ') + "• ") |
+                     ftxui::color(accent_col));
+      if (row.role == "user") {
+        line.push_back(ftxui::text("user: ") | ftxui::color(accent_col));
+        line.push_back(ftxui::text(row.summary) | ftxui::color(text_col));
+      } else if (row.role == "assistant") {
+        line.push_back(ftxui::text("assistant: ") | ftxui::color(success_col));
+        line.push_back(ftxui::text(row.summary) | ftxui::color(text_col));
+      } else if (row.role == "compaction") {
+        line.push_back(ftxui::text(row.summary) | ftxui::color(accent_col));
+      } else {
+        line.push_back(ftxui::text(row.summary) | ftxui::color(muted_col));
+      }
+      if (!row.label.empty()) {
+        line.push_back(ftxui::text(" [" + row.label + "]") | ftxui::color(warn_col));
+      }
+      if (view.show_label_time && !row.timestamp.empty()) {
+        line.push_back(ftxui::text(" " + row.timestamp) | ftxui::color(dim_col));
+      }
+      auto row_el = ftxui::hbox(std::move(line));
+      if (is_sel) {
+        row_el = std::move(row_el) | ftxui::bgcolor(sel_bg) | ftxui::focus;
+      }
+      tree_rows.push_back(std::move(row_el));
+    }
+  }
+
+  const std::string count_line =
+      total > 0 ? ("(" + std::to_string(clamped + 1) + "/" + std::to_string(total) + ")") : "(0/0)";
+
+  return ftxui::vbox({
+      ftxui::vbox(std::move(header_rows)),
+      ftxui::vbox(std::move(tree_rows)) | ftxui::yframe | ftxui::flex,
+      ftxui::text(count_line) | ftxui::color(dim_col),
+  });
+}
+
 ftxui::Element render_trust_selector(const std::string& cwd,
                                      const std::optional<ProjectTrustStoreEntry>& saved_decision, bool project_trusted,
                                      const std::vector<ProjectTrustOption>& options, int selected, const Theme& theme) {

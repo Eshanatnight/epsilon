@@ -3077,4 +3077,49 @@ TEST_CASE("Compaction message rendering and session transcript parsing") {
   std::filesystem::remove_all(tmp_dir);
 }
 
+TEST_CASE("Session tree row building and rendering") {
+  const auto tmp_dir = std::filesystem::temp_directory_path() / "epsilon-session-tree-render-test";
+  std::filesystem::remove_all(tmp_dir);
+  std::filesystem::create_directories(tmp_dir);
+  SessionState sess = session_create(tmp_dir / "agent", tmp_dir.string(), std::nullopt, true);
+
+  AgentMessage u1;
+  u1.role = "user";
+  u1.content.push_back({.type = "text", .text = "first prompt\nline 2"});
+  sess = session_append_message(sess, u1);
+  const std::string u1_id = sess.leaf_id.value_or("");
+
+  AgentMessage a1;
+  a1.role = "assistant";
+  a1.content.push_back({.type = "text", .text = "checking files"});
+  a1.content.push_back({.type = "toolCall", .id = "tc1", .name = "bash", .arguments = {{"command", "ls -la"}}});
+  sess = session_append_message(sess, a1);
+  sess = session_append_label(sess, u1_id, std::string("important"));
+
+  const auto rows = build_session_tree_rows(sess, "default", tmp_dir.string());
+  REQUIRE(rows.size() == 3);
+  CHECK(rows[0].role == "user");
+  CHECK(rows[0].summary == "first prompt line 2");
+  CHECK(rows[0].label == "important");
+  CHECK(rows[1].role == "assistant");
+  CHECK(rows[1].summary == "checking files");
+  CHECK(rows[2].role == "tool");
+  CHECK(rows[2].summary == "[bash: ls -la]");
+
+  SessionTreeView tv;
+  tv.rows = rows;
+  tv.selected = 1;
+  tv.filter_mode = "default";
+  const Theme dark = theme_builtin_dark();
+  const std::string out =
+      render_element_to_string(render_session_tree(tv, ftxui::text(""), ftxui::text(""), dark), 100, 14);
+  CHECK(out.find("Session Tree") != std::string::npos);
+  CHECK(out.find("Type to search:") != std::string::npos);
+  CHECK(out.find("user: first prompt line 2 [important]") != std::string::npos);
+  CHECK(out.find("assistant: checking files") != std::string::npos);
+  CHECK(out.find("[bash: ls -la]") != std::string::npos);
+  CHECK(out.find("(2/3)") != std::string::npos);
+  std::filesystem::remove_all(tmp_dir);
+}
+
 

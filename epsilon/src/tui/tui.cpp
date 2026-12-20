@@ -326,6 +326,17 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   std::optional<ProjectTrustStoreEntry> trust_saved_decision;
   int trust_selected = 0;
 
+  // Fullscreen Session Tree state
+  bool tree_active = false;
+  std::string tree_query;
+  std::string tree_label_text;
+  int tree_filter_idx = 0;
+  int tree_selected = 0;
+  bool tree_show_label_time = false;
+  bool tree_labeling = false;
+  std::vector<SessionTreeRow> tree_all_rows;
+  std::vector<SessionTreeRow> tree_filtered_rows;
+
   auto filter_picker_items = [&]() {
     const std::string q = to_lower_str(trim_str(picker_query));
     picker_filtered_items.clear();
@@ -626,66 +637,64 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     launch_prompt(opts.initial_prompt, opts.initial_images);
   }
 
+  static constexpr const char* TREE_FILTERS[] = {"default", "no-tools", "user-only", "labeled-only", "all"};
+
+  auto filter_tree_rows = [&]() {
+    const std::string q = to_lower_str(trim_str(tree_query));
+    tree_filtered_rows.clear();
+    for (const auto& row : tree_all_rows) {
+      if (q.empty()) {
+        tree_filtered_rows.push_back(row);
+        continue;
+      }
+      const std::string hay = to_lower_str(row.role + " " + row.summary + " " + row.label + " " + row.entry_id);
+      if (hay.find(q) != std::string::npos) tree_filtered_rows.push_back(row);
+    }
+    if (tree_filtered_rows.empty()) {
+      tree_selected = 0;
+    } else {
+      tree_selected = std::clamp(tree_selected, 0, static_cast<int>(tree_filtered_rows.size()) - 1);
+    }
+  };
+
+  auto rebuild_tree_rows = [&](bool select_last_or_current) {
+    SessionState sess_copy;
+    {
+      std::lock_guard<std::mutex> lock(agent.state_mutex);
+      sess_copy = agent.session;
+    }
+    tree_all_rows = build_session_tree_rows(sess_copy, TREE_FILTERS[tree_filter_idx], agent.config.cwd);
+    filter_tree_rows();
+    if (select_last_or_current && !tree_filtered_rows.empty()) {
+      int found = static_cast<int>(tree_filtered_rows.size()) - 1;
+      for (int i = 0; i < static_cast<int>(tree_filtered_rows.size()); ++i) {
+        if (tree_filtered_rows[static_cast<std::size_t>(i)].is_current) {
+          found = i;
+          break;
+        }
+      }
+      tree_selected = found;
+    }
+  };
+
   auto open_tree_picker = [&](const std::string& filter_arg) {
-    static const char* tree_filters[] = {"default", "no-tools", "user-only", "labeled-only", "all"};
-    auto filter_idx_ptr = std::make_shared<int>(0);
     const std::string& target_filter = filter_arg.empty() ? agent.config.settings.tree_filter_mode : filter_arg;
+    tree_filter_idx = 0;
     for (int i = 0; i < 5; ++i) {
-      if (target_filter == tree_filters[i]) {
-        *filter_idx_ptr = i;
+      if (target_filter == TREE_FILTERS[i]) {
+        tree_filter_idx = i;
         break;
       }
     }
-    auto build_tree_items = [&](const std::string& fmode) {
-      const auto entries = session_filter_tree_entries(agent.session, fmode);
-      const auto labels = session_entry_labels(agent.session);
-      std::vector<PickerItem> items;
-      for (const auto& e : entries) {
-        std::string sec;
-        if (e.message) sec = e.message->role + ": " + message_plain_text(*e.message).substr(0, 44);
-        std::string badge;
-        if (auto lit = labels.find(e.id); lit != labels.end()) badge = "[" + lit->second + "]";
-        items.push_back(PickerItem{
-            .value = e.id,
-            .primary = e.id + " [" + e.type + "]",
-            .secondary = sec,
-            .badge = badge,
-            .is_current = (agent.session.leaf_id && *agent.session.leaf_id == e.id),
-        });
-      }
-      return items;
-    };
-    auto items = build_tree_items(tree_filters[*filter_idx_ptr]);
-    if (items.empty()) {
-      add_system_msg("Session tree is empty for filter: " + std::string(tree_filters[*filter_idx_ptr]));
+    tree_query.clear();
+    tree_label_text.clear();
+    tree_labeling = false;
+    rebuild_tree_rows(true);
+    if (tree_all_rows.empty()) {
+      add_system_msg("Session tree is empty for filter: " + std::string(TREE_FILTERS[tree_filter_idx]));
       return;
     }
-    open_picker(
-        "Navigate Session Tree",
-        std::string("Filter: ") + tree_filters[*filter_idx_ptr] + " · Tab to cycle filter · Enter to branch",
-        std::move(items),
-        [&](const std::string& eid) {
-          bool ok = false;
-          {
-            std::lock_guard<std::mutex> lock(agent.state_mutex);
-            auto [next_sess, branched] = session_branch_to(std::move(agent.session), eid);
-            agent.session = std::move(next_sess);
-            ok = branched;
-          }
-          if (ok) {
-            if (agent.config.use_acp) acp_reset_session(agent.acp);
-            refresh_transcript_from_session();
-            add_system_msg("Branched to entry " + eid);
-          }
-        },
-        true, 0, false,
-        [&, filter_idx_ptr, build_tree_items]() {
-          *filter_idx_ptr = (*filter_idx_ptr + 1) % 5;
-          const std::string fm = tree_filters[*filter_idx_ptr];
-          picker_hint = "Filter: " + fm + " · Tab to cycle filter · Enter to branch";
-          picker_all_items = build_tree_items(fm);
-          filter_picker_items();
-        });
+    tree_active = true;
   };
 
   auto handle_slash_command = [&](const std::string& input) -> bool {
@@ -1324,6 +1333,8 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     return state.element;
   };
   auto picker_search_input = ftxui::Input(&picker_query, "Search...", search_opt);
+  auto tree_search_input = ftxui::Input(&tree_query, "", search_opt);
+  auto tree_label_input = ftxui::Input(&tree_label_text, "", search_opt);
 
   ftxui::InputOption login_opt;
   login_opt.multiline = false;
@@ -1401,7 +1412,8 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     return {{"cancelled", cancelled}, {"answers", ask_answers}};
   };
 
-  auto root_container = ftxui::Container::Vertical({editor_input, picker_search_input, login_key_input, ask_input});
+  auto root_container = ftxui::Container::Vertical(
+      {editor_input, picker_search_input, tree_search_input, tree_label_input, login_key_input, ask_input});
 
   auto renderer = ftxui::Renderer(root_container, [&] {
     disable_tty_signal_flags();
@@ -1497,6 +1509,16 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       auto trust_el = render_trust_selector(agent.config.cwd, trust_saved_decision, agent.config.project_trusted,
                                             trust_options, trust_selected, theme);
       return ftxui::vbox({transcript_view, trust_el, footer});
+    }
+
+    if (tree_active) {
+      SessionTreeView tv;
+      tv.rows = tree_filtered_rows;
+      tv.selected = tree_selected;
+      tv.filter_mode = TREE_FILTERS[tree_filter_idx];
+      tv.show_label_time = tree_show_label_time;
+      tv.labeling = tree_labeling;
+      return render_session_tree(tv, tree_search_input->Render(), tree_label_input->Render(), theme);
     }
 
     if (picker_active) {
@@ -1714,6 +1736,134 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         return true;
       }
       return true;
+    }
+
+    if (tree_active) {
+      if (tree_labeling) {
+        if (ev == ftxui::Event::Escape) {
+          tree_labeling = false;
+          tree_label_text.clear();
+          return true;
+        }
+        if (ev == ftxui::Event::Return) {
+          if (!tree_filtered_rows.empty()) {
+            const int idx = std::clamp(tree_selected, 0, static_cast<int>(tree_filtered_rows.size()) - 1);
+            const std::string tid = tree_filtered_rows[static_cast<std::size_t>(idx)].entry_id;
+            const std::string lbl = trim_str(tree_label_text);
+            {
+              std::lock_guard<std::mutex> lock(agent.state_mutex);
+              agent.session = session_append_label(std::move(agent.session), tid,
+                                                   lbl.empty() ? std::nullopt : std::optional<std::string>(lbl));
+            }
+            rebuild_tree_rows(false);
+          }
+          tree_labeling = false;
+          tree_label_text.clear();
+          return true;
+        }
+        return dispatch_input_event(tree_label_input, ev, agent.ext.keybindings);
+      }
+
+      if (ev == ftxui::Event::Escape) {
+        tree_active = false;
+        return true;
+      }
+      if (ev == ftxui::Event::ArrowUp) {
+        if (!tree_filtered_rows.empty()) {
+          tree_selected = (tree_selected > 0) ? (tree_selected - 1) : (static_cast<int>(tree_filtered_rows.size()) - 1);
+        }
+        return true;
+      }
+      if (ev == ftxui::Event::ArrowDown) {
+        if (!tree_filtered_rows.empty()) {
+          tree_selected = (tree_selected + 1) % static_cast<int>(tree_filtered_rows.size());
+        }
+        return true;
+      }
+      constexpr int TREE_PAGE_STEP = 15;
+      if (ev == ftxui::Event::ArrowLeft || ev == ftxui::Event::PageUp) {
+        if (!tree_filtered_rows.empty()) tree_selected = std::max(0, tree_selected - TREE_PAGE_STEP);
+        return true;
+      }
+      if (ev == ftxui::Event::ArrowRight || ev == ftxui::Event::PageDown) {
+        if (!tree_filtered_rows.empty()) {
+          tree_selected = std::min(static_cast<int>(tree_filtered_rows.size()) - 1, tree_selected + TREE_PAGE_STEP);
+        }
+        return true;
+      }
+      if (ev == ftxui::Event::Home) {
+        tree_selected = 0;
+        return true;
+      }
+      if (ev == ftxui::Event::End) {
+        if (!tree_filtered_rows.empty()) tree_selected = static_cast<int>(tree_filtered_rows.size()) - 1;
+        return true;
+      }
+
+      const std::string tkey = ftxui_event_to_key_spec(ev);
+      if (ev == ftxui::Event::Return || tkey == "alt+left" || tkey == "alt+right") {
+        if (!tree_filtered_rows.empty()) {
+          const int idx = std::clamp(tree_selected, 0, static_cast<int>(tree_filtered_rows.size()) - 1);
+          const std::string eid = tree_filtered_rows[static_cast<std::size_t>(idx)].entry_id;
+          tree_active = false;
+          bool ok = false;
+          {
+            std::lock_guard<std::mutex> lock(agent.state_mutex);
+            auto [next_sess, branched] = session_branch_to(std::move(agent.session), eid);
+            agent.session = std::move(next_sess);
+            ok = branched;
+          }
+          if (ok) {
+            if (agent.config.use_acp) acp_reset_session(agent.acp);
+            refresh_transcript_from_session();
+            add_system_msg("Branched to entry " + eid);
+          }
+        }
+        return true;
+      }
+      if (tkey == "ctrl+x") {
+        if (!tree_filtered_rows.empty()) {
+          const int idx = std::clamp(tree_selected, 0, static_cast<int>(tree_filtered_rows.size()) - 1);
+          const std::string& txt = tree_filtered_rows[static_cast<std::size_t>(idx)].copy_text;
+          if (!txt.empty() && clipboard_copy_text(txt)) {
+            toast_notice = "Copied tree entry to clipboard";
+            toast_until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+          }
+        }
+        return true;
+      }
+      if (ev.is_character() && ev.character() == "L") {
+        if (!tree_filtered_rows.empty()) {
+          const int idx = std::clamp(tree_selected, 0, static_cast<int>(tree_filtered_rows.size()) - 1);
+          tree_label_text = tree_filtered_rows[static_cast<std::size_t>(idx)].label;
+          tree_labeling = true;
+        }
+        return true;
+      }
+      if (ev.is_character() && ev.character() == "T") {
+        tree_show_label_time = !tree_show_label_time;
+        return true;
+      }
+      auto set_tree_filter = [&](int idx) {
+        tree_filter_idx = idx;
+        rebuild_tree_rows(true);
+      };
+      if (tkey == "ctrl+d") { set_tree_filter(0); return true; }
+      if (tkey == "ctrl+t") { set_tree_filter(1); return true; }
+      if (tkey == "ctrl+u") { set_tree_filter(2); return true; }
+      if (tkey == "ctrl+l") { set_tree_filter(3); return true; }
+      if (tkey == "ctrl+a") { set_tree_filter(4); return true; }
+      if (tkey == "ctrl+o" || ev == ftxui::Event::Tab) {
+        set_tree_filter((tree_filter_idx + 1) % 5);
+        return true;
+      }
+      if (tkey == "shift+ctrl+o" || ev == ftxui::Event::TabReverse) {
+        set_tree_filter((tree_filter_idx + 4) % 5);
+        return true;
+      }
+      const bool handled = dispatch_input_event(tree_search_input, ev, agent.ext.keybindings);
+      filter_tree_rows();
+      return handled;
     }
 
     if (picker_active) {

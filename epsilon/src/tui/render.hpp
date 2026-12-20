@@ -123,6 +123,30 @@ struct PickerView {
   bool show_search = true;
 };
 
+struct SessionTreeRow {
+  std::string entry_id;
+  std::string role; // "user", "assistant", "tool", "compaction", "system"
+  std::string summary;
+  std::string label;
+  std::string copy_text;
+  std::string timestamp;
+  int depth = 0;
+  bool is_current = false;
+};
+
+struct SessionTreeView {
+  std::vector<SessionTreeRow> rows;
+  int selected = 0;
+  std::string filter_mode = "default";
+  bool show_label_time = false;
+  bool labeling = false;
+};
+
+std::vector<SessionTreeRow> build_session_tree_rows(const SessionState& session, const std::string& filter_mode,
+                                                    const std::string& cwd);
+ftxui::Element render_session_tree(const SessionTreeView& view, ftxui::Element search_el, ftxui::Element label_el,
+                                   const Theme& theme);
+
 double compute_latest_cache_hit_rate(const std::vector<AgentMessage>& messages);
 float step_prompt_scroll_ratio(const std::vector<TranscriptItem>& items, float current_ratio, int direction);
 ftxui::Element render_scrollbar(float scroll_ratio, int total_items, const Theme& theme);
