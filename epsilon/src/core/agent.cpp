@@ -1,5 +1,6 @@
 #include "core/agent.hpp"
 #include "core/json_util.hpp"
+#include "core/subagents.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -50,6 +51,7 @@ std::shared_ptr<AgentContext> agent_create(
     agent_refresh_acp_models(*ctx);
   }
   ctx->last_activity_ms.store(now_ms());
+  ctx->subagents = subagent_manager_create();
 
   const std::string warm_mode = ctx->config.settings.cache_warming;
   if (warm_mode == "idle" || warm_mode == "streaming") {
@@ -94,6 +96,7 @@ std::shared_ptr<AgentContext> agent_create(
 AgentContext::~AgentContext() {
   warmer_stop.store(true);
   if (warmer_thread.joinable()) warmer_thread.join();
+  subagent_manager_shutdown(subagents);
   acp_stop(acp);
 }
 
@@ -253,6 +256,10 @@ std::string agent_build_system_prompt(const AgentContext& ctx) {
 
 std::vector<RegisteredTool> agent_active_tools(AgentContext& ctx) {
   std::vector<RegisteredTool> all = create_builtin_tools(ctx.config.enabled_tools);
+  if (ctx.config.subagent_depth < ctx.config.max_subagent_depth && !ctx.config.enabled_tools.empty()) {
+    auto sub_tools = subagent_create_tools(ctx);
+    all.insert(all.end(), sub_tools.begin(), sub_tools.end());
+  }
   auto mcp_tools = mcp_registered_tools(ctx.mcp_mutex, &ctx.mcp);
   all.insert(all.end(), mcp_tools.begin(), mcp_tools.end());
   if (ctx.config.excluded_tools.empty()) return all;

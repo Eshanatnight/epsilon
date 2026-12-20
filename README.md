@@ -99,6 +99,7 @@ Release builds enable LTO by default (`-DEPSILON_LTO=ON`, `-DEPSILON_LTO_MODE=FA
 - `bash`, `powershell` — Shell execution with timeout, cancellation, tail truncation (2000 lines / 50KB), and temp log spillover
 - `grep`, `find`, `ls` — Content search (`rg` or C++ `<regex>`), glob file search (`fd` with `.gitignore` filtering fallback), and directory listing
 - `ask_question` — Interactive single-select, multi-select, and free-text prompt panel in the TUI (also bridged over local HTTP MCP in ACP mode)
+- `subagent`, `subagent_agents`, `subagent_status`, `subagent_wait`, `subagent_steer`, `subagent_resume`, `subagent_stop` — Async/foreground subagent delegation (`scout`, `worker`, `reviewer`, `oracle`, `delegate`, plus user/project `.md` agents) with `maxOutput` truncation, lifecycle artifacts (`output.md`, `events.jsonl`, `meta.json`), and session forking/sharing
 
 #### Interactive TUI & Rendering
 

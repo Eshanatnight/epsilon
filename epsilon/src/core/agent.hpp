@@ -37,7 +37,11 @@ struct AgentConfig {
   bool use_acp = false;
   std::string acp_command = "agy";
   std::vector<std::string> acp_args = {"acp", "--stdio"};
+  int subagent_depth = 0;
+  int max_subagent_depth = 1;
 };
+
+struct SubagentManager;
 
 using EventListener = std::function<void(const nlohmann::json& event)>;
 
@@ -72,6 +76,7 @@ struct AgentContext {
   ~AgentContext();
 
   std::mutex state_mutex;
+  std::shared_ptr<SubagentManager> subagents;
   AskQuestionHandler on_ask_question;
   bool has_streaming_usage = false;
   Usage streaming_usage;

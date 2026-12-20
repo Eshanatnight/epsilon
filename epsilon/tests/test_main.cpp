@@ -13,6 +13,7 @@
 #include "core/mcp.hpp"
 #include "core/models.hpp"
 #include "core/plugins.hpp"
+#include "core/subagents.hpp"
 #include "core/providers.hpp"
 #include "core/session.hpp"
 #include "core/settings.hpp"
@@ -2340,4 +2341,165 @@ for raw in sys.stdin:
   CHECK(message_plain_text(msgs.back()).find("Codex done: Q: Use Codex ACP?") != std::string::npos);
 
   acp_stop(agent->acp);
+}
+
+TEST_CASE("Subagents: discovery, async delegation, truncation, artifacts, and session sharing") {
+  TempDir tmp;
+  const auto agent_dir = tmp.path / "agent";
+  const auto proj_dir = tmp.path / "proj";
+  std::filesystem::create_directories(agent_dir / "agents");
+  std::filesystem::create_directories(proj_dir / ".epsilon" / "agents");
+
+  {
+    std::ofstream ofs(agent_dir / "agents" / "custom.md");
+    ofs << "---\nname: custom\ndescription: Custom user agent\ntools: read, grep\naliases: helper\n---\nYou are custom.\n";
+  }
+  {
+    std::ofstream ofs(proj_dir / ".epsilon" / "agents" / "scout.md");
+    ofs << "---\nname: scout\ndescription: Project overridden scout\ntools: read\n---\nProject scout prompt.\n";
+  }
+
+  const auto untrusted = subagent_discover_agents(agent_dir, proj_dir.string(), false);
+  const auto scout_u = subagent_find_agent(untrusted, "scout");
+  REQUIRE(scout_u.has_value());
+  CHECK(scout_u->scope == "builtin");
+  CHECK(subagent_find_agent(untrusted, "helper").has_value());
+
+  const auto trusted = subagent_discover_agents(agent_dir, proj_dir.string(), true);
+  const auto scout_t = subagent_find_agent(trusted, "scout");
+  REQUIRE(scout_t.has_value());
+  CHECK(scout_t->scope == "project");
+  CHECK(scout_t->description == "Project overridden scout");
+
+  const std::string custom_api = "test-subagent-api";
+  providers_register_custom(custom_api, [&](const CompletionRequest& req, const StreamCallbacks& cb) {
+    if (cb.on_start) cb.on_start();
+    // Ensure child does not receive nested subagent tools (recursion guard).
+    bool has_subagent_tool = false;
+    for (const auto& t : req.tools) {
+      if (t.name == "subagent") has_subagent_tool = true;
+    }
+    CHECK_FALSE(has_subagent_tool);
+
+    std::ostringstream oss;
+    if (req.messages.size() > 1) {
+      oss << "saw_fork=" << message_plain_text(req.messages.front()) << "\n";
+    }
+    for (int i = 1; i <= 30; ++i) {
+      oss << "line " << i << ": " << message_plain_text(req.messages.back()) << "\n";
+    }
+    const std::string out_txt = oss.str();
+    if (cb.on_text_start) cb.on_text_start(0);
+    if (cb.on_text_delta) cb.on_text_delta(0, out_txt);
+    if (cb.on_text_end) cb.on_text_end(0, out_txt);
+
+    AgentMessage out;
+    out.role = "assistant";
+    out.api = req.model.api;
+    out.provider = req.model.provider;
+    out.model = req.model.id;
+    out.stop_reason = "stop";
+    out.content.push_back({.type = "text", .text = out_txt});
+    out.timestamp = now_ms();
+    return out;
+  });
+
+  ModelCatalog cat = models_load(agent_dir);
+  Model m{"sub-test", "Sub Test", custom_api, "testprov", "https://example.invalid", false, {"text"}, 100000, 4096, {}, {}};
+  cat.models.push_back(m);
+  AuthState auth = auth_load(agent_dir);
+  auth = auth_set_api_key(std::move(auth), "testprov", "dummy-key");
+
+  SessionState parent_sess = session_create(agent_dir, proj_dir.string(), std::nullopt, false);
+  AgentMessage prior_user;
+  prior_user.role = "user";
+  prior_user.content.push_back({.type = "text", .text = "prior_parent_context"});
+  parent_sess = session_append_message(std::move(parent_sess), prior_user);
+
+  AgentConfig cfg;
+  cfg.agent_dir = agent_dir;
+  cfg.cwd = proj_dir.string();
+  cfg.project_trusted = true;
+
+  auto parent = agent_create(
+      std::move(cfg),
+      std::move(auth),
+      std::move(cat),
+      std::move(parent_sess),
+      mcp_load(agent_dir, proj_dir.string(), false),
+      ext_load(agent_dir, proj_dir.string(), {.trust_project = true}));
+  REQUIRE(agent_set_model(*parent, m));
+
+  const auto tools = agent_active_tools(*parent);
+  auto find_tool = [&](const std::string& name) -> const RegisteredTool* {
+    for (const auto& t : tools) {
+      if (t.definition.name == name) return &t;
+    }
+    return nullptr;
+  };
+  REQUIRE(find_tool("subagent") != nullptr);
+  REQUIRE(find_tool("subagent_agents") != nullptr);
+  REQUIRE(find_tool("subagent_status") != nullptr);
+  REQUIRE(find_tool("subagent_wait") != nullptr);
+  REQUIRE(find_tool("subagent_steer") != nullptr);
+  REQUIRE(find_tool("subagent_resume") != nullptr);
+  REQUIRE(find_tool("subagent_stop") != nullptr);
+
+  ToolContext tctx;
+  tctx.cwd = proj_dir.string();
+
+  // 1. Async launch with maxOutput truncation + artifacts.
+  const ToolResult launched = find_tool("subagent")->execute({
+      {"agent", "scout"},
+      {"task", "inspect code"},
+      {"async", true},
+      {"options", {{"maxOutput", {{"lines", 5}}}, {"artifacts", true}}},
+  }, tctx);
+  CHECK_FALSE(launched.is_error);
+  CHECK(launched.content[0].text.find("Started background subagent") != std::string::npos);
+
+  const auto runs = subagent_list_runs(parent->subagents);
+  REQUIRE(runs.size() == 1);
+  const std::string run_id = runs[0].id;
+
+  const ToolResult waited = find_tool("subagent_wait")->execute({{"id", run_id}}, tctx);
+  CHECK_FALSE(waited.is_error);
+  const std::string wait_txt = waited.content[0].text;
+  CHECK(wait_txt.find("Output truncated to 5/") != std::string::npos);
+  CHECK(wait_txt.find("line 30: inspect code") != std::string::npos);
+  CHECK(wait_txt.find("output.md") != std::string::npos);
+
+  // Verify artifact files and persisted session file on disk.
+  const auto runs_after = subagent_list_runs(parent->subagents);
+  REQUIRE(runs_after.size() == 1);
+  CHECK(runs_after[0].status == "done");
+  CHECK(std::filesystem::exists(runs_after[0].session_file));
+  CHECK(std::filesystem::exists(std::filesystem::path(runs_after[0].artifact_dir) / "output.md"));
+  CHECK(std::filesystem::exists(std::filesystem::path(runs_after[0].artifact_dir) / "events.jsonl"));
+  CHECK(std::filesystem::exists(std::filesystem::path(runs_after[0].artifact_dir) / "meta.json"));
+
+  // 2. Forked context + parallel tasks in foreground.
+  const ToolResult parallel = find_tool("subagent")->execute({
+      {"tasks", nlohmann::json::array({
+          {{"agent", "oracle"}, {"task", "check plan"}},
+          {{"agent", "reviewer"}, {"task", "check tests"}},
+      })},
+      {"context", "fork"},
+      {"async", false},
+  }, tctx);
+  CHECK_FALSE(parallel.is_error);
+  CHECK(parallel.content[0].text.find("saw_fork=prior_parent_context") != std::string::npos);
+  CHECK(parallel.content[0].text.find("check plan") != std::string::npos);
+  CHECK(parallel.content[0].text.find("check tests") != std::string::npos);
+
+  // 3. Resume existing run synchronously.
+  const ToolResult resumed = find_tool("subagent_resume")->execute({
+      {"id", run_id},
+      {"message", "follow up"},
+      {"async", false},
+  }, tctx);
+  CHECK_FALSE(resumed.is_error);
+  CHECK(resumed.content[0].text.find("line 30: follow up") != std::string::npos);
+
+  providers_unregister_custom(custom_api);
 }
