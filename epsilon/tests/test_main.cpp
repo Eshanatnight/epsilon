@@ -19,6 +19,7 @@
 #include "core/trust.hpp"
 #include "core/truncate.hpp"
 #include "tui/render.hpp"
+#include "tui/tui.hpp"
 
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/screen/screen.hpp>
@@ -1033,4 +1034,22 @@ TEST_CASE("Cross-platform clipboard command selection") {
   const auto wsl = clipboard_commands_for_env(false, "", "", "Ubuntu");
   CHECK(wsl.copy_text_cmd.find("clip.exe") != std::string::npos);
   CHECK(wsl.read_text_cmd.find("powershell.exe") != std::string::npos);
+}
+
+TEST_CASE("Configurable keybindings event-to-spec mapping and dispatch") {
+  const auto kb = keybindings_defaults();
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::Escape) == "escape");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::TabReverse) == "shift+tab");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x18")) == "ctrl+x");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[112;6u")) == "shift+ctrl+p");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[1;3A")) == "alt+up");
+
+  CHECK(keybindings_match(kb, "app.message.copy", ftxui_event_to_key_spec(ftxui::Event::Special("\x18"))));
+  CHECK(keybindings_match(kb, "app.model.cycleReverse", ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[112;6u"))));
+  CHECK(keybindings_match(kb, "app.thinking.cycle", ftxui_event_to_key_spec(ftxui::Event::TabReverse)));
+
+  KeybindingMap custom = kb;
+  custom["app.message.copy"] = {"ctrl+y"};
+  CHECK_FALSE(keybindings_match(custom, "app.message.copy", ftxui_event_to_key_spec(ftxui::Event::Special("\x18"))));
+  CHECK(keybindings_match(custom, "app.message.copy", ftxui_event_to_key_spec(ftxui::Event::Special("\x19"))));
 }

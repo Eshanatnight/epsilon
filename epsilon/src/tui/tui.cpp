@@ -1158,8 +1158,13 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       }
     }
 
-    if (ev.input() == "\x04" && editor_text.empty()) { screen.Exit(); return true; } // Ctrl+D
-    if (ev.input() == "\x03") { // Ctrl+C
+    const std::string key_spec = ftxui_event_to_key_spec(ev);
+
+    if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.exit", key_spec) && editor_text.empty()) {
+      screen.Exit();
+      return true;
+    }
+    if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.clear", key_spec)) {
       if (!editor_text.empty()) { editor_text.clear(); editor_cursor = 0; ctrl_c_armed = false; }
       else if (ctrl_c_armed) { screen.Exit(); }
       else { ctrl_c_armed = true; add_system_msg("Press Ctrl+C again to exit."); }
@@ -1167,7 +1172,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     }
     ctrl_c_armed = false;
 
-    if (ev == ftxui::Event::Escape) {
+    if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.interrupt", key_spec)) {
       if (!ac_dismissed && !ac_mode.empty()) {
         ac_dismissed = true;
         return true;
@@ -1182,7 +1187,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       }
       return true;
     }
-    if (ev.input() == "\x1b[1;3A") { // Alt+Up
+    if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.message.dequeue", key_spec)) {
       const auto [st, fu] = agent_clear_queue(agent);
       std::string restored;
       for (const auto& s : st) restored += (restored.empty() ? "" : "\n") + s;
@@ -1190,12 +1195,15 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       if (!restored.empty()) { editor_text = restored; editor_cursor = static_cast<int>(editor_text.size()); }
       return true;
     }
-    if (ev == ftxui::Event::TabReverse) { // Shift+Tab
+    if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.thinking.cycle", key_spec)) {
       agent_set_thinking_level(agent, next_thinking_level(agent.model, agent.thinking_level));
       return true;
     }
-    if (ev.input() == "\x0c") { handle_slash_command("/model"); return true; } // Ctrl+L
-    if (ev.input() == "\x10") { // Ctrl+P
+    if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.model.select", key_spec)) {
+      handle_slash_command("/model");
+      return true;
+    }
+    if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.model.cycle", key_spec)) {
       const auto& all = agent.models.models;
       if (!all.empty()) {
         size_t idx = 0;
@@ -1206,13 +1214,54 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       }
       return true;
     }
-    if (ev.input() == "\x0f") { expand_tools = !expand_tools; return true; } // Ctrl+O
-    if (ev.input() == "\x14") { show_thinking = !show_thinking; return true; } // Ctrl+T
-    if (ev.input() == "\x1a") { // Ctrl+Z suspend
+    if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.model.cycleReverse", key_spec)) {
+      const auto& all = agent.models.models;
+      if (!all.empty()) {
+        size_t idx = 0;
+        for (size_t i = 0; i < all.size(); ++i) {
+          if (all[i].provider == agent.model.provider && all[i].id == agent.model.id) {
+            idx = (i == 0) ? (all.size() - 1) : (i - 1);
+            break;
+          }
+        }
+        agent_set_model(agent, all[idx]);
+      }
+      return true;
+    }
+    if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.tools.expand", key_spec)) {
+      expand_tools = !expand_tools;
+      return true;
+    }
+    if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.thinking.toggle", key_spec)) {
+      show_thinking = !show_thinking;
+      return true;
+    }
+    if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.suspend", key_spec)) {
       screen.WithRestoredIO([&]() { ::raise(SIGTSTP); })();
       return true;
     }
-    if (ev.input() == "\x16") { // Ctrl+V clipboard image/path/text paste
+    if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.message.copy", key_spec)) {
+      const auto sctx = session_build_context(agent.session);
+      std::string copied;
+      for (auto it = sctx.messages.rbegin(); it != sctx.messages.rend(); ++it) {
+        if (it->role == "assistant") {
+          for (const auto& b : it->content) {
+            if (b.type == "text" && !b.text.empty()) {
+              if (!copied.empty()) copied += "\n";
+              copied += b.text;
+            }
+          }
+          if (!copied.empty()) break;
+        }
+      }
+      if (!copied.empty() && clipboard_copy_text(copied)) {
+        add_system_msg("Copied last assistant message to clipboard.");
+      } else {
+        add_system_msg("No assistant message to copy.", true);
+      }
+      return true;
+    }
+    if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.clipboard.pasteImage", key_spec)) {
       const std::filesystem::path clip_png = std::filesystem::temp_directory_path() / ("epsilon-clip-" + generate_short_id() + ".png");
       if (clipboard_read_image_png(clip_png)) {
         if (auto img = try_load_image_file(clip_png.string(), agent.config.cwd)) {
@@ -1239,7 +1288,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       }
       return true;
     }
-    if (ev.input() == "\x07") { // Ctrl+G
+    if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.editor.external", key_spec)) {
       const std::filesystem::path tmp = std::filesystem::temp_directory_path() / ("epsilon-edit-" + generate_short_id() + ".md");
       { std::ofstream ofs(tmp, std::ios::trunc); ofs << editor_text; }
       const char* ed = std::getenv("VISUAL");
@@ -1274,7 +1323,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     }
 
     // Alt+Enter -> queue follow-up
-    if (ev.input() == "\x1b\r" || ev.input() == "\x1b\n") {
+    if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.message.followUp", key_spec)) {
       const std::string txt = trim_str(editor_text);
       if (!txt.empty()) {
         editor_text.clear();
@@ -1461,4 +1510,25 @@ bool run_project_trust_prompt(const std::string& cwd, ProjectTrustStore& store, 
 
   screen.Loop(app);
   return trusted;
+}
+
+std::string ftxui_event_to_key_spec(const ftxui::Event& ev) {
+  if (ev == ftxui::Event::Escape) return "escape";
+  if (ev == ftxui::Event::TabReverse) return "shift+tab";
+  if (ev == ftxui::Event::Tab) return "tab";
+  if (ev == ftxui::Event::Return) return "enter";
+  const std::string& in = ev.input();
+  if (in.size() == 1) {
+    const unsigned char ch = static_cast<unsigned char>(in[0]);
+    if (ch >= 1 && ch <= 26) {
+      if (ch == 10) return "ctrl+j";
+      return std::string("ctrl+") + static_cast<char>('a' + (ch - 1));
+    }
+  }
+  if (in == "\x1b\r" || in == "\x1b\n") return "alt+enter";
+  if (in == "\x1b[1;3A") return "alt+up";
+  if (in == "\x1b[1;3B") return "alt+down";
+  if (in == "\x1b[80;6u" || in == "\x1b[112;6u") return "shift+ctrl+p";
+  if (in == "\x1b[13;2u" || in == "\x1b[27;2;13~") return "shift+enter";
+  return "";
 }
