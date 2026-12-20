@@ -644,9 +644,20 @@ ftxui::Element render_inline_markdown(std::string_view line, const Theme& theme,
   ftxui::Elements spans;
   std::size_t pos = 0;
 
+  auto push_span = [&](std::string_view sv, ftxui::Decorator dec) {
+    std::size_t s = 0;
+    while (s < sv.size()) {
+      std::size_t e = s;
+      while (e < sv.size() && sv[e] != ' ') ++e;
+      while (e < sv.size() && sv[e] == ' ') ++e;
+      spans.push_back(ftxui::text(std::string(sv.substr(s, e - s))) | dec);
+      s = e;
+    }
+  };
+
   auto flush_plain = [&](std::size_t end) {
     if (end > pos) {
-      spans.push_back(ftxui::text(std::string(line.substr(pos, end - pos))) | ftxui::color(base_col));
+      push_span(line.substr(pos, end - pos), ftxui::color(base_col));
       pos = end;
     }
   };
@@ -657,7 +668,7 @@ ftxui::Element render_inline_markdown(std::string_view line, const Theme& theme,
       const std::size_t close = line.find('`', i + 1);
       if (close != std::string_view::npos) {
         flush_plain(i);
-        spans.push_back(ftxui::text(std::string(line.substr(i + 1, close - i - 1))) | ftxui::color(code_col));
+        push_span(line.substr(i + 1, close - i - 1), ftxui::color(code_col));
         i = close + 1;
         pos = i;
         continue;
@@ -667,7 +678,7 @@ ftxui::Element render_inline_markdown(std::string_view line, const Theme& theme,
       const std::size_t close = line.find('$', i + 1);
       if (close != std::string_view::npos && close > i + 1) {
         flush_plain(i);
-        spans.push_back(ftxui::text(render_latex_text(line.substr(i + 1, close - i - 1))) | ftxui::color(code_col));
+        push_span(render_latex_text(line.substr(i + 1, close - i - 1)), ftxui::color(code_col));
         i = close + 1;
         pos = i;
         continue;
@@ -677,7 +688,7 @@ ftxui::Element render_inline_markdown(std::string_view line, const Theme& theme,
       const std::size_t close = line.find("**", i + 2);
       if (close != std::string_view::npos) {
         flush_plain(i);
-        spans.push_back(ftxui::text(std::string(line.substr(i + 2, close - i - 2))) | ftxui::bold | ftxui::color(base_col));
+        push_span(line.substr(i + 2, close - i - 2), ftxui::bold | ftxui::color(base_col));
         i = close + 2;
         pos = i;
         continue;
@@ -687,7 +698,7 @@ ftxui::Element render_inline_markdown(std::string_view line, const Theme& theme,
       const std::size_t close = line.find('*', i + 1);
       if (close != std::string_view::npos && close > i + 1) {
         flush_plain(i);
-        spans.push_back(ftxui::text(std::string(line.substr(i + 1, close - i - 1))) | ftxui::dim | ftxui::color(base_col));
+        push_span(line.substr(i + 1, close - i - 1), ftxui::dim | ftxui::color(base_col));
         i = close + 1;
         pos = i;
         continue;
@@ -701,8 +712,9 @@ ftxui::Element render_inline_markdown(std::string_view line, const Theme& theme,
           flush_plain(i);
           const std::string_view label = line.substr(i + 1, mid - i - 1);
           const std::string_view url = line.substr(mid + 2, close - mid - 2);
-          spans.push_back(ftxui::text(std::string(label)) | ftxui::underlined | ftxui::color(link_col));
-          spans.push_back(ftxui::text(" (" + std::string(url) + ")") | ftxui::color(url_col));
+          push_span(label, ftxui::underlined | ftxui::color(link_col));
+          spans.push_back(ftxui::text(" ") | ftxui::color(url_col));
+          push_span("(" + std::string(url) + ")", ftxui::color(url_col));
           i = close + 1;
           pos = i;
           continue;
@@ -713,8 +725,11 @@ ftxui::Element render_inline_markdown(std::string_view line, const Theme& theme,
   }
   flush_plain(line.size());
 
+  if (spans.empty()) return ftxui::text("");
   if (spans.size() == 1) return std::move(spans.front());
-  return ftxui::hbox(std::move(spans));
+  ftxui::FlexboxConfig cfg;
+  cfg.wrap = ftxui::FlexboxConfig::Wrap::Wrap;
+  return ftxui::flexbox(std::move(spans), cfg);
 }
 
 std::vector<std::string> parse_table_row(std::string_view line) {

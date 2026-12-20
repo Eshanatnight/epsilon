@@ -365,6 +365,19 @@ TEST_CASE("TUI pure renderers match epsilon layout") {
     CHECK(out.find("  ◦ nested") != std::string::npos);
   }
 
+  SUBCASE("Inline markdown wraps without overlapping spans") {
+    const std::string md =
+        "It documents `@earendil/pi-terminal`, `@earendil/pi-ai`, `@earendil/pi-agent-core` "
+        "along with [epsilon](file:///Users/demo/epsilon/README.md) covering CMake build and test commands.";
+    const std::string out = render_element_to_string(render_markdown(md, dark), 60, 8);
+    CHECK(out.find("@earendil/pi-terminal") != std::string::npos);
+    CHECK(out.find("@earendil/pi-ai") != std::string::npos);
+    CHECK(out.find("@earendil/pi-agent-core") != std::string::npos);
+    CHECK(out.find("epsilon") != std::string::npos);
+    CHECK(out.find("file:///Users/demo/epsilon/README.md") != std::string::npos);
+    CHECK(out.find("test commands.") != std::string::npos);
+  }
+
   SUBCASE("Edit diff with line-number gutters and firstChangedLine") {
     TranscriptItem edit_item;
     edit_item.role = "tool";
