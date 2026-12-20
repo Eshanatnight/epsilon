@@ -206,6 +206,16 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
         opts.no_mcp = true;
         continue;
       }
+      if (flag == "--offline") {
+        if (!no_value_allowed()) return opts;
+        opts.offline = true;
+        continue;
+      }
+      if (flag == "--verbose") {
+        if (!no_value_allowed()) return opts;
+        opts.verbose = true;
+        continue;
+      }
       if (flag == "--skill") {
         std::string v;
         if (!take_value(v)) return opts;

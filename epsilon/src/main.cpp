@@ -61,6 +61,8 @@ Options:
   --system-prompt <text|path> Override system prompt
   --append-system-prompt <t>  Append to system prompt (repeatable)
   --tui-mode <fullscreen|regular>
+  --offline                   Disable network startup connections
+  --verbose                   Enable verbose startup logging
   -p, --print                 Print final response and exit
   --mode <text|json|rpc>      Execution mode
   --export <input> [output]   Export session JSONL to HTML and exit
@@ -243,8 +245,15 @@ int main(int argc, char* argv[]) {
   }
   if (opt_name) session = session_append_session_info(std::move(session), *opt_name);
 
+  const bool is_offline = opts.offline || (std::getenv("PI_OFFLINE") != nullptr && std::string(std::getenv("PI_OFFLINE")) == "1");
   McpState mcp = mcp_load(agent_dir, cwd);
-  if (!no_mcp && !no_tools) mcp = mcp_connect_all(std::move(mcp));
+  if (!no_mcp && !no_tools && !is_offline) mcp = mcp_connect_all(std::move(mcp));
+  if (opts.verbose) {
+    std::cerr << "[verbose] agent_dir=" << agent_dir.string()
+              << " session=" << session.header.id
+              << " offline=" << (is_offline ? "true" : "false")
+              << " mcp_servers=" << mcp.servers.size() << "\n";
+  }
 
   ExtState ext = ext_load(agent_dir, cwd, ext_opts);
   if (!opt_scoped_models.empty()) models = models_set_scoped(std::move(models), opt_scoped_models);

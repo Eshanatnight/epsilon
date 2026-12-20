@@ -480,3 +480,19 @@ TEST_CASE("CLI subcommands (auth, mcp) and mcp add parsing") {
     CHECK(add.error->find("requires --command") != std::string::npos);
   }
 }
+
+TEST_CASE("CLI --offline and --verbose flags") {
+  const std::filesystem::path def_dir = "/tmp/epsilon-agent";
+
+  {
+    const auto opts = parse_cli_args({"--offline", "--verbose"}, def_dir);
+    CHECK_FALSE(opts.error.has_value());
+    CHECK(opts.offline);
+    CHECK(opts.verbose);
+  }
+  {
+    const auto opts = parse_cli_args({"--offline=1"}, def_dir);
+    REQUIRE(opts.error.has_value());
+    CHECK(opts.error->find("does not take a value") != std::string::npos);
+  }
+}

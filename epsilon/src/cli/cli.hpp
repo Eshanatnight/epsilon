@@ -55,6 +55,8 @@ struct CliOptions {
   bool no_builtin_tools = false;
   bool no_tools = false;
   bool no_mcp = false;
+  bool offline = false;
+  bool verbose = false;
 
   ExtOptions ext_opts;
   std::optional<std::string> system_prompt_arg;
