@@ -101,6 +101,44 @@ size_t agent_pending_count(AgentContext& ctx);
 std::string agent_build_system_prompt(const AgentContext& ctx);
 std::vector<RegisteredTool> agent_active_tools(AgentContext& ctx);
 
+struct ContextBreakdown {
+  std::string model_provider;
+  std::string model_id;
+  int context_window = 0;
+  bool auto_compaction = true;
+  std::int64_t reserve_tokens = 16384;
+
+  std::int64_t system_prompt_tokens = 0;
+  std::int64_t context_files_tokens = 0;
+  std::vector<std::pair<std::string, std::int64_t>> context_files;
+
+  std::int64_t skills_tokens = 0;
+  std::size_t active_skills_count = 0;
+  std::size_t total_skills_count = 0;
+
+  std::int64_t tools_tokens = 0;
+  std::vector<std::pair<std::string, std::int64_t>> builtin_tools;
+  std::vector<std::pair<std::string, std::int64_t>> mcp_tools;
+
+  std::int64_t messages_tokens = 0;
+  std::size_t total_messages = 0;
+  std::size_t user_messages = 0;
+  std::int64_t user_tokens = 0;
+  std::size_t assistant_messages = 0;
+  std::int64_t assistant_tokens = 0;
+  std::size_t tool_result_messages = 0;
+  std::int64_t tool_result_tokens = 0;
+  std::size_t summary_messages = 0;
+  std::int64_t summary_tokens = 0;
+
+  std::int64_t total_tokens() const {
+    return system_prompt_tokens + context_files_tokens + skills_tokens + tools_tokens + messages_tokens;
+  }
+};
+
+ContextBreakdown agent_context_breakdown(AgentContext& ctx);
+std::string format_context_breakdown(const ContextBreakdown& b, const std::string& cwd = "");
+
 void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vector<ContentBlock>& images = {});
 void agent_abort(AgentContext& ctx);
 void agent_wait_idle(const AgentContext& ctx);

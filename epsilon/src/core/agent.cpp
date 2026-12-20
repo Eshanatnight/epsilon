@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <sstream>
 #include <thread>
 
@@ -190,7 +191,12 @@ size_t agent_pending_count(AgentContext& ctx) {
   return ctx.steering_queue.size() + ctx.follow_up_queue.size();
 }
 
-std::string agent_build_system_prompt(const AgentContext& ctx) {
+static std::int64_t estimate_text_tokens(std::string_view text) {
+  if (text.empty()) return 0;
+  return (static_cast<std::int64_t>(text.size()) + 3) / 4;
+}
+
+static std::string build_base_system_prompt(const AgentContext& ctx) {
   std::ostringstream oss;
   if (!ctx.config.custom_system_prompt.empty()) {
     oss << ctx.config.custom_system_prompt;
@@ -202,20 +208,43 @@ std::string agent_build_system_prompt(const AgentContext& ctx) {
   for (const auto& app : ctx.config.append_system_prompts) {
     if (!app.empty()) oss << "\n\n" << app;
   }
+  return oss.str();
+}
+
+static std::string build_skills_prompt_block(const AgentContext& ctx, std::size_t* active_count = nullptr) {
+  std::ostringstream oss;
+  std::size_t count = 0;
+  for (const auto& s : ctx.ext.skills) {
+    if (!s.disable_model_invocation && !s.description.empty()) {
+      if (count == 0) {
+        oss << "<available_skills>\nUse the read tool to load a skill's SKILL.md when relevant:\n";
+      }
+      oss << "- " << s.name << " (" << s.path << "): " << s.description << "\n";
+      ++count;
+    }
+  }
+  if (count > 0) oss << "</available_skills>";
+  if (active_count) *active_count = count;
+  return oss.str();
+}
+
+static bool is_excluded_tool(const AgentConfig& cfg, const std::string& name) {
+  return std::find(cfg.excluded_tools.begin(), cfg.excluded_tools.end(), name) != cfg.excluded_tools.end();
+}
+
+static std::int64_t estimate_tool_tokens(const ToolDefinition& def) {
+  const std::size_t chars = def.name.size() + def.description.size() + def.parameters.dump().size();
+  return chars == 0 ? 0 : static_cast<std::int64_t>((chars + 3) / 4);
+}
+
+std::string agent_build_system_prompt(const AgentContext& ctx) {
+  std::ostringstream oss;
+  oss << build_base_system_prompt(ctx);
   for (const auto& cf : ctx.ext.context_files) {
     oss << "\n\n" << cf;
   }
-  bool any_auto_skill = false;
-  for (const auto& s : ctx.ext.skills) {
-    if (!s.disable_model_invocation && !s.description.empty()) {
-      if (!any_auto_skill) {
-        oss << "\n\n<available_skills>\nUse the read tool to load a skill's SKILL.md when relevant:\n";
-        any_auto_skill = true;
-      }
-      oss << "- " << s.name << " (" << s.path << "): " << s.description << "\n";
-    }
-  }
-  if (any_auto_skill) oss << "</available_skills>";
+  const std::string skills_block = build_skills_prompt_block(ctx);
+  if (!skills_block.empty()) oss << "\n\n" << skills_block;
   return oss.str();
 }
 
@@ -227,10 +256,174 @@ std::vector<RegisteredTool> agent_active_tools(AgentContext& ctx) {
 
   std::vector<RegisteredTool> filtered;
   std::copy_if(all.begin(), all.end(), std::back_inserter(filtered), [&](const RegisteredTool& t) {
-    return std::find(ctx.config.excluded_tools.begin(), ctx.config.excluded_tools.end(), t.definition.name) ==
-           ctx.config.excluded_tools.end();
+    return !is_excluded_tool(ctx.config, t.definition.name);
   });
   return filtered;
+}
+
+ContextBreakdown agent_context_breakdown(AgentContext& ctx) {
+  ContextBreakdown b;
+  {
+    std::lock_guard<std::mutex> lock(ctx.state_mutex);
+    b.model_provider = ctx.model.provider;
+    b.model_id = ctx.model.id;
+    b.context_window = ctx.model.context_window;
+    b.auto_compaction = ctx.config.auto_compaction;
+    b.reserve_tokens = ctx.config.settings.compaction.reserve_tokens;
+
+    b.system_prompt_tokens = estimate_text_tokens(build_base_system_prompt(ctx));
+
+    for (std::size_t i = 0; i < ctx.ext.context_files.size(); ++i) {
+      const std::string& cf = ctx.ext.context_files[i];
+      const std::int64_t tok = estimate_text_tokens(cf);
+      std::string label = "context_file_" + std::to_string(i + 1);
+      if (cf.starts_with("# ")) {
+        const std::size_t nl = cf.find('\n');
+        const std::size_t len = (nl == std::string::npos) ? (cf.size() - 2) : (nl - 2);
+        if (len > 0) label = cf.substr(2, len);
+      }
+      b.context_files.emplace_back(std::move(label), tok);
+      b.context_files_tokens += tok;
+    }
+
+    b.total_skills_count = ctx.ext.skills.size();
+    b.skills_tokens = estimate_text_tokens(build_skills_prompt_block(ctx, &b.active_skills_count));
+
+    const auto sctx = session_build_context(ctx.session);
+    b.total_messages = sctx.messages.size();
+    for (const auto& m : sctx.messages) {
+      const std::int64_t tok = estimate_message_tokens(m);
+      b.messages_tokens += tok;
+      if (m.role == "user") {
+        ++b.user_messages;
+        b.user_tokens += tok;
+      } else if (m.role == "assistant") {
+        ++b.assistant_messages;
+        b.assistant_tokens += tok;
+      } else if (m.role == "toolResult") {
+        ++b.tool_result_messages;
+        b.tool_result_tokens += tok;
+      } else {
+        ++b.summary_messages;
+        b.summary_tokens += tok;
+      }
+    }
+  }
+
+  for (const auto& t : create_builtin_tools(ctx.config.enabled_tools)) {
+    if (is_excluded_tool(ctx.config, t.definition.name)) continue;
+    const std::int64_t tok = estimate_tool_tokens(t.definition);
+    b.builtin_tools.emplace_back(t.definition.name, tok);
+    b.tools_tokens += tok;
+  }
+  for (const auto& t : mcp_registered_tools(ctx.mcp_mutex, &ctx.mcp)) {
+    if (is_excluded_tool(ctx.config, t.definition.name)) continue;
+    const std::int64_t tok = estimate_tool_tokens(t.definition);
+    b.mcp_tools.emplace_back(t.definition.name, tok);
+    b.tools_tokens += tok;
+  }
+  return b;
+}
+
+static std::string format_ctx_tokens(std::int64_t count) {
+  char buf[32];
+  if (count < 1000) std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(count));
+  else if (count < 10000) std::snprintf(buf, sizeof(buf), "%.1fk", static_cast<double>(count) / 1000.0);
+  else if (count < 1000000) std::snprintf(buf, sizeof(buf), "%lldk", static_cast<long long>(count / 1000));
+  else std::snprintf(buf, sizeof(buf), "%.1fM", static_cast<double>(count) / 1000000.0);
+  return buf;
+}
+
+static std::string shorten_ctx_path(const std::string& p, const std::string& cwd) {
+  if (!cwd.empty() && p.size() > cwd.size() + 1 && p.starts_with(cwd) && p[cwd.size()] == '/') {
+    return p.substr(cwd.size() + 1);
+  }
+  const std::string home = home_dir().string();
+  if (!home.empty() && p.size() > home.size() && p.starts_with(home) && p[home.size()] == '/') {
+    return "~" + p.substr(home.size());
+  }
+  return p;
+}
+
+std::string format_context_breakdown(const ContextBreakdown& b, const std::string& cwd) {
+  const std::int64_t total = b.total_tokens();
+  const double pct = b.context_window > 0
+                         ? (100.0 * static_cast<double>(total) / static_cast<double>(b.context_window))
+                         : 0.0;
+  constexpr int kBarWidth = 20;
+  const int filled = b.context_window > 0
+                         ? std::clamp(static_cast<int>((pct / 100.0) * kBarWidth + 0.5), 0, kBarWidth)
+                         : 0;
+  std::string bar = "[";
+  for (int i = 0; i < kBarWidth; ++i) bar += (i < filled) ? "█" : "░";
+  bar += "]";
+
+  char pct_buf[32];
+  std::snprintf(pct_buf, sizeof(pct_buf), "%.1f%%", pct);
+
+  std::ostringstream oss;
+  oss << "Context Usage";
+  if (!b.model_provider.empty() || !b.model_id.empty()) {
+    oss << " · " << b.model_provider << (b.model_provider.empty() ? "" : "/") << b.model_id;
+  }
+  oss << "\n" << bar << " " << pct_buf << " (" << format_ctx_tokens(total)
+      << " / " << format_ctx_tokens(b.context_window) << " tokens)\n";
+
+  if (b.auto_compaction && b.context_window > 0) {
+    const std::int64_t threshold = std::max<std::int64_t>(0, static_cast<std::int64_t>(b.context_window) - b.reserve_tokens);
+    const std::int64_t until_compact = threshold - total;
+    oss << "Auto-compaction: on (reserve: " << format_ctx_tokens(b.reserve_tokens)
+        << ", triggers at " << format_ctx_tokens(threshold);
+    if (until_compact >= 0) {
+      oss << ", " << format_ctx_tokens(until_compact) << " remaining";
+    } else {
+      oss << ", exceeded by " << format_ctx_tokens(-until_compact);
+    }
+    oss << ")\n";
+  } else {
+    oss << "Auto-compaction: off\n";
+  }
+
+  oss << "\nBreakdown:\n"
+      << "  System prompt:   " << format_ctx_tokens(b.system_prompt_tokens) << " tokens\n"
+      << "  Context files:   " << format_ctx_tokens(b.context_files_tokens) << " tokens"
+      << " (" << b.context_files.size() << (b.context_files.size() == 1 ? " file" : " files") << ")\n";
+  for (const auto& [path, tok] : b.context_files) {
+    oss << "    - " << shorten_ctx_path(path, cwd) << " (" << format_ctx_tokens(tok) << ")\n";
+  }
+
+  oss << "  Skills:          " << format_ctx_tokens(b.skills_tokens) << " tokens"
+      << " (" << b.active_skills_count << " active / " << b.total_skills_count << " loaded)\n";
+
+  oss << "  Tools:           " << format_ctx_tokens(b.tools_tokens) << " tokens"
+      << " (" << b.builtin_tools.size() << " built-in, " << b.mcp_tools.size() << " MCP)\n";
+
+  oss << "  Messages:        " << format_ctx_tokens(b.messages_tokens) << " tokens"
+      << " (" << b.total_messages << (b.total_messages == 1 ? " message" : " messages") << ")\n";
+  if (b.user_messages > 0) {
+    oss << "    - User:        " << format_ctx_tokens(b.user_tokens) << " (" << b.user_messages << ")\n";
+  }
+  if (b.assistant_messages > 0) {
+    oss << "    - Assistant:   " << format_ctx_tokens(b.assistant_tokens) << " (" << b.assistant_messages << ")\n";
+  }
+  if (b.tool_result_messages > 0) {
+    oss << "    - Tool result: " << format_ctx_tokens(b.tool_result_tokens) << " (" << b.tool_result_messages << ")\n";
+  }
+  if (b.summary_messages > 0) {
+    oss << "    - Summaries:   " << format_ctx_tokens(b.summary_tokens) << " (" << b.summary_messages << ")\n";
+  }
+
+  if (b.context_window > 0) {
+    const std::int64_t free_tok = std::max<std::int64_t>(0, static_cast<std::int64_t>(b.context_window) - total);
+    const double free_pct = 100.0 * static_cast<double>(free_tok) / static_cast<double>(b.context_window);
+    char free_buf[32];
+    std::snprintf(free_buf, sizeof(free_buf), "%.1f%%", free_pct);
+    oss << "  Free space:      " << format_ctx_tokens(free_tok) << " tokens (" << free_buf << ")";
+    if (total > b.context_window) {
+      oss << " [over limit by " << format_ctx_tokens(total - b.context_window) << "]";
+    }
+  }
+  return oss.str();
 }
 
 static AgentMessage make_user_message(const std::string& text, const std::vector<ContentBlock>& images) {

@@ -1555,3 +1555,70 @@ for line in sys.stdin:
     acp_stop(st);
   }
 }
+
+TEST_CASE("Context breakdown and /context formatting") {
+  TempDir tmp;
+  AgentConfig cfg;
+  cfg.agent_dir = tmp.path / "agent";
+  cfg.cwd = tmp.path.string();
+  cfg.enabled_tools = {"read", "bash"};
+  cfg.excluded_tools = {"bash"};
+  cfg.custom_system_prompt = "Custom system prompt";
+  cfg.auto_compaction = true;
+
+  ExtState ext;
+  ext.cwd = tmp.path.string();
+  ext.context_files = {
+      "# " + (tmp.path / "AGENTS.md").string() + "\nAlways write tests.",
+  };
+  ext.skills = {
+      Skill{.name = "active-skill", .description = "Does useful stuff", .path = "/tmp/a/SKILL.md", .disable_model_invocation = false},
+      Skill{.name = "hidden-skill", .description = "Manual only", .path = "/tmp/b/SKILL.md", .disable_model_invocation = true},
+  };
+
+  SessionState sess = session_create(cfg.agent_dir, cfg.cwd, std::nullopt, false);
+  sess = session_append_message(std::move(sess), {.role = "user", .content = {{.type = "text", .text = "Hello world"}}, .timestamp = 1});
+  sess = session_append_message(std::move(sess), {.role = "assistant", .content = {{.type = "text", .text = "Hi there, let me check."}}, .timestamp = 2});
+  sess = session_append_message(std::move(sess), {.role = "toolResult", .content = {{.type = "text", .text = "file contents here"}}, .timestamp = 3});
+
+  auto agent = agent_create(
+      cfg,
+      AuthState{},
+      ModelCatalog{},
+      std::move(sess),
+      McpState{},
+      std::move(ext));
+  agent->model.provider = "anthropic";
+  agent->model.id = "claude-sonnet-4-5";
+  agent->model.context_window = 200000;
+
+  const ContextBreakdown b = agent_context_breakdown(*agent);
+  CHECK(b.model_provider == "anthropic");
+  CHECK(b.model_id == "claude-sonnet-4-5");
+  CHECK(b.context_window == 200000);
+  CHECK(b.system_prompt_tokens > 0);
+  CHECK(b.context_files.size() == 1);
+  CHECK(b.context_files_tokens > 0);
+  CHECK(b.active_skills_count == 1);
+  CHECK(b.total_skills_count == 2);
+  CHECK(b.skills_tokens > 0);
+  CHECK(b.builtin_tools.size() == 1);
+  CHECK(b.builtin_tools[0].first == "read");
+  CHECK(b.tools_tokens > 0);
+  CHECK(b.total_messages == 3);
+  CHECK(b.user_messages == 1);
+  CHECK(b.assistant_messages == 1);
+  CHECK(b.tool_result_messages == 1);
+  CHECK(b.messages_tokens > 0);
+  CHECK(b.total_tokens() == b.system_prompt_tokens + b.context_files_tokens + b.skills_tokens + b.tools_tokens + b.messages_tokens);
+
+  const std::string report = format_context_breakdown(b, cfg.cwd);
+  CHECK(report.find("Context Usage") != std::string::npos);
+  CHECK(report.find("anthropic/claude-sonnet-4-5") != std::string::npos);
+  CHECK(report.find("Auto-compaction: on") != std::string::npos);
+  CHECK(report.find("AGENTS.md") != std::string::npos);
+  CHECK(report.find("1 active / 2 loaded") != std::string::npos);
+  CHECK(report.find("1 built-in, 0 MCP") != std::string::npos);
+  CHECK(report.find("3 messages") != std::string::npos);
+  CHECK(report.find("Free space:") != std::string::npos);
+}

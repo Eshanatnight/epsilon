@@ -290,6 +290,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           {"/share", "Share session"},
           {"/tree", "Navigate session tree"},
           {"/compact", "Compact conversation context"},
+          {"/context", "Show context window usage breakdown"},
           {"/login", "Save provider API key"},
           {"/logout", "Remove provider credentials"},
           {"/model", "Select model"},
@@ -905,6 +906,11 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       else add_system_msg("No assistant message to copy.", true);
       return false;
     }
+    if (cmd == "/context") {
+      const auto breakdown = agent_context_breakdown(agent);
+      add_system_msg(format_context_breakdown(breakdown, agent.config.cwd));
+      return false;
+    }
     if (cmd == "/session") {
       const auto st = session_get_stats(agent.session);
       std::ostringstream oss;
@@ -1133,7 +1139,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       return false;
     }
     if (cmd == "/help") {
-      add_system_msg("Commands: /new /resume /name /fork /clone /import /export /share /tree /compact /login /logout /model /scoped-models /thinking /theme /mcp /skills /skill:name /settings /copy /session /changelog /bug /hotkeys /trust /reload /quit");
+      add_system_msg("Commands: /new /resume /name /fork /clone /import /export /share /tree /compact /context /login /logout /model /scoped-models /thinking /theme /mcp /skills /skill:name /settings /copy /session /changelog /bug /hotkeys /trust /reload /quit");
       return false;
     }
 
