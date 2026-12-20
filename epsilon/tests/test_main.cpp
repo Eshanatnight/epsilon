@@ -223,6 +223,14 @@ TEST_CASE("TUI pure renderers match epsilon layout") {
     CHECK(collapsed.find("2 earlier lines") != std::string::npos);
     CHECK(collapsed.find("l7") != std::string::npos);
 
+    TranscriptItem bash_err = bash_item;
+    bash_err.is_error = true;
+    bash_err.duration_ms = 800;
+    const std::string err_collapsed = render_element_to_string(render_tool_execution(bash_err, dark, false), 80, 14);
+    CHECK(err_collapsed.find("2 earlier lines") != std::string::npos);
+    CHECK(err_collapsed.find("l7") != std::string::npos);
+    CHECK(err_collapsed.find("Took 0.8s") != std::string::npos);
+
     TranscriptItem read_item;
     read_item.role = "tool";
     read_item.tool_name = "read";

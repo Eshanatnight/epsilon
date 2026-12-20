@@ -462,6 +462,13 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         ti.pending = true;
         ti.start_ms = now_ms();
         transcript.push_back(std::move(ti));
+      } else if (type == "tool_execution_update") {
+        if (!transcript.empty() && transcript.back().role == "tool" && transcript.back().pending &&
+            ev.contains("partialResult") && ev["partialResult"].contains("content")) {
+          for (const auto& b : ev["partialResult"]["content"]) {
+            if (b.value("type", "") == "text") transcript.back().text += b.value("text", "");
+          }
+        }
       } else if (type == "tool_execution_end") {
         status_notice.clear();
         const std::string tname = ev.value("toolName", "");

@@ -82,7 +82,7 @@ ftxui::Element render_tool_title_line(const TranscriptItem& item, const Theme& t
 
   if (item.tool_name == "bash") {
     const std::string cmd_disp = item.tool_arg.empty() ? "..." : item.tool_arg;
-    return ftxui::text("$ " + cmd_disp) | ftxui::bold | ftxui::color(title_col);
+    return ftxui::paragraph("$ " + cmd_disp) | ftxui::bold | ftxui::color(title_col);
   }
   if (item.tool_name == "read") {
     ftxui::Elements parts = {
@@ -169,7 +169,8 @@ ftxui::Element render_tool_output_line(std::string_view line, std::string_view t
       return render_syntax_line(line, lang, theme);
     }
   }
-  return ftxui::text(std::string(line)) | ftxui::color(to_ftxui_color(theme, "toolOutput"));
+  if (line.empty()) return ftxui::text("");
+  return ftxui::paragraph(std::string(line)) | ftxui::color(to_ftxui_color(theme, "toolOutput"));
 }
 
 bool is_syntax_keyword(std::string_view word) {
@@ -1069,20 +1070,20 @@ ftxui::Elements render_diff_lines(const std::vector<std::string>& lines, const T
     if (line.starts_with("+")) {
       out.push_back(ftxui::hbox({
           ftxui::text(fmt_ln(new_ln++)) | ftxui::color(dim_col),
-          ftxui::text(line) | ftxui::color(add_col),
+          ftxui::paragraph(line) | ftxui::color(add_col) | ftxui::flex,
       }));
       continue;
     }
     if (line.starts_with("-")) {
       out.push_back(ftxui::hbox({
           ftxui::text(fmt_ln(old_ln++)) | ftxui::color(dim_col),
-          ftxui::text(line) | ftxui::color(rem_col),
+          ftxui::paragraph(line) | ftxui::color(rem_col) | ftxui::flex,
       }));
       continue;
     }
     out.push_back(ftxui::hbox({
         ftxui::text(fmt_ln(new_ln)) | ftxui::color(dim_col),
-        ftxui::text(line) | ftxui::color(ctx_col),
+        ftxui::paragraph(line) | ftxui::color(ctx_col) | ftxui::flex,
     }));
     ++old_ln;
     ++new_ln;
@@ -1124,10 +1125,12 @@ ftxui::Element render_tool_execution(const TranscriptItem& item, const Theme& th
       content.push_back(ftxui::text(""));
       if (is_edit && !item.is_error) {
         for (auto& el : render_diff_lines(lines, theme)) content.push_back(std::move(el));
-      } else if (item.is_error) {
+      } else if (item.is_error && !is_bash) {
         const std::size_t limit = expand_tools ? lines.size() : std::min(lines.size(), preview_limit);
         for (std::size_t i = 0; i < limit; ++i) {
-          content.push_back(ftxui::text(replace_tabs(lines[i])) | ftxui::color(to_ftxui_color(theme, "error")));
+          const std::string clean = replace_tabs(lines[i]);
+          content.push_back((clean.empty() ? ftxui::text("") : ftxui::paragraph(clean)) |
+                            ftxui::color(to_ftxui_color(theme, "error")));
         }
         if (!expand_tools && lines.size() > preview_limit) {
           const std::size_t remaining = lines.size() - preview_limit;
@@ -1171,9 +1174,11 @@ ftxui::Element render_tool_execution(const TranscriptItem& item, const Theme& th
 
   if (item.tool_name == "bash") {
     if (item.pending && item.start_ms > 0 && now_ms_val >= item.start_ms) {
+      content.push_back(ftxui::text(""));
       content.push_back(ftxui::text("Elapsed " + format_duration_ms(now_ms_val - item.start_ms)) |
                         ftxui::color(to_ftxui_color(theme, "muted")));
     } else if (!item.pending && item.duration_ms >= 0) {
+      content.push_back(ftxui::text(""));
       content.push_back(ftxui::text("Took " + format_duration_ms(item.duration_ms)) |
                         ftxui::color(to_ftxui_color(theme, "muted")));
     }
