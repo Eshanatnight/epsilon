@@ -211,7 +211,7 @@ CompactionResult agent_compact(AgentContext& ctx, const std::string& custom_inst
   {
     std::lock_guard<std::mutex> lock(ctx.state_mutex);
     m = ctx.model;
-    key = auth_resolve_api_key(ctx.auth, m.provider, models_provider_api_key(ctx.models, m.provider)).value_or("");
+    key = auth_resolve_api_key_mut(ctx.auth, m.provider, models_provider_api_key(ctx.models, m.provider)).value_or("");
     sess = ctx.session;
   }
 
@@ -272,7 +272,7 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
       cur_model = ctx.model;
       cur_thinking = ctx.thinking_level;
       sctx = session_build_context(ctx.session);
-      api_key = auth_resolve_api_key(ctx.auth, cur_model.provider, models_provider_api_key(ctx.models, cur_model.provider)).value_or("");
+      api_key = auth_resolve_api_key_mut(ctx.auth, cur_model.provider, models_provider_api_key(ctx.models, cur_model.provider)).value_or("");
     }
 
     if (ctx.config.auto_compaction && cur_model.api != "acp" &&

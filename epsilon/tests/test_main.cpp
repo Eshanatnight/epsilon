@@ -842,3 +842,36 @@ TEST_CASE("OpenAI Completions and Responses thinking_delta streaming") {
     CHECK(st.out.content[0].thinking == "plan details");
   }
 }
+
+TEST_CASE("Auth: OAuth PKCE, authorize URL, expiration, and locked auth.json persistence") {
+  // RFC 7636 Appendix B test vector for S256
+  CHECK(auth_pkce_challenge_s256("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") ==
+        "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+
+  const auto cfg = auth_get_oauth_provider("anthropic");
+  REQUIRE(cfg.has_value());
+  const auto start = auth_start_oauth(*cfg);
+  CHECK(start.authorize_url.find("code_challenge_method=S256") != std::string::npos);
+  CHECK(start.authorize_url.find("response_type=code") != std::string::npos);
+  CHECK_FALSE(start.verifier.empty());
+
+  TempDir tmp;
+  AuthState st = auth_load(tmp.path);
+  Credential c;
+  c.type = "oauth";
+  c.access = "tok-123";
+  c.refresh = "ref-456";
+  c.expires = now_ms() + 3600000;
+  st = auth_set_oauth_credential(std::move(st), "anthropic", c);
+  CHECK_FALSE(auth_is_credential_expired(c));
+  CHECK(auth_resolve_api_key(st, "anthropic") == "tok-123");
+
+  const AuthState reloaded = auth_load(tmp.path);
+  REQUIRE(reloaded.credentials.contains("anthropic"));
+  CHECK(reloaded.credentials.at("anthropic").type == "oauth");
+  CHECK(reloaded.credentials.at("anthropic").refresh == "ref-456");
+
+  Credential expired = c;
+  expired.expires = now_ms() - 1000;
+  CHECK(auth_is_credential_expired(expired));
+}

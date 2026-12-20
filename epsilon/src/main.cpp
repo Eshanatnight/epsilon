@@ -112,9 +112,32 @@ int main(int argc, char* argv[]) {
     const std::string prov = sargs.size() >= 2 ? sargs[1] : "";
     if (action == "login" && !prov.empty()) {
       std::string key;
+      bool use_oauth = false;
       for (size_t i = 2; i < sargs.size(); ++i) {
         if (sargs[i] == "--api-key" && i + 1 < sargs.size()) key = sargs[++i];
         else if (sargs[i].starts_with("--api-key=")) key = sargs[i].substr(10);
+        else if (sargs[i] == "--oauth") use_oauth = true;
+      }
+      if (use_oauth) {
+        const auto oauth_cfg = auth_get_oauth_provider(prov);
+        if (!oauth_cfg) {
+          std::cerr << "OAuth is not supported for provider: " << prov << "\n";
+          return 1;
+        }
+        const auto start = auth_start_oauth(*oauth_cfg);
+        std::cout << "Open this URL in your browser to authorize " << oauth_cfg->name << ":\n"
+                  << start.authorize_url << "\n\nPaste authorization code or callback URL: ";
+        std::string code_input;
+        std::getline(std::cin, code_input);
+        std::string err;
+        const auto cred = auth_exchange_oauth_code(*oauth_cfg, code_input, start.verifier, err);
+        if (!cred) {
+          std::cerr << "OAuth login failed: " << err << "\n";
+          return 1;
+        }
+        auth_set_oauth_credential(std::move(auth), prov, *cred);
+        std::cout << "Saved OAuth credentials for " << prov << "\n";
+        return 0;
       }
       if (key.empty()) { std::cout << "Enter API key for " << prov << ": "; std::getline(std::cin, key); }
       auth_set_api_key(std::move(auth), prov, trim_str(key));
