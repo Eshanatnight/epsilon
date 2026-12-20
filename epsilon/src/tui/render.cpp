@@ -440,6 +440,150 @@ ftxui::Element render_header(
   return ftxui::vbox(std::move(expanded_rows));
 }
 
+std::string render_latex_text(std::string_view expr) {
+  static const std::pair<const char*, const char*> kCmds[] = {
+      {"\\alpha", "α"},   {"\\beta", "β"},     {"\\gamma", "γ"},   {"\\delta", "δ"},
+      {"\\epsilon", "ε"}, {"\\theta", "θ"},    {"\\lambda", "λ"},  {"\\mu", "μ"},
+      {"\\pi", "π"},      {"\\sigma", "σ"},    {"\\phi", "φ"},     {"\\omega", "ω"},
+      {"\\Sigma", "Σ"},   {"\\Delta", "Δ"},    {"\\Omega", "Ω"},   {"\\times", "×"},
+      {"\\div", "÷"},     {"\\pm", "±"},       {"\\leq", "≤"},     {"\\geq", "≥"},
+      {"\\neq", "≠"},     {"\\approx", "≈"},   {"\\infty", "∞"},   {"\\sum", "∑"},
+      {"\\prod", "∏"},    {"\\int", "∫"},      {"\\partial", "∂"}, {"\\nabla", "∇"},
+      {"\\sqrt", "√"},    {"\\in", "∈"},       {"\\notin", "∉"},   {"\\subset", "⊂"},
+      {"\\forall", "∀"},  {"\\exists", "∃"},   {"\\Rightarrow", "⇒"}, {"\\rightarrow", "→"},
+      {"\\to", "→"},      {"\\leftarrow", "←"}, {"\\cdot", "·"},
+  };
+  auto sup_char = [](char c) -> const char* {
+    switch (c) {
+      case '0': return "⁰"; case '1': return "¹"; case '2': return "²"; case '3': return "³";
+      case '4': return "⁴"; case '5': return "⁵"; case '6': return "⁶"; case '7': return "⁷";
+      case '8': return "⁸"; case '9': return "⁹"; case '+': return "⁺"; case '-': return "⁻";
+      case 'n': return "ⁿ"; case 'i': return "ⁱ"; default: return nullptr;
+    }
+  };
+  auto sub_char = [](char c) -> const char* {
+    switch (c) {
+      case '0': return "₀"; case '1': return "₁"; case '2': return "₂"; case '3': return "₃";
+      case '4': return "₄"; case '5': return "₅"; case '6': return "₆"; case '7': return "₇";
+      case '8': return "₈"; case '9': return "₉"; case '+': return "₊"; case '-': return "₋";
+      case 'i': return "ᵢ"; case 'j': return "ⱼ"; case 'n': return "ₙ"; default: return nullptr;
+    }
+  };
+
+  std::string s(expr);
+  // Handle \frac{a}{b}
+  size_t fp = 0;
+  while ((fp = s.find("\\frac{", fp)) != std::string::npos) {
+    const size_t a_end = s.find('}', fp + 6);
+    if (a_end == std::string::npos || a_end + 1 >= s.size() || s[a_end + 1] != '{') break;
+    const size_t b_end = s.find('}', a_end + 2);
+    if (b_end == std::string::npos) break;
+    const std::string a = s.substr(fp + 6, a_end - (fp + 6));
+    const std::string b = s.substr(a_end + 2, b_end - (a_end + 2));
+    const std::string repl = "(" + a + ")/(" + b + ")";
+    s.replace(fp, b_end - fp + 1, repl);
+    fp += repl.size();
+  }
+  for (const auto& [cmd, uni] : kCmds) {
+    size_t pos = 0;
+    const std::string cstr(cmd);
+    while ((pos = s.find(cstr, pos)) != std::string::npos) {
+      s.replace(pos, cstr.size(), uni);
+      pos += std::string(uni).size();
+    }
+  }
+
+  std::string out;
+  for (size_t i = 0; i < s.size(); ++i) {
+    if ((s[i] == '^' || s[i] == '_') && i + 1 < s.size()) {
+      const bool is_sup = (s[i] == '^');
+      if (s[i + 1] == '{') {
+        const size_t end = s.find('}', i + 2);
+        if (end != std::string::npos) {
+          bool all_mapped = true;
+          std::string mapped;
+          for (size_t k = i + 2; k < end; ++k) {
+            const char* m = is_sup ? sup_char(s[k]) : sub_char(s[k]);
+            if (!m) { all_mapped = false; break; }
+            mapped += m;
+          }
+          if (all_mapped) { out += mapped; i = end; continue; }
+        }
+      } else {
+        if (const char* m = is_sup ? sup_char(s[i + 1]) : sub_char(s[i + 1])) {
+          out += m;
+          ++i;
+          continue;
+        }
+      }
+    }
+    if (s[i] != '{' && s[i] != '}') out.push_back(s[i]);
+  }
+  return out;
+}
+
+std::vector<std::string> render_mermaid_ascii(std::string_view src) {
+  const auto lines = split_lines(src);
+  std::vector<std::string> out;
+  auto parse_node = [](std::string raw) -> std::pair<std::string, std::string> {
+    raw = trim_str(raw);
+    for (const auto [open, close] : std::array<std::pair<char, char>, 3>{{{'[', ']'}, {'(', ')'}, {'{', '}'}}}) {
+      const size_t p = raw.find(open);
+      const size_t q = raw.rfind(close);
+      if (p != std::string::npos && q != std::string::npos && q > p) {
+        return {trim_str(raw.substr(0, p)), trim_str(raw.substr(p + 1, q - p - 1))};
+      }
+    }
+    return {raw, raw};
+  };
+
+  struct Edge { std::string from, label, to; };
+  std::vector<Edge> edges;
+  for (const auto& raw_line : lines) {
+    const std::string line = trim_str(raw_line);
+    if (line.empty() || line.starts_with("%%") || line.starts_with("flowchart") || line.starts_with("graph") || line.starts_with("sequenceDiagram")) {
+      continue;
+    }
+    for (const char* arrow : {"-->", "-.->", "==>", "->>", "-->>"}) {
+      const size_t ap = line.find(arrow);
+      if (ap != std::string::npos) {
+        std::string lhs = trim_str(line.substr(0, ap));
+        std::string rhs = trim_str(line.substr(ap + std::string(arrow).size()));
+        std::string lbl;
+        if (rhs.starts_with("|")) {
+          const size_t e2 = rhs.find('|', 1);
+          if (e2 != std::string::npos) {
+            lbl = trim_str(rhs.substr(1, e2 - 1));
+            rhs = trim_str(rhs.substr(e2 + 1));
+          }
+        } else if (const size_t col = rhs.find(':'); col != std::string::npos && std::string(arrow).find(">>") != std::string::npos) {
+          lbl = trim_str(rhs.substr(col + 1));
+          rhs = trim_str(rhs.substr(0, col));
+        }
+        const auto [f_id, f_lbl] = parse_node(lhs);
+        const auto [t_id, t_lbl] = parse_node(rhs);
+        edges.push_back({f_lbl.empty() ? f_id : f_lbl, lbl, t_lbl.empty() ? t_id : t_lbl});
+        break;
+      }
+    }
+  }
+
+  if (edges.empty()) {
+    out.push_back("┌─ mermaid ─────────────────────────┐");
+    for (const auto& l : lines) {
+      if (!trim_str(l).empty()) out.push_back("│ " + l);
+    }
+    out.push_back("└───────────────────────────────────┘");
+    return out;
+  }
+
+  for (const auto& e : edges) {
+    const std::string arrow = e.label.empty() ? " ──▶ " : (" ──(" + e.label + ")──▶ ");
+    out.push_back("[" + e.from + "]" + arrow + "[" + e.to + "]");
+  }
+  return out;
+}
+
 ftxui::Element render_inline_markdown(std::string_view line, const Theme& theme, std::string_view base_color_token) {
   if (line.empty()) return ftxui::text("");
 
@@ -465,6 +609,16 @@ ftxui::Element render_inline_markdown(std::string_view line, const Theme& theme,
       if (close != std::string_view::npos) {
         flush_plain(i);
         spans.push_back(ftxui::text(std::string(line.substr(i + 1, close - i - 1))) | ftxui::color(code_col));
+        i = close + 1;
+        pos = i;
+        continue;
+      }
+    }
+    if (line[i] == '$' && (i + 1 < line.size() && line[i + 1] != '$')) {
+      const std::size_t close = line.find('$', i + 1);
+      if (close != std::string_view::npos && close > i + 1) {
+        flush_plain(i);
+        spans.push_back(ftxui::text(render_latex_text(line.substr(i + 1, close - i - 1))) | ftxui::color(code_col));
         i = close + 1;
         pos = i;
         continue;
@@ -511,7 +665,7 @@ ftxui::Element render_inline_markdown(std::string_view line, const Theme& theme,
   flush_plain(line.size());
 
   if (spans.size() == 1) return std::move(spans.front());
-  return ftxui::hflow(std::move(spans));
+  return ftxui::hbox(std::move(spans));
 }
 
 std::vector<std::string> parse_table_row(std::string_view line) {
@@ -610,20 +764,54 @@ ftxui::Element render_markdown(std::string_view text, const Theme& theme, std::s
   const auto lines = split_lines(text);
   ftxui::Elements out;
   bool in_code_block = false;
+  bool in_math_block = false;
   std::string code_lang;
+  std::string mermaid_buf;
+  std::string math_buf;
 
   for (std::size_t idx = 0; idx < lines.size(); ++idx) {
     const std::string& line = lines[idx];
     const std::string_view sv(line);
+    if (!in_code_block && trim_str(line) == "$$") {
+      in_math_block = !in_math_block;
+      if (!in_math_block && !math_buf.empty()) {
+        out.push_back(ftxui::text("  " + render_latex_text(trim_str(math_buf))) | ftxui::color(to_ftxui_color(theme, "mdCode")));
+        math_buf.clear();
+      }
+      continue;
+    }
+    if (in_math_block) {
+      if (!math_buf.empty()) math_buf += " ";
+      math_buf += line;
+      continue;
+    }
     if (sv.starts_with("```")) {
       in_code_block = !in_code_block;
-      if (in_code_block) code_lang = trim_str(std::string(sv.substr(3)));
-      else code_lang.clear();
-      out.push_back(ftxui::text(line) | ftxui::color(to_ftxui_color(theme, "mdCodeBlockBorder")));
+      if (in_code_block) {
+        code_lang = to_lower_str(trim_str(std::string(sv.substr(3))));
+        mermaid_buf.clear();
+        if (code_lang != "mermaid") {
+          out.push_back(ftxui::text(line) | ftxui::color(to_ftxui_color(theme, "mdCodeBlockBorder")));
+        }
+      } else {
+        if (code_lang == "mermaid") {
+          for (const auto& ml : render_mermaid_ascii(mermaid_buf)) {
+            out.push_back(ftxui::text("  " + ml) | ftxui::color(to_ftxui_color(theme, "accent")));
+          }
+          mermaid_buf.clear();
+        } else {
+          out.push_back(ftxui::text(line) | ftxui::color(to_ftxui_color(theme, "mdCodeBlockBorder")));
+        }
+        code_lang.clear();
+      }
       continue;
     }
     if (in_code_block) {
-      out.push_back(ftxui::hbox({ftxui::text("  "), render_syntax_line(sv, code_lang, theme)}));
+      if (code_lang == "mermaid") {
+        mermaid_buf += line + "\n";
+      } else {
+        out.push_back(ftxui::hbox({ftxui::text("  "), render_syntax_line(sv, code_lang, theme)}));
+      }
       continue;
     }
     if (idx + 1 < lines.size() && is_table_separator_row(lines[idx + 1])) {
@@ -681,7 +869,8 @@ ftxui::Element render_markdown(std::string_view text, const Theme& theme, std::s
         continue;
       }
     }
-    if (sv.find('`') != std::string_view::npos || sv.find('*') != std::string_view::npos || sv.find('[') != std::string_view::npos) {
+    if (sv.find('`') != std::string_view::npos || sv.find('*') != std::string_view::npos ||
+        sv.find('[') != std::string_view::npos || sv.find('$') != std::string_view::npos) {
       out.push_back(render_inline_markdown(sv, theme, base_color_token));
     } else {
       out.push_back(ftxui::paragraph(line) | ftxui::color(to_ftxui_color(theme, base_color_token)));

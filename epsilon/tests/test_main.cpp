@@ -1075,3 +1075,19 @@ TEST_CASE("Image dimension detection, terminal protocol detection, and Kitty/iTe
   const std::string iterm = format_iterm2_image_escape("AAAA", 20, 10);
   CHECK(iterm.find("\x1b]1337;File=inline=1;width=20;height=10;preserveAspectRatio=1:AAAA\x07") != std::string::npos);
 }
+
+TEST_CASE("Mermaid and LaTeX rendering in markdown") {
+  CHECK(render_latex_text("\\alpha + \\beta^2 = \\frac{1}{2}") == "α + β² = (1)/(2)");
+  CHECK(render_latex_text("x_{i} \\to \\infty") == "xᵢ → ∞");
+
+  const auto diag = render_mermaid_ascii("flowchart LR\n  A[Start] --> |ok| B[Done]\n");
+  REQUIRE(diag.size() == 1);
+  CHECK(diag[0] == "[Start] ──(ok)──▶ [Done]");
+
+  const Theme dark = theme_builtin_dark();
+  const std::string md_out = render_element_to_string(
+      render_markdown("Inline $\\pi r^2$\n\n```mermaid\nA[Input] --> B[Output]\n```", dark),
+      80, 8);
+  CHECK(md_out.find("π r²") != std::string::npos);
+  CHECK(md_out.find("[Input] ──▶ [Output]") != std::string::npos);
+}

@@ -69,6 +69,9 @@ ftxui::Element render_header(
 std::string language_from_path(std::string_view path);
 ftxui::Element render_syntax_line(std::string_view line, std::string_view lang, const Theme& theme);
 ftxui::Element render_inline_markdown(std::string_view line, const Theme& theme, std::string_view base_color_token = "text");
+std::string render_latex_text(std::string_view expr);
+std::vector<std::string> render_mermaid_ascii(std::string_view src);
+
 ftxui::Element render_markdown(std::string_view text, const Theme& theme, std::string_view base_color_token = "text");
 ftxui::Element render_user_message(const TranscriptItem& item, const Theme& theme);
 ftxui::Element render_assistant_message(const TranscriptItem& item, const Theme& theme, bool show_thinking);
