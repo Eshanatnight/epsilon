@@ -967,3 +967,51 @@ TEST_CASE("Transports, proxy, provider retries, and cache warmer") {
   CHECK(warm.model.max_tokens == 1);
   CHECK(warm.thinking_level == ThinkingLevel::Off);
 }
+
+TEST_CASE("MCP OAuth tokens, deferred/codemode exposure, tool_search, and resource tools") {
+  TempDir tmp;
+  McpState st = mcp_load(tmp.path, tmp.path.string(), true);
+  st = mcp_set_oauth_token(std::move(st), "srv1", McpOAuthToken{
+      .access_token = "mcp-acc-1",
+      .refresh_token = "mcp-ref-1",
+      .expires_at = now_ms() + 3600000,
+      .token_endpoint = "https://example.com/token",
+      .client_id = "cid-1",
+  });
+  const McpState reloaded = mcp_load(tmp.path, tmp.path.string(), true);
+  REQUIRE(reloaded.oauth_tokens.contains("srv1"));
+  CHECK(reloaded.oauth_tokens.at("srv1").access_token == "mcp-acc-1");
+  CHECK(reloaded.oauth_tokens.at("srv1").refresh_token == "mcp-ref-1");
+
+  McpServerState s_def;
+  s_def.config = McpServerConfig{.name = "def", .type = "stdio", .exposure = "deferred"};
+  s_def.connected = true;
+  s_def.tools.push_back({.server_name = "def", .tool_name = "ping", .registered_name = "mcp__def__ping", .description = "Ping server", .input_schema = {{"type", "object"}}});
+  st.servers["def"] = s_def;
+
+  McpServerState s_cm;
+  s_cm.config = McpServerConfig{.name = "cm", .type = "stdio", .exposure = "codemode"};
+  s_cm.connected = true;
+  s_cm.tools.push_back({.server_name = "cm", .tool_name = "eval", .registered_name = "mcp__cm__eval", .description = "Eval", .input_schema = {{"type", "object"}}});
+  st.servers["cm"] = s_cm;
+
+  auto mtx = std::make_shared<std::mutex>();
+  auto tools = mcp_registered_tools(mtx, &st);
+  auto has_tool = [&](const std::string& n) {
+    return std::any_of(tools.begin(), tools.end(), [&](const RegisteredTool& rt) { return rt.definition.name == n; });
+  };
+  CHECK(has_tool("tool_search"));
+  CHECK(has_tool("list_mcp_resources"));
+  CHECK(has_tool("list_mcp_resource_templates"));
+  CHECK(has_tool("read_mcp_resource"));
+  CHECK_FALSE(has_tool("mcp__def__ping"));
+  CHECK_FALSE(has_tool("mcp__cm__eval"));
+
+  auto ts = std::find_if(tools.begin(), tools.end(), [](const RegisteredTool& rt) { return rt.definition.name == "tool_search"; });
+  REQUIRE(ts != tools.end());
+  ToolContext tctx;
+  const auto res = ts->execute({{"query", "ping"}}, tctx);
+  CHECK_FALSE(res.is_error);
+  tools = mcp_registered_tools(mtx, &st);
+  CHECK(has_tool("mcp__def__ping"));
+}

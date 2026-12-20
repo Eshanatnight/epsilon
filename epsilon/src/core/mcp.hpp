@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -46,11 +47,21 @@ struct McpServerState {
   int http_next_id = 1;
 };
 
+struct McpOAuthToken {
+  std::string access_token;
+  std::string refresh_token;
+  std::int64_t expires_at = 0;
+  std::string token_endpoint;
+  std::string client_id;
+};
+
 struct McpState {
   std::filesystem::path agent_dir;
   std::string cwd;
   std::map<std::string, McpServerState> servers;
   std::map<std::string, std::string> auth_tokens;
+  std::map<std::string, McpOAuthToken> oauth_tokens;
+  std::set<std::string> activated_deferred_tools;
 };
 
 McpState mcp_load(const std::filesystem::path& agent_dir, const std::string& cwd, bool trust_project = true);
@@ -65,7 +76,11 @@ McpState mcp_set_exposure(McpState state, const std::string& name, const std::st
 McpState mcp_add_server(McpState state, McpServerConfig cfg);
 std::pair<McpState, bool> mcp_remove_server(McpState state, const std::string& name);
 McpState mcp_set_bearer_token(McpState state, const std::string& server_name, const std::string& token);
+McpState mcp_set_oauth_token(McpState state, const std::string& server_name, McpOAuthToken token);
 McpState mcp_clear_bearer_token(McpState state, const std::string& server_name);
 
 std::vector<RegisteredTool> mcp_registered_tools(std::shared_ptr<std::mutex> state_mtx, McpState* state_ptr);
 ToolResult mcp_call_tool(McpState& state, const std::string& server_name, const std::string& tool_name, const nlohmann::json& args);
+ToolResult mcp_list_resources(McpState& state, const std::string& server_name, const std::string& cursor = "");
+ToolResult mcp_list_resource_templates(McpState& state, const std::string& server_name);
+ToolResult mcp_read_resource(McpState& state, const std::string& server_name, const std::string& uri);
