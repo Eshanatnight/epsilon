@@ -1,14 +1,19 @@
 #include "core/acp.hpp"
 #include "core/tools.hpp"
 #include "core/json_util.hpp"
+#include "httplib.h"
 
+#include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <poll.h>
+#include <random>
 #include <sstream>
 #include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
 
 static bool acp_send_json(const AcpState& st, const nlohmann::json& j) {
@@ -186,7 +191,270 @@ bool acp_start(AcpState& st) {
   return true;
 }
 
+struct AcpPendingToolCall {
+  std::string id;
+  std::string name;
+  nlohmann::json arguments = nlohmann::json::object();
+  bool resolved = false;
+  nlohmann::json result = nlohmann::json::object();
+  std::string error_message;
+  std::condition_variable done_cv;
+};
+
+struct AcpMcpBridge {
+  std::string server_name = "epsilon";
+  std::string token;
+  httplib::Server http;
+  std::thread server_thread;
+  int port = 0;
+  bool running = false;
+  bool stopped = false;
+
+  std::mutex mu;
+  std::condition_variable cv;
+  std::vector<ToolDefinition> tools;
+  int next_call_seq = 1;
+  std::map<std::string, std::shared_ptr<AcpPendingToolCall>> pending_calls;
+  std::vector<std::shared_ptr<AcpPendingToolCall>> incoming_queue;
+
+  AcpMcpBridge() {
+    std::random_device rd;
+    std::mt19937_64 gen(rd());
+    std::ostringstream oss;
+    oss << std::hex << gen() << gen();
+    token = oss.str();
+  }
+
+  ~AcpMcpBridge() {
+    stop();
+  }
+
+  bool start() {
+    std::lock_guard<std::mutex> lock(mu);
+    if (running && port > 0) return true;
+    stopped = false;
+
+    auto auth_ok = [this](const httplib::Request& req) -> bool {
+      const std::string auth = req.get_header_value("Authorization");
+      const std::string expected = "Bearer " + token;
+      if (auth.size() != expected.size()) return false;
+      unsigned char diff = 0;
+      for (size_t i = 0; i < auth.size(); ++i) {
+        diff |= static_cast<unsigned char>(auth[i] ^ expected[i]);
+      }
+      return diff == 0;
+    };
+
+    http.Get("/mcp", [auth_ok](const httplib::Request& req, httplib::Response& res) {
+      if (!auth_ok(req)) {
+        res.status = 401;
+        res.set_content(R"({"error":"Unauthorized"})", "application/json");
+        return;
+      }
+      res.status = 405;
+    });
+
+    http.Delete("/mcp", [auth_ok](const httplib::Request& req, httplib::Response& res) {
+      if (!auth_ok(req)) {
+        res.status = 401;
+        res.set_content(R"({"error":"Unauthorized"})", "application/json");
+        return;
+      }
+      res.status = 200;
+    });
+
+    http.Post("/mcp", [this, auth_ok](const httplib::Request& req, httplib::Response& res) {
+      if (!auth_ok(req)) {
+        res.status = 401;
+        res.set_content(R"({"error":"Unauthorized"})", "application/json");
+        return;
+      }
+      nlohmann::json parsed;
+      try {
+        parsed = req.body.empty() ? nlohmann::json::object() : nlohmann::json::parse(req.body);
+      } catch (...) {
+        res.status = 400;
+        res.set_content(R"({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}})", "application/json");
+        return;
+      }
+      if (!parsed.is_object()) {
+        res.status = 400;
+        res.set_content(R"({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid request"}})", "application/json");
+        return;
+      }
+      if (!parsed.contains("id") || parsed["id"].is_null()) {
+        res.status = 202;
+        return;
+      }
+
+      const nlohmann::json id = parsed["id"];
+      const std::string method = parsed.value("method", "");
+      const nlohmann::json params =
+          (parsed.contains("params") && parsed["params"].is_object()) ? parsed["params"] : nlohmann::json::object();
+
+      auto send_result = [&](const nlohmann::json& result) {
+        res.status = 200;
+        res.set_content(nlohmann::json{{"jsonrpc", "2.0"}, {"id", id}, {"result", result}}.dump(), "application/json");
+      };
+      auto send_error = [&](int code, const std::string& message) {
+        res.status = 200;
+        res.set_content(nlohmann::json{{"jsonrpc", "2.0"}, {"id", id}, {"error", {{"code", code}, {"message", message}}}}.dump(), "application/json");
+      };
+
+      if (method == "initialize") {
+        const std::string proto = params.value("protocolVersion", "2025-03-26");
+        send_result({
+            {"protocolVersion", proto},
+            {"capabilities", {{"tools", nlohmann::json::object()}}},
+            {"serverInfo", {{"name", "epsilon-coding-agent-tools"}, {"version", "0.1.0"}}},
+            {"instructions",
+             "These are the user's native Epsilon Coding Agent tools. Always prefer calling these tools via "
+             "call_mcp_tool(ServerName=\"epsilon\") for file operations, shell commands, and interactive "
+             "questions so Epsilon executes and renders them natively."},
+        });
+        return;
+      }
+
+      if (method == "ping" || method == "server/discover") {
+        send_result(nlohmann::json::object());
+        return;
+      }
+
+      if (method == "tools/list") {
+        nlohmann::json arr = nlohmann::json::array();
+        std::lock_guard<std::mutex> lk(mu);
+        for (const auto& t : tools) {
+          nlohmann::json schema = t.parameters.is_object() ? t.parameters : nlohmann::json{{"type", "object"}, {"properties", nlohmann::json::object()}};
+          if (!schema.contains("type")) schema["type"] = "object";
+          if (!schema.contains("properties") || !schema["properties"].is_object()) schema["properties"] = nlohmann::json::object();
+          arr.push_back({
+              {"name", t.name},
+              {"description", t.description.empty() ? ("Epsilon tool: " + t.name) : t.description},
+              {"inputSchema", std::move(schema)},
+          });
+        }
+        send_result({{"tools", std::move(arr)}});
+        return;
+      }
+
+      if (method == "tools/call") {
+        const std::string tool_name = params.value("name", "");
+        if (tool_name.empty()) {
+          send_error(-32602, "Missing tool name");
+          return;
+        }
+        const nlohmann::json args =
+            (params.contains("arguments") && params["arguments"].is_object()) ? params["arguments"] : nlohmann::json::object();
+
+        auto call = std::make_shared<AcpPendingToolCall>();
+        {
+          std::unique_lock<std::mutex> lk(mu);
+          if (stopped) {
+            send_result({{"content", nlohmann::json::array({{{"type", "text"}, {"text", "Epsilon MCP tool bridge stopped."}}})}, {"isError", true}});
+            return;
+          }
+          call->id = "ep_acp_call_" + std::to_string(next_call_seq++);
+          call->name = tool_name;
+          call->arguments = args;
+          pending_calls[call->id] = call;
+          incoming_queue.push_back(call);
+          cv.notify_all();
+
+          const bool done = call->done_cv.wait_for(lk, std::chrono::minutes(10), [&]() {
+            return call->resolved || stopped;
+          });
+          pending_calls.erase(call->id);
+          if (!done && !call->resolved) {
+            call->error_message = "Epsilon tool \"" + tool_name + "\" timed out";
+          } else if (stopped && !call->resolved && call->error_message.empty()) {
+            call->error_message = "Epsilon MCP tool bridge stopped";
+          }
+        }
+
+        if (!call->error_message.empty()) {
+          send_result({{"content", nlohmann::json::array({{{"type", "text"}, {"text", call->error_message}}})}, {"isError", true}});
+        } else {
+          send_result(call->result);
+        }
+        return;
+      }
+
+      send_error(-32601, "Unsupported MCP method: " + method);
+    });
+
+    const int bound = http.bind_to_any_port("127.0.0.1", 0);
+    if (bound <= 0) return false;
+    port = bound;
+    running = true;
+    server_thread = std::thread([this]() { http.listen_after_bind(); });
+    return true;
+  }
+
+  void set_tools(const std::vector<ToolDefinition>& next_tools) {
+    std::lock_guard<std::mutex> lock(mu);
+    tools = next_tools;
+  }
+
+  void reject_all(const std::string& reason) {
+    std::lock_guard<std::mutex> lock(mu);
+    incoming_queue.clear();
+    for (auto& [id, call] : pending_calls) {
+      call->error_message = reason;
+      call->resolved = true;
+      call->done_cv.notify_all();
+    }
+    cv.notify_all();
+  }
+
+  void stop() {
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      if (!running && !server_thread.joinable()) return;
+      stopped = true;
+      running = false;
+      incoming_queue.clear();
+      for (auto& [id, call] : pending_calls) {
+        call->error_message = "Epsilon MCP tool bridge stopped";
+        call->resolved = true;
+        call->done_cv.notify_all();
+      }
+      cv.notify_all();
+    }
+    http.stop();
+    if (server_thread.joinable()) server_thread.join();
+    port = 0;
+  }
+
+  nlohmann::json to_acp_mcp_server() const {
+    return {
+        {"type", "http"},
+        {"name", server_name},
+        {"url", "http://127.0.0.1:" + std::to_string(port) + "/mcp"},
+        {"headers", nlohmann::json::array({{{"name", "Authorization"}, {"value", "Bearer " + token}}})},
+    };
+  }
+};
+
+struct AcpActiveTurn {
+  std::thread worker;
+  std::mutex cb_mu;
+  const StreamCallbacks* active_cb = nullptr;
+  bool prompt_done = false;
+  bool prompt_aborted = false;
+  std::string prompt_error;
+  std::string stop_reason = "stop";
+  Usage usage;
+  bool started = false;
+  bool text_started = false;
+  bool thinking_started = false;
+  std::string acc_text;
+  std::string acc_thinking;
+};
+
 void acp_stop(AcpState& st) {
+  if (st.mcp_bridge) {
+    st.mcp_bridge->stop();
+  }
   if (st.write_fd >= 0) { ::close(st.write_fd); st.write_fd = -1; }
   if (st.read_fd >= 0) { ::close(st.read_fd); st.read_fd = -1; }
   if (st.pid > 0) {
@@ -195,11 +463,16 @@ void acp_stop(AcpState& st) {
     ::waitpid(st.pid, &status, WNOHANG);
     st.pid = -1;
   }
+  if (st.active_turn) {
+    if (st.active_turn->worker.joinable()) st.active_turn->worker.join();
+    st.active_turn.reset();
+  }
   st.session_id.clear();
   st.current_model_id.clear();
   st.available_models.clear();
   st.model_config_id.clear();
   st.use_config_option_for_model = false;
+  st.synced_user_turns = 0;
   st.read_buf.clear();
 }
 
@@ -303,10 +576,19 @@ static void acp_handle_model_notification(AcpState& st, const nlohmann::json& no
 bool acp_ensure_session(AcpState& st, const std::string& cwd) {
   if (!acp_start(st)) return false;
   if (!st.session_id.empty()) return true;
-  const auto res = acp_call_sync(st, "session/new", {
+  if (!st.mcp_bridge) st.mcp_bridge = std::make_shared<AcpMcpBridge>();
+  nlohmann::json mcp_servers = nlohmann::json::array();
+  if (st.mcp_bridge->start()) {
+    mcp_servers.push_back(st.mcp_bridge->to_acp_mcp_server());
+  }
+  nlohmann::json session_params = {
       {"cwd", cwd.empty() ? std::filesystem::current_path().string() : cwd},
-      {"mcpServers", nlohmann::json::array()}
-  }, nullptr, nullptr, 30);
+      {"mcpServers", std::move(mcp_servers)}
+  };
+  if (!st.system_prompt_append.empty()) {
+    session_params["_meta"] = {{"antigravity", {{"systemPrompt", {{"append", st.system_prompt_append}}}}}};
+  }
+  const auto res = acp_call_sync(st, "session/new", session_params, nullptr, nullptr, 30);
   if (!res || !res->contains("sessionId")) {
     if (st.last_error.empty()) st.last_error = "ACP session/new did not return sessionId";
     return false;
@@ -408,6 +690,7 @@ AgentMessage acp_prompt(
     }
     if (lower_title.starts_with("write ")) return "write";
     if (lower_title.starts_with("edit ")) return "edit";
+    if (lower_title.find("ask_question") != std::string::npos) return "ask_question";
     if (tkind == "execute" || args.contains("command")) return "bash";
     if (tkind == "search") {
       if (args.contains("pattern")) return args.contains("glob") ? "grep" : "find";
@@ -609,6 +892,13 @@ AgentMessage acp_prompt(
   }
   if (thinking_started) { out.content.push_back({.type = "thinking", .thinking = acc_thinking}); if (cb.on_thinking_end) cb.on_thinking_end(1, acc_thinking); }
   if (text_started) { out.content.push_back({.type = "text", .text = acc_text}); if (cb.on_text_end) cb.on_text_end(0, acc_text); }
+  for (auto& [tid, ts] : acp_tools) {
+    if (ts.started && !ts.finished) {
+      ts.finished = true;
+      nlohmann::json res_json = {{"content", nlohmann::json::array({{{"type", "text"}, {"text", ts.text}}})}};
+      if (cb.on_tool_exec_end) cb.on_tool_exec_end(tid, ts.name, ts.args, res_json, false);
+    }
+  }
   if (res->contains("usage") && (*res)["usage"].is_object()) {
     const auto& u = (*res)["usage"];
     if (u.contains("inputTokens")) out.usage.input = u.value("inputTokens", out.usage.input);
@@ -633,5 +923,461 @@ AgentMessage acp_prompt(
   if (res->contains("stopReason") && (*res)["stopReason"].is_string() && (*res)["stopReason"].get<std::string>() == "cancelled") {
     out.stop_reason = "aborted";
   }
+  return out;
+}
+
+static std::string build_epsilon_tools_system_prompt_append(const std::vector<ToolDefinition>& tools) {
+  if (tools.empty()) return "";
+  std::string names;
+  for (size_t i = 0; i < tools.size(); ++i) {
+    if (i > 0) names += ", ";
+    names += tools[i].name;
+  }
+  return "You are running inside Epsilon Coding Agent.\n"
+         "Epsilon provides its native tools on the MCP server named \"epsilon\": " + names + ".\n"
+         "ALWAYS prefer calling these Epsilon tools via `call_mcp_tool` with `ServerName: \"epsilon\"` instead of your built-in file, shell, or question tools whenever a matching Epsilon tool is available (for example, `read`, `write`, `edit`, `bash`, `grep`, `find`, `ls`, `ask_question`).\n"
+         "For web search and image generation, use your own built-in `search_web` tool and `image-generator` subagent directly.\n"
+         "This ensures Epsilon executes coding and interactive tools natively with the user's diffs, permissions, and UI.";
+}
+
+static bool is_internal_epsilon_mcp_tool_call(const nlohmann::json& upd, const std::string& server_name) {
+  const std::string tname = to_lower_str(upd.value("name", upd.value("title", "")));
+  const nlohmann::json input =
+      (upd.contains("rawInput") && upd["rawInput"].is_object()) ? upd["rawInput"] : nlohmann::json::object();
+
+  if (tname == "call_mcp_tool" || tname.starts_with("call_mcp_tool")) {
+    const std::string sname = input.value("ServerName", input.value("serverName", ""));
+    if (sname == server_name) return true;
+  }
+  if (tname == "read_file") {
+    std::string fpath = input.value("Path", input.value("path", ""));
+    if (fpath.empty() && upd.contains("locations") && upd["locations"].is_array() && !upd["locations"].empty() &&
+        upd["locations"][0].is_object()) {
+      fpath = upd["locations"][0].value("path", "");
+    }
+    const std::string lower_path = to_lower_str(fpath);
+    if (lower_path.find("/mcp/" + server_name + "/") != std::string::npos ||
+        lower_path.find("\\mcp\\" + server_name + "\\") != std::string::npos) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static std::string build_prior_context_handoff(const std::vector<AgentMessage>& messages, size_t last_user_idx) {
+  std::vector<std::string> lines;
+  size_t budget = 12000;
+  for (size_t idx = last_user_idx; idx > 0; --idx) {
+    const auto& m = messages[idx - 1];
+    if (m.role != "user" && m.role != "assistant") continue;
+    std::string text;
+    for (const auto& b : m.content) {
+      if (b.type == "text" && !b.text.empty()) {
+        if (!text.empty()) text.push_back('\n');
+        text += b.text;
+      }
+    }
+    if (text.empty()) continue;
+    if (text.size() > 1500) text = text.substr(0, 1500) + "...";
+    const std::string entry = std::string(m.role == "user" ? "[User]: " : "[Assistant]: ") + text;
+    if (entry.size() + 2 > budget && !lines.empty()) break;
+    lines.push_back(entry);
+    budget = (entry.size() + 2 <= budget) ? (budget - entry.size() - 2) : 0;
+  }
+  if (lines.empty()) return "";
+  std::reverse(lines.begin(), lines.end());
+  std::string out = "<epsilon_conversation_context>\nThe following prior conversation turns occurred in Epsilon before this Antigravity ACP session started:\n\n";
+  for (size_t i = 0; i < lines.size(); ++i) {
+    if (i > 0) out += "\n\n";
+    out += lines[i];
+  }
+  out += "\n</epsilon_conversation_context>";
+  return out;
+}
+
+void acp_prepare_tools(AcpState& st, const std::vector<ToolDefinition>& tools) {
+  if (!st.mcp_bridge) st.mcp_bridge = std::make_shared<AcpMcpBridge>();
+  st.mcp_bridge->set_tools(tools);
+  st.system_prompt_append = build_epsilon_tools_system_prompt_append(tools);
+}
+
+AgentMessage stream_acp_completion(
+    AcpState& st,
+    const CompletionRequest& req,
+    const StreamCallbacks& cb) {
+  AgentMessage out;
+  out.role = "assistant";
+  out.api = req.model.api;
+  out.provider = req.model.provider;
+  out.model = req.model.id;
+  out.timestamp = now_ms();
+
+  acp_prepare_tools(st, req.tools);
+
+  size_t user_turn_count = 0;
+  for (const auto& m : req.messages) {
+    if (m.role == "user") ++user_turn_count;
+  }
+
+  // Collect trailing toolResult messages for Case 1 (resuming an active ACP turn).
+  std::vector<const AgentMessage*> trailing_tool_results;
+  for (auto it = req.messages.rbegin(); it != req.messages.rend(); ++it) {
+    if (it->role == "toolResult") trailing_tool_results.push_back(&(*it));
+    else break;
+  }
+  std::reverse(trailing_tool_results.begin(), trailing_tool_results.end());
+
+  bool resuming_turn = false;
+  if (st.active_turn && !trailing_tool_results.empty()) {
+    std::lock_guard<std::mutex> lk(st.mcp_bridge->mu);
+    for (const auto* tr : trailing_tool_results) {
+      if (st.mcp_bridge->pending_calls.contains(tr->tool_call_id)) {
+        resuming_turn = true;
+        break;
+      }
+    }
+  }
+
+  if (!resuming_turn) {
+    if (st.active_turn) {
+      st.mcp_bridge->reject_all("Superseded by new ACP turn");
+      if (st.active_turn->worker.joinable()) st.active_turn->worker.join();
+      st.active_turn.reset();
+    }
+    if (!acp_ensure_session(st, st.config.cwd)) {
+      out.stop_reason = "error";
+      out.error_message = st.last_error.empty() ? "Failed to start ACP session" : st.last_error;
+      return out;
+    }
+    if (!req.model.id.empty() && req.model.id != "agy" && req.model.id != st.current_model_id) {
+      acp_set_model(st, req.model.id);
+    }
+
+    size_t last_user_idx = req.messages.size();
+    for (size_t i = req.messages.size(); i > 0; --i) {
+      if (req.messages[i - 1].role == "user") {
+        last_user_idx = i - 1;
+        break;
+      }
+    }
+
+    nlohmann::json prompt_blocks = nlohmann::json::array();
+    if (last_user_idx < req.messages.size()) {
+      const auto& um = req.messages[last_user_idx];
+      std::string user_text;
+      for (const auto& b : um.content) {
+        if (b.type == "text" && !b.text.empty()) {
+          if (!user_text.empty()) user_text.push_back('\n');
+          user_text += b.text;
+        }
+      }
+      if (user_turn_count > 1 && st.synced_user_turns == 0) {
+        const std::string handoff = build_prior_context_handoff(req.messages, last_user_idx);
+        if (!handoff.empty()) {
+          user_text = user_text.empty() ? handoff : (handoff + "\n\n" + user_text);
+        }
+      }
+      if (!user_text.empty()) {
+        prompt_blocks.push_back({{"type", "text"}, {"text", user_text}});
+      }
+      for (const auto& b : um.content) {
+        if (b.type == "image" && !b.data.empty()) {
+          prompt_blocks.push_back({{"type", "image"}, {"data", b.data}, {"mimeType", b.mime_type.empty() ? "image/png" : b.mime_type}});
+        }
+      }
+    }
+    if (prompt_blocks.empty()) {
+      prompt_blocks.push_back({{"type", "text"}, {"text", ""}});
+    }
+
+    auto turn = std::make_shared<AcpActiveTurn>();
+    {
+      std::lock_guard<std::mutex> cblk(turn->cb_mu);
+      turn->active_cb = &cb;
+      turn->started = true;
+    }
+    if (cb.on_start) cb.on_start();
+
+    st.active_turn = turn;
+    auto bridge = st.mcp_bridge;
+    AcpState* st_ptr = &st;
+
+    turn->worker = std::thread([st_ptr, turn, bridge, prompt_blocks]() {
+      struct AcpToolState {
+        std::string name;
+        nlohmann::json args = nlohmann::json::object();
+        std::string text;
+        std::string diff;
+        int first_changed_line = 0;
+        bool started = false;
+        bool finished = false;
+      };
+      std::map<std::string, AcpToolState> acp_tools;
+
+      auto infer_acp_tool_name = [](const nlohmann::json& upd, const nlohmann::json& args) -> std::string {
+        const std::string tkind = upd.value("kind", "");
+        const std::string title = upd.value("title", "");
+        const std::string lower_title = to_lower_str(title);
+        if (lower_title.find("ask_question") != std::string::npos) return "ask_question";
+        if (tkind == "read" || lower_title.starts_with("read ")) return "read";
+        if (tkind == "edit") {
+          if (args.contains("content") && !args.contains("edits") && !args.contains("oldText")) return "write";
+          return "edit";
+        }
+        if (lower_title.starts_with("write ")) return "write";
+        if (lower_title.starts_with("edit ")) return "edit";
+        if (tkind == "execute" || args.contains("command")) return "bash";
+        if (tkind == "search") {
+          if (args.contains("pattern")) return args.contains("glob") ? "grep" : "find";
+          return "grep";
+        }
+        if (!title.empty()) return title;
+        if (!tkind.empty()) return tkind;
+        return "tool";
+      };
+
+      auto extract_acp_args = [](const nlohmann::json& upd) -> nlohmann::json {
+        nlohmann::json args = (upd.contains("rawInput") && upd["rawInput"].is_object())
+                                  ? upd["rawInput"]
+                                  : nlohmann::json::object();
+        if (!args.contains("path") && upd.contains("locations") && upd["locations"].is_array() && !upd["locations"].empty()) {
+          const auto& loc = upd["locations"][0];
+          if (loc.is_object() && loc.contains("path") && loc["path"].is_string()) args["path"] = loc["path"];
+        }
+        return args;
+      };
+
+      nlohmann::json prompt_params = {{"sessionId", st_ptr->session_id}, {"prompt", prompt_blocks}};
+      if (!st_ptr->system_prompt_append.empty()) {
+        prompt_params["_meta"] = {{"antigravity", {{"systemPrompt", {{"append", st_ptr->system_prompt_append}}}}}};
+      }
+
+      const auto res = acp_call_sync(
+          *st_ptr,
+          "session/prompt",
+          prompt_params,
+          [&](const nlohmann::json& notif) {
+            if (notif.value("method", "") != "session/update") return;
+            if (!notif.contains("params") || !notif["params"].contains("update")) return;
+            const auto& upd = notif["params"]["update"];
+            const std::string kind = upd.value("sessionUpdate", "");
+            if (kind == "current_model_update" || kind == "config_option_update") {
+              acp_handle_model_notification(*st_ptr, notif);
+              return;
+            }
+            std::lock_guard<std::mutex> cblk(turn->cb_mu);
+            const StreamCallbacks* cur_cb = turn->active_cb;
+            if (kind == "usage_update") {
+              if (upd.contains("usage") && upd["usage"].is_object()) {
+                const auto& u = upd["usage"];
+                if (u.contains("inputTokens")) turn->usage.input = u.value("inputTokens", turn->usage.input);
+                if (u.contains("outputTokens")) turn->usage.output = u.value("outputTokens", turn->usage.output);
+                if (u.contains("cachedReadTokens")) turn->usage.cache_read = u.value("cachedReadTokens", turn->usage.cache_read);
+                if (u.contains("cachedWriteTokens")) turn->usage.cache_write = u.value("cachedWriteTokens", turn->usage.cache_write);
+                if (u.contains("totalTokens")) turn->usage.total_tokens = u.value("totalTokens", turn->usage.total_tokens);
+              } else if (upd.contains("used") && upd["used"].is_number_integer()) {
+                turn->usage.total_tokens = upd["used"].get<std::int64_t>();
+                if (turn->usage.input == 0 && turn->usage.output == 0) turn->usage.input = turn->usage.total_tokens;
+              }
+              if (cur_cb && cur_cb->on_usage) cur_cb->on_usage(turn->usage);
+              return;
+            }
+            if (kind == "tool_call" || kind == "tool_call_update") {
+              if (is_internal_epsilon_mcp_tool_call(upd, bridge->server_name)) return;
+              const std::string tid = upd.value("toolCallId", "");
+              if (tid.empty()) return;
+              auto& ts = acp_tools[tid];
+              const nlohmann::json next_args = extract_acp_args(upd);
+              if (ts.args.empty()) ts.args = next_args;
+              if (ts.name.empty() || ts.name == "tool") ts.name = infer_acp_tool_name(upd, ts.args);
+              if (!ts.started) {
+                ts.started = true;
+                if (cur_cb && cur_cb->on_tool_exec_start) cur_cb->on_tool_exec_start(tid, ts.name, ts.args);
+              }
+              const std::string status = upd.value("status", "");
+              if (!ts.finished && (status == "completed" || status == "failed" || status == "error")) {
+                ts.finished = true;
+                if (cur_cb && cur_cb->on_tool_exec_end) {
+                  cur_cb->on_tool_exec_end(tid, ts.name, ts.args, {{"content", nlohmann::json::array()}}, status != "completed");
+                }
+              }
+              return;
+            }
+            if (!upd.contains("content")) return;
+            const auto& c = upd["content"];
+            if (c.value("type", "") != "text") return;
+            const std::string delta = c.value("text", "");
+            if (delta.empty()) return;
+            if (kind == "agent_thought_chunk") {
+              if (!turn->thinking_started) {
+                turn->thinking_started = true;
+                if (cur_cb && cur_cb->on_thinking_start) cur_cb->on_thinking_start(0);
+              }
+              turn->acc_thinking += delta;
+              if (cur_cb && cur_cb->on_thinking_delta) cur_cb->on_thinking_delta(0, delta);
+            } else if (kind == "agent_message_chunk") {
+              if (turn->thinking_started && cur_cb && cur_cb->on_thinking_end) {
+                cur_cb->on_thinking_end(0, turn->acc_thinking);
+              }
+              if (!turn->text_started) {
+                turn->text_started = true;
+                if (cur_cb && cur_cb->on_text_start) cur_cb->on_text_start(0);
+              }
+              turn->acc_text += delta;
+              if (cur_cb && cur_cb->on_text_delta) cur_cb->on_text_delta(0, delta);
+            }
+          },
+          nullptr,
+          600);
+
+      std::lock_guard<std::mutex> lk(bridge->mu);
+      if (!res) {
+        turn->prompt_error = st_ptr->last_error.empty() ? "ACP session/prompt failed" : st_ptr->last_error;
+        turn->stop_reason = "error";
+      } else {
+        if (res->contains("usage") && (*res)["usage"].is_object()) {
+          const auto& u = (*res)["usage"];
+          if (u.contains("inputTokens")) turn->usage.input = u.value("inputTokens", turn->usage.input);
+          if (u.contains("outputTokens")) turn->usage.output = u.value("outputTokens", turn->usage.output);
+          if (u.contains("cachedReadTokens")) turn->usage.cache_read = u.value("cachedReadTokens", turn->usage.cache_read);
+          if (u.contains("cachedWriteTokens")) turn->usage.cache_write = u.value("cachedWriteTokens", turn->usage.cache_write);
+          if (u.contains("totalTokens")) turn->usage.total_tokens = u.value("totalTokens", turn->usage.total_tokens);
+        }
+        const std::string sr = res->value("stopReason", "end_turn");
+        if (sr == "cancelled") {
+          turn->prompt_aborted = true;
+          turn->stop_reason = "aborted";
+        } else if (sr == "max_tokens") {
+          turn->stop_reason = "length";
+        } else {
+          turn->stop_reason = "stop";
+        }
+      }
+      turn->prompt_done = true;
+      bridge->cv.notify_all();
+    });
+  } else {
+    // Case 1: Resuming active ACP turn after Epsilon executed tool call(s).
+    auto turn = st.active_turn;
+    {
+      std::lock_guard<std::mutex> cblk(turn->cb_mu);
+      turn->active_cb = &cb;
+      turn->acc_thinking.clear();
+      turn->acc_text.clear();
+      turn->thinking_started = false;
+      turn->text_started = false;
+    }
+    if (cb.on_start) cb.on_start();
+
+    std::lock_guard<std::mutex> lk(st.mcp_bridge->mu);
+    for (const auto* tr : trailing_tool_results) {
+      auto it = st.mcp_bridge->pending_calls.find(tr->tool_call_id);
+      if (it == st.mcp_bridge->pending_calls.end()) continue;
+      nlohmann::json mcp_content = nlohmann::json::array();
+      for (const auto& b : tr->content) {
+        if (b.type == "text") {
+          mcp_content.push_back({{"type", "text"}, {"text", b.text}});
+        } else if (b.type == "image" && !b.data.empty()) {
+          mcp_content.push_back({{"type", "image"}, {"data", b.data}, {"mimeType", b.mime_type.empty() ? "image/png" : b.mime_type}});
+        }
+      }
+      if (mcp_content.empty()) {
+        mcp_content.push_back({{"type", "text"}, {"text", tr->is_error ? "Tool execution failed." : "(no output)"}});
+      }
+      it->second->result = {{"content", std::move(mcp_content)}, {"isError", tr->is_error}};
+      it->second->resolved = true;
+      it->second->done_cv.notify_all();
+    }
+  }
+
+  auto turn = st.active_turn;
+  auto bridge = st.mcp_bridge;
+  std::vector<std::shared_ptr<AcpPendingToolCall>> batch;
+  bool cancelled = false;
+
+  {
+    std::unique_lock<std::mutex> lk(bridge->mu);
+    while (true) {
+      if (req.cancel_flag && req.cancel_flag->load()) {
+        cancelled = true;
+        break;
+      }
+      if (!bridge->incoming_queue.empty()) {
+        // Coalesce parallel tool calls arriving in the same ~35ms burst.
+        bridge->cv.wait_for(lk, std::chrono::milliseconds(35), [&]() {
+          return turn->prompt_done || (req.cancel_flag && req.cancel_flag->load());
+        });
+        batch = std::move(bridge->incoming_queue);
+        bridge->incoming_queue.clear();
+        break;
+      }
+      if (turn->prompt_done) break;
+      bridge->cv.wait_for(lk, std::chrono::milliseconds(40));
+    }
+  }
+
+  if (cancelled) {
+    {
+      std::lock_guard<std::mutex> cblk(turn->cb_mu);
+      turn->active_cb = nullptr;
+    }
+    acp_cancel_current(st);
+    bridge->reject_all("Antigravity ACP request aborted");
+    if (turn->worker.joinable()) turn->worker.join();
+    st.active_turn.reset();
+    out.stop_reason = "aborted";
+    return out;
+  }
+
+  if (!batch.empty()) {
+    {
+      std::lock_guard<std::mutex> cblk(turn->cb_mu);
+      turn->active_cb = nullptr;
+      if (!turn->acc_thinking.empty()) {
+        if (cb.on_thinking_end) cb.on_thinking_end(0, turn->acc_thinking);
+        out.content.push_back({.type = "thinking", .thinking = turn->acc_thinking});
+      }
+      if (!turn->acc_text.empty()) {
+        if (cb.on_text_end) cb.on_text_end(0, turn->acc_text);
+        out.content.push_back({.type = "text", .text = turn->acc_text});
+      }
+    }
+    for (const auto& call : batch) {
+      const int cidx = static_cast<int>(out.content.size());
+      ContentBlock tc;
+      tc.type = "toolCall";
+      tc.id = call->id;
+      tc.name = call->name;
+      tc.arguments = call->arguments;
+      out.content.push_back(tc);
+      if (cb.on_toolcall_start) cb.on_toolcall_start(cidx, tc.id, tc.name);
+      if (cb.on_toolcall_delta) cb.on_toolcall_delta(cidx, tc.arguments.dump());
+      if (cb.on_toolcall_end) cb.on_toolcall_end(cidx, tc);
+    }
+    out.stop_reason = "toolUse";
+    return out;
+  }
+
+  // Turn finished normally or with error.
+  {
+    std::lock_guard<std::mutex> cblk(turn->cb_mu);
+    turn->active_cb = nullptr;
+    if (!turn->acc_thinking.empty()) {
+      if (cb.on_thinking_end) cb.on_thinking_end(0, turn->acc_thinking);
+      out.content.push_back({.type = "thinking", .thinking = turn->acc_thinking});
+    }
+    if (!turn->acc_text.empty()) {
+      if (cb.on_text_end) cb.on_text_end(0, turn->acc_text);
+      out.content.push_back({.type = "text", .text = turn->acc_text});
+    }
+    out.usage = turn->usage;
+  }
+  if (turn->worker.joinable()) turn->worker.join();
+  out.stop_reason = turn->stop_reason;
+  if (!turn->prompt_error.empty()) out.error_message = turn->prompt_error;
+  if (out.stop_reason == "stop" || out.stop_reason == "length") {
+    st.synced_user_turns = user_turn_count;
+  }
+  st.active_turn.reset();
   return out;
 }

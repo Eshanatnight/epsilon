@@ -160,3 +160,21 @@ ftxui::Element render_trust_prompt(
     const std::vector<ProjectTrustOption>& options,
     int selected,
     const Theme& theme);
+
+struct AskQuestionView {
+  std::string question;
+  std::vector<std::string> options;
+  std::vector<std::string> descriptions;
+  std::vector<bool> checked;
+  int cursor = 0;
+  std::size_t index = 0;
+  std::size_t total = 1;
+  bool multi_select = false;
+  bool allow_other = true;
+  bool typing_other = false;
+};
+
+ftxui::Element render_ask_question_panel(
+    const AskQuestionView& view,
+    ftxui::Element input_el,
+    const Theme& theme);

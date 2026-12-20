@@ -1794,3 +1794,83 @@ ftxui::Element render_trust_prompt(
 
   return ftxui::vbox(std::move(rows));
 }
+
+ftxui::Element render_ask_question_panel(
+    const AskQuestionView& view,
+    ftxui::Element input_el,
+    const Theme& theme) {
+  const auto border_col = to_ftxui_color(theme, "accent");
+  const auto accent_col = to_ftxui_color(theme, "accent");
+  const auto text_col = to_ftxui_color(theme, "text");
+  const auto muted_col = to_ftxui_color(theme, "muted");
+  const auto dim_col = to_ftxui_color(theme, "dim");
+
+  ftxui::Elements rows;
+  rows.push_back(ftxui::separatorLight() | ftxui::color(border_col));
+
+  if (view.total > 1) {
+    rows.push_back(ftxui::text(" Question " + std::to_string(view.index + 1) + "/" + std::to_string(view.total)) |
+                   ftxui::bold | ftxui::color(accent_col));
+  }
+  rows.push_back(ftxui::hbox({ftxui::text(" "), ftxui::paragraph(view.question) | ftxui::color(text_col) | ftxui::flex}));
+  rows.push_back(ftxui::text(""));
+
+  if (!view.options.empty()) {
+    const int n_opts = static_cast<int>(view.options.size());
+    const int total_rows = n_opts + (view.allow_other ? 1 : 0);
+    const int clamped = total_rows > 0 ? std::clamp(view.cursor, 0, total_rows - 1) : 0;
+
+    for (int i = 0; i < n_opts; ++i) {
+      const bool is_sel = (!view.typing_other && i == clamped);
+      ftxui::Elements line;
+      line.push_back(ftxui::text(is_sel ? "> " : "  ") | ftxui::color(is_sel ? accent_col : text_col));
+      if (view.multi_select) {
+        const bool is_chk = (static_cast<std::size_t>(i) < view.checked.size()) && view.checked[static_cast<std::size_t>(i)];
+        line.push_back(ftxui::text(is_chk ? "[x] " : "[ ] ") | ftxui::color(is_chk ? accent_col : dim_col));
+      } else {
+        line.push_back(ftxui::text(std::to_string(i + 1) + ". ") | ftxui::color(is_sel ? accent_col : text_col));
+      }
+      line.push_back(ftxui::text(view.options[static_cast<std::size_t>(i)]) | ftxui::color(is_sel ? accent_col : text_col));
+      rows.push_back(ftxui::hbox(std::move(line)));
+
+      if (static_cast<std::size_t>(i) < view.descriptions.size() && !view.descriptions[static_cast<std::size_t>(i)].empty()) {
+        rows.push_back(ftxui::hbox({
+            ftxui::text("     "),
+            ftxui::paragraph(view.descriptions[static_cast<std::size_t>(i)]) | ftxui::color(muted_col) | ftxui::flex,
+        }));
+      }
+    }
+
+    if (view.allow_other) {
+      const bool is_sel = (!view.typing_other && clamped == n_opts);
+      rows.push_back(ftxui::hbox({
+          ftxui::text(is_sel ? "> " : "  ") | ftxui::color(is_sel ? accent_col : text_col),
+          ftxui::text(std::to_string(n_opts + 1) + ". Type something.") | ftxui::color(is_sel ? accent_col : text_col),
+      }));
+    }
+  }
+
+  if (view.options.empty() || view.typing_other) {
+    rows.push_back(ftxui::text(""));
+    rows.push_back(ftxui::hbox({
+        ftxui::text(" > ") | ftxui::color(accent_col),
+        std::move(input_el) | ftxui::flex,
+    }));
+  }
+
+  rows.push_back(ftxui::text(""));
+  std::string hint;
+  if (view.options.empty()) {
+    hint = " Enter to submit • Esc to cancel";
+  } else if (view.typing_other) {
+    hint = " Enter to submit • Esc back to options";
+  } else if (view.multi_select) {
+    hint = " ↑↓ navigate • Space to toggle • Enter to submit • Esc to cancel";
+  } else {
+    hint = " ↑↓ navigate • Enter to select • Esc to cancel";
+  }
+  rows.push_back(ftxui::text(hint) | ftxui::color(dim_col));
+  rows.push_back(ftxui::separatorLight() | ftxui::color(border_col));
+
+  return ftxui::vbox(std::move(rows));
+}

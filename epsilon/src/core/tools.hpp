@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+using AskQuestionHandler = std::function<nlohmann::json(const nlohmann::json& request)>;
+
 struct ToolContext {
   std::string cwd;
   std::string session_id;
@@ -17,6 +19,7 @@ struct ToolContext {
   bool expose_session_env = true;
   std::atomic<bool>* cancel_flag = nullptr;
   std::function<void(const std::string& delta)> on_stream_output;
+  AskQuestionHandler on_ask_question;
 };
 
 using ToolExecutor = std::function<ToolResult(const nlohmann::json& args, ToolContext& ctx)>;
@@ -43,6 +46,7 @@ ToolResult tool_powershell(const nlohmann::json& args, ToolContext& ctx);
 ToolResult tool_grep(const nlohmann::json& args, ToolContext& ctx);
 ToolResult tool_find(const nlohmann::json& args, ToolContext& ctx);
 ToolResult tool_ls(const nlohmann::json& args, ToolContext& ctx);
+ToolResult tool_ask_question(const nlohmann::json& args, ToolContext& ctx);
 
 struct ShellRunResult {
   std::string output;

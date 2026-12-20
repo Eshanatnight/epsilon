@@ -1856,3 +1856,175 @@ TEST_CASE("Per-project prompt history: persistence, project isolation, deduplica
   CHECK(capped[0] == "line one\nline two");
   CHECK(capped[1] == "third prompt");
 }
+
+TEST_CASE("ask_question tool and TUI panel rendering") {
+  ToolContext no_ui_ctx;
+  const ToolResult no_ui = tool_ask_question({{"question", "Continue?"}}, no_ui_ctx);
+  CHECK(no_ui.is_error);
+
+  ToolContext ui_ctx;
+  ui_ctx.on_ask_question = [](const nlohmann::json& req) -> nlohmann::json {
+    REQUIRE(req.contains("questions"));
+    REQUIRE(req["questions"].size() == 2);
+    return {
+        {"cancelled", false},
+        {"answers", nlohmann::json::array({
+            {{"question", "Framework?"}, {"answer", "FTXUI"}},
+            {{"question", "Features?"}, {"answers", nlohmann::json::array({"Diff", "History"})}},
+        })},
+    };
+  };
+
+  const ToolResult ok = tool_ask_question({
+      {"questions", nlohmann::json::array({
+          {{"question", "Framework?"}, {"options", nlohmann::json::array({"FTXUI", "ncurses"})}},
+          {{"question", "Features?"}, {"options", nlohmann::json::array({"Diff", "History"})}, {"is_multi_select", true}},
+      })}
+  }, ui_ctx);
+  CHECK_FALSE(ok.is_error);
+  REQUIRE(!ok.content.empty());
+  CHECK(ok.content[0].text.find("Q: Framework?") != std::string::npos);
+  CHECK(ok.content[0].text.find("A: FTXUI") != std::string::npos);
+  CHECK(ok.content[0].text.find("A: Diff, History") != std::string::npos);
+
+  ToolContext cancel_ctx;
+  cancel_ctx.on_ask_question = [](const nlohmann::json&) -> nlohmann::json {
+    return {{"cancelled", true}, {"answers", nlohmann::json::array()}};
+  };
+  const ToolResult cancelled = tool_ask_question({{"question", "Proceed?"}}, cancel_ctx);
+  CHECK(cancelled.is_error);
+
+  AskQuestionView av;
+  av.question = "Pick options";
+  av.options = {"Alpha", "Beta"};
+  av.descriptions = {"First choice", "Second choice"};
+  av.checked = {true, false};
+  av.multi_select = true;
+  av.index = 0;
+  av.total = 2;
+  const std::string rendered = render_element_to_string(
+      render_ask_question_panel(av, ftxui::text("custom"), theme_builtin_dark()), 80, 14);
+  CHECK(rendered.find("Question 1/2") != std::string::npos);
+  CHECK(rendered.find("Pick options") != std::string::npos);
+  CHECK(rendered.find("[x] Alpha") != std::string::npos);
+  CHECK(rendered.find("First choice") != std::string::npos);
+  CHECK(rendered.find("[ ] Beta") != std::string::npos);
+  CHECK(rendered.find("3. Type something.") != std::string::npos);
+  CHECK(rendered.find("↑↓ navigate • Space to toggle • Enter to submit • Esc to cancel") != std::string::npos);
+}
+
+TEST_CASE("ACP provider bridges native epsilon tools over local HTTP MCP") {
+  TempDir tmp;
+  const auto script_path = tmp.path / "mock_acp_mcp.py";
+  {
+    std::ofstream ofs(script_path);
+    ofs << R"PY(
+import json, sys, urllib.request
+
+mcp_url = None
+mcp_headers = {}
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def mcp_call(method, params):
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode("utf-8")
+    req = urllib.request.Request(mcp_url, data=body, method="POST")
+    req.add_header("Content-Type", "application/json")
+    for k, v in mcp_headers.items():
+        req.add_header(k, v)
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method", "")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1}})
+    elif method == "session/new":
+        append_txt = (((params.get("_meta") or {}).get("antigravity") or {}).get("systemPrompt") or {}).get("append", "")
+        assert "ask_question" in append_txt and "epsilon" in append_txt, f"missing systemPrompt.append: {append_txt}"
+        for srv in params.get("mcpServers", []):
+            if srv.get("name") == "epsilon":
+                mcp_url = srv.get("url")
+                for h in srv.get("headers", []):
+                    mcp_headers[h["name"]] = h["value"]
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "sessionId": "sess-mcp-1",
+                "models": {
+                    "currentModelId": "model-alpha",
+                    "availableModels": [{"modelId": "model-alpha", "name": "Alpha"}],
+                },
+            },
+        })
+    elif method == "session/prompt":
+        listed = mcp_call("tools/list", {})
+        tool_names = [t["name"] for t in listed.get("result", {}).get("tools", [])]
+        assert "ask_question" in tool_names, f"missing ask_question in {tool_names}"
+        call_res = mcp_call("tools/call", {
+            "name": "ask_question",
+            "arguments": {"question": "Pick a color", "options": ["Red", "Blue"]},
+        })
+        text_out = call_res["result"]["content"][0]["text"]
+        chosen = "Blue" if "Blue" in text_out else "Unknown"
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-mcp-1",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": f"Chosen: {chosen}"},
+                },
+            },
+        })
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+)PY";
+  }
+
+  AgentConfig cfg;
+  cfg.cwd = tmp.path.string();
+  cfg.agent_dir = tmp.path;
+  cfg.use_acp = true;
+  cfg.acp_command = "python3";
+  cfg.acp_args = {script_path.string()};
+
+  auto agent = agent_create(
+      std::move(cfg),
+      auth_load(tmp.path),
+      models_load(tmp.path),
+      session_create(tmp.path, tmp.path.string(), std::nullopt, false),
+      mcp_load(tmp.path, tmp.path.string(), false),
+      ext_load(tmp.path, tmp.path.string(), {.trust_project = false}));
+  REQUIRE(agent != nullptr);
+
+  bool asked = false;
+  agent->on_ask_question = [&](const nlohmann::json& req) -> nlohmann::json {
+    asked = true;
+    REQUIRE(req.contains("questions"));
+    REQUIRE(req["questions"].size() == 1);
+    CHECK(req["questions"][0].value("question", "") == "Pick a color");
+    return {
+        {"cancelled", false},
+        {"answers", nlohmann::json::array({{{"question", "Pick a color"}, {"answer", "Blue"}}})},
+    };
+  };
+
+  agent_prompt(*agent, "Ask me a color");
+  CHECK(asked);
+  const auto msgs = session_build_context(agent->session).messages;
+  REQUIRE(!msgs.empty());
+  const std::string reply_txt = message_plain_text(msgs.back());
+  CHECK(reply_txt.find("Chosen: Blue") != std::string::npos);
+
+  acp_stop(agent->acp);
+}

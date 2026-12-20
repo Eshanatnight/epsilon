@@ -272,11 +272,11 @@ static std::string restore_crlf(const std::string& s) {
 }
 
 std::vector<std::string> all_builtin_tool_names() {
-  return {"read", "bash", "powershell", "edit", "write", "grep", "find", "ls"};
+  return {"read", "bash", "powershell", "edit", "write", "grep", "find", "ls", "ask_question"};
 }
 
 std::vector<std::string> coding_tool_names() {
-  return {"read", "bash", "edit", "write"};
+  return {"read", "bash", "edit", "write", "ask_question"};
 }
 
 std::vector<std::string> readonly_tool_names() {
@@ -986,6 +986,75 @@ ToolResult tool_ls(const nlohmann::json& args, ToolContext& ctx) {
   return make_tool_text(out);
 }
 
+ToolResult tool_ask_question(const nlohmann::json& args, ToolContext& ctx) {
+  nlohmann::json normalized = nlohmann::json::array();
+
+  auto push_q = [&](const nlohmann::json& qobj) {
+    if (!qobj.is_object()) return;
+    const std::string qtxt = trim_str(qobj.value("question", ""));
+    if (qtxt.empty()) return;
+    nlohmann::json item;
+    item["question"] = qtxt;
+    nlohmann::json opts = nlohmann::json::array();
+    if (qobj.contains("options") && qobj["options"].is_array()) {
+      for (const auto& o : qobj["options"]) {
+        if (o.is_string()) {
+          const std::string s = trim_str(o.get<std::string>());
+          if (!s.empty()) opts.push_back(s);
+        } else if (o.is_object()) {
+          const std::string lbl = trim_str(o.value("label", o.value("value", "")));
+          const std::string desc = trim_str(o.value("description", ""));
+          if (!lbl.empty()) {
+            if (desc.empty()) opts.push_back(lbl);
+            else opts.push_back({{"label", lbl}, {"description", desc}});
+          }
+        }
+      }
+    }
+    item["options"] = std::move(opts);
+    item["multiSelect"] = qobj.value("multi_select", qobj.value("is_multi_select", false));
+    item["allowOther"] = qobj.value("allow_other", true);
+    normalized.push_back(std::move(item));
+  };
+
+  if (args.contains("questions") && args["questions"].is_array()) {
+    for (const auto& q : args["questions"]) push_q(q);
+  } else if (args.contains("question")) {
+    push_q(args);
+  }
+
+  if (normalized.empty()) {
+    return make_tool_error("ask_question requires a non-empty 'question' or 'questions' array.");
+  }
+  if (!ctx.on_ask_question) {
+    return make_tool_error("ask_question is only available in interactive TUI mode.");
+  }
+
+  const nlohmann::json resp = ctx.on_ask_question({{"questions", normalized}});
+  if (resp.is_object() && resp.value("cancelled", false)) {
+    return make_tool_error("User cancelled the question.");
+  }
+  if (!resp.is_object() || !resp.contains("answers") || !resp["answers"].is_array()) {
+    return make_tool_error("No answers received from user.");
+  }
+
+  std::ostringstream oss;
+  for (size_t i = 0; i < resp["answers"].size(); ++i) {
+    const auto& a = resp["answers"][i];
+    if (i > 0) oss << "\n";
+    oss << "Q: " << a.value("question", "") << "\nA: ";
+    if (a.contains("answers") && a["answers"].is_array()) {
+      for (size_t j = 0; j < a["answers"].size(); ++j) {
+        if (j > 0) oss << ", ";
+        oss << a["answers"][j].get<std::string>();
+      }
+    } else {
+      oss << a.value("answer", "");
+    }
+  }
+  return make_tool_text(oss.str(), {{"answers", resp["answers"]}});
+}
+
 std::vector<RegisteredTool> create_builtin_tools(const std::vector<std::string>& enabled_names) {
   const std::vector<RegisteredTool> all = {
       {{"read", "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Output is truncated to 2000 lines or 50KB.",
@@ -1011,7 +1080,25 @@ std::vector<RegisteredTool> create_builtin_tools(const std::vector<std::string>&
        tool_find},
       {{"ls", "List directory contents including dotfiles.",
         {{"type", "object"}, {"properties", {{"path", {{"type", "string"}}}, {"limit", {{"type", "number"}}}}}}},
-       tool_ls}
+       tool_ls},
+      {{"ask_question", "Ask the user one or more interactive questions and wait for their answer.",
+        {{"type", "object"},
+         {"properties", {
+             {"question", {{"type", "string"}}},
+             {"options", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+             {"multi_select", {{"type", "boolean"}}},
+             {"allow_other", {{"type", "boolean"}}},
+             {"questions", {{"type", "array"},
+                            {"items", {{"type", "object"},
+                                       {"properties", {
+                                           {"question", {{"type", "string"}}},
+                                           {"options", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+                                           {"is_multi_select", {{"type", "boolean"}}},
+                                           {"allow_other", {{"type", "boolean"}}}
+                                       }},
+                                       {"required", {"question"}}}}}}
+         }}}},
+       tool_ask_question}
   };
   std::vector<RegisteredTool> selected;
   std::copy_if(all.begin(), all.end(), std::back_inserter(selected), [&](const RegisteredTool& t) {

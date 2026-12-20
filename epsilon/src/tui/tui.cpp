@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -144,6 +145,13 @@ static void populate_tool_call_item(
     }
   } else if (tname == "bash") {
     ti.tool_arg = args.value("command", "");
+  } else if (tname == "ask_question") {
+    if (args.contains("question") && args["question"].is_string()) {
+      ti.tool_arg = args["question"].get<std::string>();
+    } else if (args.contains("questions") && args["questions"].is_array() && !args["questions"].empty() &&
+               args["questions"][0].is_object()) {
+      ti.tool_arg = args["questions"][0].value("question", "");
+    }
   } else if (args.contains("path") && args["path"].is_string()) {
     ti.tool_arg = shorten_path_for_tool(args["path"].get<std::string>(), cwd);
   } else if (args.contains("pattern") && args["pattern"].is_string()) {
@@ -1198,7 +1206,74 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   };
   auto login_key_input = ftxui::Input(&login_key, "API key...", login_opt);
 
-  auto root_container = ftxui::Container::Vertical({editor_input, picker_search_input, login_key_input});
+  // Interactive ask_question state
+  struct AskQuestionItem {
+    std::string question;
+    std::vector<std::string> options;
+    std::vector<std::string> descriptions;
+    std::vector<bool> checked;
+    int cursor = 0;
+    bool multi_select = false;
+    bool allow_other = true;
+    bool typing_other = false;
+  };
+  std::condition_variable ask_cv;
+  bool ask_active = false;
+  bool ask_done = false;
+  bool ask_cancelled = false;
+  std::vector<AskQuestionItem> ask_questions;
+  std::size_t ask_current = 0;
+  std::string ask_custom_text;
+  nlohmann::json ask_answers = nlohmann::json::array();
+  auto ask_input_opt = ftxui::InputOption::Default();
+  ask_input_opt.multiline = false;
+  auto ask_input = ftxui::Input(&ask_custom_text, "Type your answer...", ask_input_opt);
+
+  agent.on_ask_question = [&](const nlohmann::json& req) -> nlohmann::json {
+    {
+      std::lock_guard<std::mutex> lock(ui_mutex);
+      ask_questions.clear();
+      if (req.contains("questions") && req["questions"].is_array()) {
+        for (const auto& q : req["questions"]) {
+          AskQuestionItem item;
+          item.question = q.value("question", "");
+          if (q.contains("options") && q["options"].is_array()) {
+            for (const auto& o : q["options"]) {
+              if (o.is_string()) {
+                item.options.push_back(o.get<std::string>());
+                item.descriptions.push_back("");
+              } else if (o.is_object()) {
+                item.options.push_back(o.value("label", o.value("value", "")));
+                item.descriptions.push_back(o.value("description", ""));
+              }
+            }
+          }
+          item.checked.assign(item.options.size(), false);
+          item.multi_select = q.value("multiSelect", false);
+          item.allow_other = q.value("allowOther", true);
+          item.typing_other = item.options.empty();
+          ask_questions.push_back(std::move(item));
+        }
+      }
+      ask_current = 0;
+      ask_custom_text.clear();
+      ask_answers = nlohmann::json::array();
+      ask_done = ask_questions.empty();
+      ask_cancelled = ask_questions.empty();
+      ask_active = !ask_questions.empty();
+    }
+    screen.PostEvent(ftxui::Event::Custom);
+
+    std::unique_lock<std::mutex> lock(ui_mutex);
+    while (!ask_done && !agent.cancel_flag.load()) {
+      ask_cv.wait_for(lock, std::chrono::milliseconds(50));
+    }
+    const bool cancelled = ask_cancelled || agent.cancel_flag.load();
+    ask_active = false;
+    return {{"cancelled", cancelled}, {"answers", ask_answers}};
+  };
+
+  auto root_container = ftxui::Container::Vertical({editor_input, picker_search_input, login_key_input, ask_input});
 
   auto renderer = ftxui::Renderer(root_container, [&] {
     disable_tty_iexten();
@@ -1251,6 +1326,23 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     fview.auto_compaction = agent.config.auto_compaction;
     fview.attached_images = attached_images.size();
     auto footer = render_footer(fview, theme);
+
+    if (ask_active && ask_current < ask_questions.size()) {
+      const auto& q = ask_questions[ask_current];
+      AskQuestionView av;
+      av.question = q.question;
+      av.options = q.options;
+      av.descriptions = q.descriptions;
+      av.checked = q.checked;
+      av.cursor = q.cursor;
+      av.index = ask_current;
+      av.total = ask_questions.size();
+      av.multi_select = q.multi_select;
+      av.allow_other = q.allow_other;
+      av.typing_other = q.typing_other;
+      auto ask_el = render_ask_question_panel(av, ask_input->Render(), theme);
+      return ftxui::vbox({transcript_view, ask_el, footer});
+    }
 
     if (login_active) {
       const auto border_col = to_ftxui_color(theme, "border");
@@ -1324,6 +1416,90 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
 
   auto app = ftxui::CatchEvent(renderer, [&](ftxui::Event ev) {
     if (ev == ftxui::Event::Custom) return true;
+
+    if (ask_active && ask_current < ask_questions.size()) {
+      auto& q = ask_questions[ask_current];
+      if (ev == ftxui::Event::Escape) {
+        if (q.typing_other && !q.options.empty()) {
+          q.typing_other = false;
+          ask_custom_text.clear();
+        } else {
+          std::lock_guard<std::mutex> lock(ui_mutex);
+          ask_cancelled = true;
+          ask_done = true;
+          ask_active = false;
+          ask_cv.notify_all();
+        }
+        return true;
+      }
+      if (!q.typing_other && !q.options.empty()) {
+        const int total_rows = static_cast<int>(q.options.size()) + (q.allow_other ? 1 : 0);
+        if (ev == ftxui::Event::ArrowUp) {
+          q.cursor = std::max(0, q.cursor - 1);
+          return true;
+        }
+        if (ev == ftxui::Event::ArrowDown) {
+          q.cursor = std::min(total_rows - 1, q.cursor + 1);
+          return true;
+        }
+        if (q.multi_select && ev == ftxui::Event::Character(' ') && q.cursor < static_cast<int>(q.options.size())) {
+          q.checked[static_cast<std::size_t>(q.cursor)] = !q.checked[static_cast<std::size_t>(q.cursor)];
+          return true;
+        }
+        if (ev == ftxui::Event::Return) {
+          if (q.allow_other && q.cursor == static_cast<int>(q.options.size())) {
+            q.typing_other = true;
+            ask_custom_text.clear();
+            return true;
+          }
+          nlohmann::json ans = {{"question", q.question}};
+          if (q.multi_select) {
+            nlohmann::json selected = nlohmann::json::array();
+            for (std::size_t i = 0; i < q.options.size(); ++i) {
+              if (q.checked[i]) selected.push_back(q.options[i]);
+            }
+            if (selected.empty() && q.cursor >= 0 && q.cursor < static_cast<int>(q.options.size())) {
+              selected.push_back(q.options[static_cast<std::size_t>(q.cursor)]);
+            }
+            ans["answers"] = std::move(selected);
+          } else {
+            ans["answer"] = q.options[static_cast<std::size_t>(q.cursor)];
+          }
+          std::lock_guard<std::mutex> lock(ui_mutex);
+          ask_answers.push_back(std::move(ans));
+          ++ask_current;
+          ask_custom_text.clear();
+          if (ask_current >= ask_questions.size()) {
+            ask_done = true;
+            ask_active = false;
+            ask_cv.notify_all();
+          }
+          return true;
+        }
+        return true;
+      }
+      if (ev == ftxui::Event::Return) {
+        const std::string txt = trim_str(ask_custom_text);
+        if (txt.empty()) return true;
+        nlohmann::json ans = {{"question", q.question}};
+        if (q.multi_select) {
+          ans["answers"] = nlohmann::json::array({txt});
+        } else {
+          ans["answer"] = txt;
+        }
+        std::lock_guard<std::mutex> lock(ui_mutex);
+        ask_answers.push_back(std::move(ans));
+        ++ask_current;
+        ask_custom_text.clear();
+        if (ask_current >= ask_questions.size()) {
+          ask_done = true;
+          ask_active = false;
+          ask_cv.notify_all();
+        }
+        return true;
+      }
+      return dispatch_input_event(ask_input, ev, agent.ext.keybindings);
+    }
 
     if (login_active) {
       if (ev == ftxui::Event::Escape) { login_active = false; login_key.clear(); return true; }

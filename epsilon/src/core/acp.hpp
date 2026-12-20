@@ -4,9 +4,13 @@
 #include "core/types.hpp"
 
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
+
+struct AcpMcpBridge;
+struct AcpActiveTurn;
 
 struct AcpConfig {
   std::string command = "agy";
@@ -34,6 +38,10 @@ struct AcpState {
   bool use_config_option_for_model = false;
   std::string last_error;
   std::mutex io_mutex;
+  std::shared_ptr<AcpMcpBridge> mcp_bridge;
+  std::shared_ptr<AcpActiveTurn> active_turn;
+  size_t synced_user_turns = 0;
+  std::string system_prompt_append;
 };
 
 bool acp_is_running(const AcpState& st);
@@ -51,3 +59,8 @@ AgentMessage acp_prompt(
     const std::vector<ContentBlock>& images,
     const StreamCallbacks& cb,
     std::atomic<bool>* cancel_flag = nullptr);
+void acp_prepare_tools(AcpState& st, const std::vector<ToolDefinition>& tools);
+AgentMessage stream_acp_completion(
+    AcpState& st,
+    const CompletionRequest& req,
+    const StreamCallbacks& cb);

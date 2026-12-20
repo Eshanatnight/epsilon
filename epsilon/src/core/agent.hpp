@@ -25,7 +25,7 @@
 struct AgentConfig {
   std::filesystem::path agent_dir;
   std::string cwd;
-  std::vector<std::string> enabled_tools = {"read", "bash", "edit", "write"};
+  std::vector<std::string> enabled_tools = {"read", "bash", "edit", "write", "ask_question"};
   std::vector<std::string> excluded_tools;
   std::string custom_system_prompt;
   std::vector<std::string> append_system_prompts;
@@ -72,6 +72,7 @@ struct AgentContext {
   ~AgentContext();
 
   std::mutex state_mutex;
+  AskQuestionHandler on_ask_question;
   bool has_streaming_usage = false;
   Usage streaming_usage;
   std::int64_t streaming_output_chars = 0;

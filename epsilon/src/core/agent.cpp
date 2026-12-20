@@ -44,6 +44,9 @@ std::shared_ptr<AgentContext> agent_create(
   }
   if (ctx->config.use_acp) {
     if (auto acp_m = models_get(ctx->models, "acp", "agy")) ctx->model = *acp_m;
+    std::vector<ToolDefinition> active_defs;
+    for (const auto& t : agent_active_tools(*ctx)) active_defs.push_back(t.definition);
+    acp_prepare_tools(ctx->acp, active_defs);
     agent_refresh_acp_models(*ctx);
   }
   ctx->last_activity_ms.store(now_ms());
@@ -733,12 +736,20 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
         ctx.streaming_usage = Usage{};
         ctx.streaming_output_chars = 0;
       }
-      std::string prompt_txt = text;
-      for (auto it = sctx.messages.rbegin(); it != sctx.messages.rend(); ++it) {
-        if (it->role == "user") { prompt_txt = message_plain_text(*it); break; }
-      }
-      assistant_msg = acp_prompt(ctx.acp, prompt_txt, images, cb, &ctx.cancel_flag);
+      CompletionRequest req;
+      req.model = cur_model;
+      req.system_prompt = agent_build_system_prompt(ctx);
+      req.messages = std::move(sctx.messages);
+      for (const auto& t : tools_list) req.tools.push_back(t.definition);
+      req.thinking_level = cur_thinking;
+      req.session_id = ctx.session.header.id;
+      req.transport = ctx.config.settings.transport;
+      req.timeout_ms = ctx.config.settings.retry.provider_timeout_ms;
+      req.cancel_flag = &ctx.cancel_flag;
+
+      assistant_msg = stream_acp_completion(ctx.acp, req, cb);
       if (assistant_msg.stop_reason != "error" && assistant_msg.stop_reason != "aborted" &&
+          assistant_msg.stop_reason != "toolUse" &&
           assistant_msg.usage.input == 0 && assistant_msg.usage.cache_read == 0 &&
           assistant_msg.usage.total_tokens == 0) {
         assistant_msg.usage.input = current_context_tokens;
@@ -831,6 +842,10 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
         tctx.model_id = cur_model.id;
         tctx.thinking_level = thinking_to_string(cur_thinking);
         tctx.cancel_flag = &ctx.cancel_flag;
+        {
+          std::lock_guard<std::mutex> lock(ctx.state_mutex);
+          tctx.on_ask_question = ctx.on_ask_question;
+        }
         tctx.on_stream_output = [&](const std::string& delta) {
           agent_emit_event(ctx, {{"type", "tool_execution_update"}, {"toolCallId", tc.id}, {"toolName", tc.name}, {"args", tc.arguments},
                                  {"partialResult", {{"content", nlohmann::json::array({{{"type", "text"}, {"text", delta}}})}}}});
