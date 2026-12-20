@@ -408,7 +408,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         ti.exclude_from_context = m.exclude_from_context;
         transcript.push_back(std::move(ti));
       } else if (m.role == "compactionSummary") {
-        transcript.push_back({"system", "Compaction Summary", m.summary, "", "", "", "", false, false, false});
+        transcript.push_back({"system", "Compaction Summary", m.summary, "", "", "", "", false, false, false, 0, -1, std::nullopt});
       }
     }
   }
@@ -447,7 +447,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           if (think.empty()) for (const auto& b : am.content) if (b.type == "thinking") think += b.thinking;
           std::string txt = message_plain_text(am);
           if (txt.empty() && am.error_message) txt = "Error: " + *am.error_message;
-          transcript.push_back({"assistant", am.model, txt, think, "", "", "", false, am.stop_reason == "error", false});
+          transcript.push_back({"assistant", am.model, txt, think, "", "", "", false, am.stop_reason == "error", false, 0, -1, std::nullopt});
           streaming_text.clear();
           streaming_thinking.clear();
         }
@@ -514,7 +514,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         status_notice = "Compacting context...";
       } else if (type == "compaction_end") {
         status_notice.clear();
-        if (ev.contains("result")) transcript.push_back({"system", "Compacted", "Context compacted successfully.", "", "", "", "", false, false, false});
+        if (ev.contains("result")) transcript.push_back({"system", "Compacted", "Context compacted successfully.", "", "", "", "", false, false, false, 0, -1, std::nullopt});
       }
     }
     screen.PostEvent(ftxui::Event::Custom);
@@ -916,8 +916,12 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       return false;
     }
     if (cmd == "/context") {
-      const auto breakdown = agent_context_breakdown(agent);
-      add_system_msg(format_context_breakdown(breakdown, agent.config.cwd));
+      TranscriptItem ti;
+      ti.role = "context";
+      ti.context_breakdown = agent_context_breakdown(agent);
+      std::lock_guard<std::mutex> lock(ui_mutex);
+      transcript.push_back(std::move(ti));
+      auto_follow = true;
       return false;
     }
     if (cmd == "/session") {

@@ -1,10 +1,12 @@
 #pragma once
 
+#include "core/agent.hpp"
 #include "core/extensibility.hpp"
 #include "core/trust.hpp"
 #include "core/types.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -12,7 +14,7 @@
 #include <ftxui/dom/elements.hpp>
 
 struct TranscriptItem {
-  std::string role; // "user", "assistant", "tool", "system", "bash"
+  std::string role; // "user", "assistant", "tool", "system", "bash", "context"
   std::string title;
   std::string text;
   std::string thinking;
@@ -24,6 +26,7 @@ struct TranscriptItem {
   bool pending = false;
   std::int64_t start_ms = 0;
   std::int64_t duration_ms = -1;
+  std::optional<ContextBreakdown> context_breakdown;
 };
 
 struct HeaderResources {
@@ -91,6 +94,7 @@ ftxui::Element render_assistant_message(const TranscriptItem& item, const Theme&
 ftxui::Element render_tool_execution(const TranscriptItem& item, const Theme& theme, bool expand_tools, std::int64_t now_ms_val = 0);
 ftxui::Element render_bash_execution(const TranscriptItem& item, const Theme& theme, bool expand_tools);
 ftxui::Element render_system_message(const TranscriptItem& item, const Theme& theme);
+ftxui::Element render_context_usage(const ContextBreakdown& b, const Theme& theme);
 ftxui::Element render_transcript_item(const TranscriptItem& item, const Theme& theme, bool show_thinking, bool expand_tools, std::int64_t now_ms_val = 0);
 ftxui::Element render_streaming_block(
     std::string_view streaming_text,

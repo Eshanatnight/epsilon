@@ -1241,11 +1241,141 @@ ftxui::Element render_system_message(const TranscriptItem& item, const Theme& th
   });
 }
 
+ftxui::Element render_context_usage(const ContextBreakdown& b, const Theme& theme) {
+  const auto text_col = to_ftxui_color(theme, "text");
+  const auto dim_col = to_ftxui_color(theme, "dim");
+  const auto muted_col = to_ftxui_color(theme, "muted");
+  const auto user_col = to_ftxui_color(theme, "accent");
+  const auto agent_col = to_ftxui_color(theme, "toolDiffAdded");
+  const auto tool_col = to_ftxui_color(theme, "warning");
+
+  std::int64_t builtin_tools_tokens = 0;
+  for (const auto& [name, tok] : b.builtin_tools) builtin_tools_tokens += tok;
+  std::int64_t mcp_tools_tokens = 0;
+  for (const auto& [name, tok] : b.mcp_tools) mcp_tools_tokens += tok;
+
+  const std::int64_t total = b.total_tokens();
+  const std::int64_t denom = (b.context_window > 0) ? static_cast<std::int64_t>(b.context_window) : std::max<std::int64_t>(1, total);
+  const std::int64_t free_tok = (b.context_window > 0) ? std::max<std::int64_t>(0, static_cast<std::int64_t>(b.context_window) - total) : 0;
+
+  constexpr int kRows = 10;
+  constexpr int kCols = 32;
+  constexpr int kTotalCells = kRows * kCols;
+
+  auto to_cells = [&](std::int64_t tok) -> int {
+    if (tok <= 0 || denom <= 0) return 0;
+    return std::max(1, static_cast<int>(std::llround(static_cast<double>(tok) * kTotalCells / static_cast<double>(denom))));
+  };
+
+  int user_cells = to_cells(b.user_tokens);
+  int agent_cells = to_cells(b.assistant_tokens);
+  int tool_cells = to_cells(b.tool_result_tokens);
+  const std::int64_t overhead_tok = b.system_prompt_tokens + builtin_tools_tokens + b.context_files_tokens +
+                                    b.skills_tokens + mcp_tools_tokens + b.summary_tokens;
+  int overhead_cells = to_cells(overhead_tok);
+
+  // Clamp total filled cells to kTotalCells while preserving proportions.
+  int filled_sum = user_cells + agent_cells + tool_cells + overhead_cells;
+  while (filled_sum > kTotalCells) {
+    if (tool_cells >= agent_cells && tool_cells >= user_cells && tool_cells >= overhead_cells && tool_cells > 0) --tool_cells;
+    else if (user_cells >= agent_cells && user_cells >= overhead_cells && user_cells > 0) --user_cells;
+    else if (agent_cells >= overhead_cells && agent_cells > 0) --agent_cells;
+    else if (overhead_cells > 0) --overhead_cells;
+    else break;
+    --filled_sum;
+  }
+
+  ftxui::Elements grid_rows;
+  int cell_idx = 0;
+  for (int r = 0; r < kRows; ++r) {
+    ftxui::Elements row_els;
+    for (int c = 0; c < kCols; ++c) {
+      if (c > 0) row_els.push_back(ftxui::text(" "));
+      if (cell_idx < user_cells) {
+        row_els.push_back(ftxui::text("◉") | ftxui::color(user_col));
+      } else if (cell_idx < user_cells + agent_cells) {
+        row_els.push_back(ftxui::text("◉") | ftxui::color(agent_col));
+      } else if (cell_idx < user_cells + agent_cells + tool_cells) {
+        row_els.push_back(ftxui::text("◉") | ftxui::color(tool_col));
+      } else if (cell_idx < user_cells + agent_cells + tool_cells + overhead_cells) {
+        row_els.push_back(ftxui::text("◉") | ftxui::color(muted_col));
+      } else {
+        row_els.push_back(ftxui::text("□") | ftxui::color(dim_col));
+      }
+      ++cell_idx;
+    }
+    grid_rows.push_back(ftxui::hbox(std::move(row_els)));
+  }
+
+  auto fmt_pct = [&](std::int64_t tok) {
+    const double p = (denom > 0) ? (100.0 * static_cast<double>(tok) / static_cast<double>(denom)) : 0.0;
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.1f%%", p);
+    return std::string(buf);
+  };
+
+  auto make_cat_row = [&](std::string_view glyph, ftxui::Color col, std::string_view label, std::int64_t tok, bool suffix_tokens = true) {
+    std::string txt = std::string(label) + ": " + format_tokens_compact(tok) +
+                      (suffix_tokens ? " tokens (" : " (") + fmt_pct(tok) + ")";
+    return ftxui::hbox({
+        ftxui::text(std::string(glyph) + " ") | ftxui::color(col),
+        ftxui::text(txt) | ftxui::color(text_col),
+    });
+  };
+
+  std::string model_label = b.model_provider.empty() ? b.model_id : (b.model_provider + "/" + b.model_id);
+  if (model_label.empty()) model_label = "model";
+  const std::string summary_line = model_label + " · " + format_tokens_compact(total) + "/" +
+                                   format_tokens_compact(b.context_window) + " tokens (" + fmt_pct(total) + ")";
+
+  std::string compact_line;
+  if (b.auto_compaction && b.context_window > 0) {
+    const std::int64_t threshold = std::max<std::int64_t>(0, static_cast<std::int64_t>(b.context_window) - b.reserve_tokens);
+    compact_line = "Auto-compact at " + format_tokens_compact(threshold) + " tokens (reserve: " +
+                   format_tokens_compact(b.reserve_tokens) + ")";
+  } else {
+    compact_line = "Auto-compaction: off";
+  }
+
+  ftxui::Elements legend = {
+      ftxui::text(summary_line) | ftxui::color(text_col),
+      ftxui::text(compact_line) | ftxui::color(muted_col),
+      ftxui::text("Token usage by category") | ftxui::bold | ftxui::color(text_col),
+      make_cat_row("◉", user_col, "User messages", b.user_tokens),
+      make_cat_row("◉", agent_col, "Agent responses", b.assistant_tokens),
+      make_cat_row("◉", tool_col, "Tool calls", b.tool_result_tokens),
+      make_cat_row("⛁", muted_col, "System prompt", b.system_prompt_tokens),
+      make_cat_row("⛁", muted_col, "System tools", builtin_tools_tokens),
+      make_cat_row("⛁", muted_col, "Context files", b.context_files_tokens),
+      make_cat_row("⛁", muted_col, "Skills", b.skills_tokens),
+      make_cat_row("⛁", muted_col, "MCP tools", mcp_tools_tokens),
+  };
+  if (b.summary_tokens > 0) {
+    legend.push_back(make_cat_row("⛁", muted_col, "Summaries", b.summary_tokens));
+  }
+  if (b.context_window > 0) {
+    legend.push_back(make_cat_row("□", dim_col, "Free space", free_tok, false));
+  }
+
+  return ftxui::vbox({
+      ftxui::hbox({
+          ftxui::text("└ ") | ftxui::color(dim_col),
+          ftxui::text("Context Usage") | ftxui::bold | ftxui::color(text_col),
+      }),
+      ftxui::hbox({
+          ftxui::vbox(std::move(grid_rows)),
+          ftxui::text("   "),
+          ftxui::vbox(std::move(legend)),
+      }),
+  });
+}
+
 ftxui::Element render_transcript_item(const TranscriptItem& item, const Theme& theme, bool show_thinking, bool expand_tools, std::int64_t now_ms_val) {
   if (item.role == "user") return render_user_message(item, theme);
   if (item.role == "assistant") return render_assistant_message(item, theme, show_thinking, expand_tools);
   if (item.role == "tool") return render_tool_execution(item, theme, expand_tools, now_ms_val);
   if (item.role == "bash") return render_bash_execution(item, theme, expand_tools);
+  if (item.role == "context" && item.context_breakdown) return render_context_usage(*item.context_breakdown, theme);
   return render_system_message(item, theme);
 }
 

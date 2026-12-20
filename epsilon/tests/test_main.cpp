@@ -1641,6 +1641,21 @@ TEST_CASE("Context breakdown and /context formatting") {
   CHECK(report.find("1 built-in, 0 MCP") != std::string::npos);
   CHECK(report.find("3 messages") != std::string::npos);
   CHECK(report.find("Free space:") != std::string::npos);
+
+  const std::string visual = render_element_to_string(render_context_usage(b, theme_builtin_dark()), 120, 14);
+  CHECK(visual.find("Context Usage") != std::string::npos);
+  CHECK(visual.find("◉") != std::string::npos);
+  CHECK(visual.find("□") != std::string::npos);
+  CHECK(visual.find("Token usage by category") != std::string::npos);
+  CHECK(visual.find("User messages:") != std::string::npos);
+  CHECK(visual.find("Agent responses:") != std::string::npos);
+  CHECK(visual.find("Tool calls:") != std::string::npos);
+  CHECK(visual.find("System prompt:") != std::string::npos);
+  CHECK(visual.find("System tools:") != std::string::npos);
+  CHECK(visual.find("Context files:") != std::string::npos);
+  CHECK(visual.find("Skills:") != std::string::npos);
+  CHECK(visual.find("MCP tools:") != std::string::npos);
+  CHECK(visual.find("Free space:") != std::string::npos);
 }
 
 TEST_CASE("Context tokens: calculate_context_tokens, estimate_context_tokens, and post-compaction invalidation") {
