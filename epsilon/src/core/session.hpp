@@ -151,7 +151,11 @@ SessionState session_clone_current(const SessionState& state);
 
 bool session_export_html(const SessionState& state, const std::optional<std::filesystem::path>& output_path, std::string& out_written_path);
 bool session_export_jsonl(const SessionState& state, const std::filesystem::path& output_path);
-std::pair<bool, std::string> session_share(const SessionState& state);
+std::string session_resolve_share_destination(const std::string& configured_dest, const std::string& radius_token);
+std::pair<bool, std::string> session_share(
+    const SessionState& state,
+    const std::string& destination = "auto",
+    const std::string& radius_token = "");
 
 SessionContext session_build_context(const SessionState& state);
 SessionStats session_get_stats(const SessionState& state);

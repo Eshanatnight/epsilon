@@ -1,4 +1,5 @@
 #include "core/session.hpp"
+#include "core/http.hpp"
 #include "core/json_util.hpp"
 
 #include <algorithm>
@@ -585,10 +586,55 @@ bool session_export_html(const SessionState& state, const std::optional<std::fil
   return true;
 }
 
-std::pair<bool, std::string> session_share(const SessionState& state) {
+std::string session_resolve_share_destination(const std::string& configured_dest, const std::string& radius_token) {
+  if (configured_dest == "radius") return "radius";
+  if (configured_dest == "gist") return "gist";
+  return !radius_token.empty() ? "radius" : "gist";
+}
+
+std::pair<bool, std::string> session_share(
+    const SessionState& state,
+    const std::string& destination,
+    const std::string& radius_token_arg) {
   const std::filesystem::path tmp_html = std::filesystem::temp_directory_path() / ("epsilon-share-" + state.header.id.substr(0, 8) + ".html");
   std::string written;
   if (!session_export_html(state, tmp_html, written)) return {false, "Failed to export session HTML for sharing"};
+
+  std::string radius_token = radius_token_arg;
+  if (radius_token.empty()) {
+    if (const char* v = std::getenv("PI_RADIUS_TOKEN"); v && *v) radius_token = v;
+    else if (const char* v2 = std::getenv("RADIUS_TOKEN"); v2 && *v2) radius_token = v2;
+  }
+
+  const std::string dest = session_resolve_share_destination(destination, radius_token);
+  if (dest == "radius") {
+    if (radius_token.empty()) return {false, "Radius sharing requires PI_RADIUS_TOKEN or RADIUS_TOKEN"};
+    std::ifstream ifs(written);
+    std::ostringstream oss;
+    if (ifs) oss << ifs.rdbuf();
+    const char* url_env = std::getenv("PI_RADIUS_URL");
+    const std::string endpoint = (url_env && *url_env) ? std::string(url_env) : "https://radius.sh/api/artifacts";
+    const nlohmann::json body = {
+        {"title", state.session_name.empty() ? ("epsilon-" + state.header.id.substr(0, 8)) : state.session_name},
+        {"contentType", "text/html"},
+        {"content", oss.str()},
+    };
+    const auto resp = http_request(
+        "POST",
+        endpoint,
+        {{"Content-Type", "application/json"}, {"Authorization", "Bearer " + radius_token}},
+        body.dump(),
+        30);
+    if (resp.error.empty() && resp.status_code < 400) {
+      try {
+        const auto j = nlohmann::json::parse(resp.body);
+        if (j.contains("url") && j["url"].is_string()) return {true, j["url"].get<std::string>()};
+      } catch (...) {}
+      return {true, trim_str(resp.body)};
+    }
+    return {false, !resp.error.empty() ? resp.error : ("Radius upload failed: HTTP " + std::to_string(resp.status_code))};
+  }
+
   const std::string cmd = "command -v gh >/dev/null 2>&1 && gh gist create \"" + written + "\" 2>&1";
   if (FILE* pipe = ::popen(cmd.c_str(), "r")) {
     std::string out;
@@ -596,7 +642,13 @@ std::pair<bool, std::string> session_share(const SessionState& state) {
     while (std::fgets(buf, sizeof(buf), pipe) != nullptr) out.append(buf);
     const int rc = ::pclose(pipe);
     out = trim_str(out);
-    if (rc == 0 && out.find("https://") != std::string::npos) return {true, out};
+    if (rc == 0 && out.find("https://") != std::string::npos) {
+      if (const char* viewer = std::getenv("PI_SHARE_VIEWER_URL"); viewer && *viewer) {
+        const size_t slash = out.rfind('/');
+        if (slash != std::string::npos) return {true, std::string(viewer) + "?" + out.substr(slash + 1)};
+      }
+      return {true, out};
+    }
   }
   return {true, "file://" + written};
 }

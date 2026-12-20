@@ -1138,3 +1138,16 @@ TEST_CASE("Session tree filtering and entry labels") {
   CHECK(session_filter_tree_entries(st, "labeled-only").size() == 1);
   CHECK(session_filter_tree_entries(st, "all").size() == 3);
 }
+
+TEST_CASE("Session sharing destination resolution (auto, gist, radius)") {
+  CHECK(session_resolve_share_destination("auto", "") == "gist");
+  CHECK(session_resolve_share_destination("auto", "rad-tok") == "radius");
+  CHECK(session_resolve_share_destination("gist", "rad-tok") == "gist");
+  CHECK(session_resolve_share_destination("radius", "") == "radius");
+
+  TempDir tmp;
+  SessionState st = session_create(tmp.path, tmp.path.string(), std::nullopt, false);
+  const auto [ok, msg] = session_share(st, "radius", "");
+  CHECK_FALSE(ok);
+  CHECK(msg.find("Radius sharing requires") != std::string::npos);
+}

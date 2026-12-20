@@ -512,7 +512,8 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     }
     if (cmd == "/share") {
       std::lock_guard<std::mutex> lock(agent.state_mutex);
-      const auto [ok, link] = session_share(agent.session);
+      const auto rtok = auth_resolve_api_key(agent.auth, "radius").value_or("");
+      const auto [ok, link] = session_share(agent.session, agent.config.settings.session_share_destination, rtok);
       add_system_msg((ok ? "Shared: " : "Share failed: ") + link, !ok);
       return false;
     }
