@@ -32,14 +32,15 @@
 #include <ftxui/screen/color.hpp>
 
 // FTXUI's ScreenInteractive::Install() clears ICANON and ECHO but leaves IEXTEN
-// enabled, so macOS/BSD tty drivers intercept Ctrl+O (VDISCARD) and Ctrl+V
-// (VLNEXT) before they reach stdin.
-static void disable_tty_iexten() {
+// and ISIG enabled, so macOS/BSD tty drivers intercept Ctrl+O (VDISCARD), Ctrl+V
+// (VLNEXT), and Ctrl+C (VINTR -> SIGINT) before they reach stdin.
+static void disable_tty_signal_flags() {
 #if !defined(_WIN32)
   struct termios term{};
+  constexpr tcflag_t MASK = static_cast<tcflag_t>(IEXTEN | ISIG);
   if (::isatty(STDIN_FILENO) != 0 && ::tcgetattr(STDIN_FILENO, &term) == 0) {
-    if ((term.c_lflag & IEXTEN) != 0) {
-      term.c_lflag &= ~static_cast<tcflag_t>(IEXTEN);
+    if ((term.c_lflag & MASK) != 0) {
+      term.c_lflag &= ~MASK;
       ::tcsetattr(STDIN_FILENO, TCSANOW, &term);
     }
   }
@@ -260,7 +261,6 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   std::vector<std::string> input_history = prompt_history_load(history_file);
   int history_idx = -1;
   std::string history_draft;
-  bool ctrl_c_armed = false;
 
   // Selector panel state (epsilon-style bordered panel above footer with live search)
   bool picker_active = false;
@@ -1370,7 +1370,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   auto root_container = ftxui::Container::Vertical({editor_input, picker_search_input, login_key_input, ask_input});
 
   auto renderer = ftxui::Renderer(root_container, [&] {
-    disable_tty_iexten();
+    disable_tty_signal_flags();
     std::lock_guard<std::mutex> lock(ui_mutex);
     scrollbar_box = {-1, -1, -1, -1};
     const Theme& theme = agent.ext.active_theme;
@@ -1788,24 +1788,16 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
 
     const std::string key_spec = ftxui_event_to_key_spec(ev);
 
-    if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.exit", key_spec) && editor_text.empty()) {
+    if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.exit", key_spec)) {
       screen.Exit();
       return true;
     }
     if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.clear", key_spec)) {
-      if (!editor_text.empty()) {
-        editor_text.clear();
-        editor_cursor = 0;
-        ctrl_c_armed = false;
-      } else if (ctrl_c_armed) {
-        screen.Exit();
-      } else {
-        ctrl_c_armed = true;
-        add_system_msg("Press Ctrl+C again to exit.");
-      }
+      editor_text.clear();
+      editor_cursor = 0;
+      refresh_autocomplete();
       return true;
     }
-    ctrl_c_armed = false;
 
     if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.interrupt", key_spec)) {
       if (!ac_dismissed && !ac_mode.empty()) {

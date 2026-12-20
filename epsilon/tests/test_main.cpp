@@ -1203,6 +1203,8 @@ TEST_CASE("Configurable keybindings event-to-spec mapping and dispatch") {
   CHECK(keybindings_match(kb, "app.tools.expand", ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[111;5u"))));
   CHECK(keybindings_match(kb, "app.tools.expand", ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[27;5;111~"))));
   CHECK(keybindings_match(kb, "app.message.copy", ftxui_event_to_key_spec(ftxui::Event::Special("\x18"))));
+  CHECK(keybindings_match(kb, "app.clear", ftxui_event_to_key_spec(ftxui::Event::Special("\x03"))));
+  CHECK(keybindings_match(kb, "app.exit", ftxui_event_to_key_spec(ftxui::Event::Special("\x04"))));
   CHECK(keybindings_match(kb, "app.model.cycleReverse", ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[112;6u"))));
   CHECK(keybindings_match(kb, "app.thinking.cycle", ftxui_event_to_key_spec(ftxui::Event::TabReverse)));
   CHECK(keybindings_match(kb, "tui.editor.cursorWordLeft", ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[1;3D"))));
