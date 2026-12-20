@@ -298,6 +298,8 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   int history_idx = -1;
   std::string history_draft;
   bool ctrl_c_armed = false;
+  bool esc_armed = false;
+  std::chrono::steady_clock::time_point esc_armed_until{};
 
   // Selector panel state (epsilon-style bordered panel above footer with live search)
   bool picker_active = false;
@@ -623,6 +625,68 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   if (!opts.initial_prompt.empty() || !opts.initial_images.empty()) {
     launch_prompt(opts.initial_prompt, opts.initial_images);
   }
+
+  auto open_tree_picker = [&](const std::string& filter_arg) {
+    static const char* tree_filters[] = {"default", "no-tools", "user-only", "labeled-only", "all"};
+    auto filter_idx_ptr = std::make_shared<int>(0);
+    const std::string& target_filter = filter_arg.empty() ? agent.config.settings.tree_filter_mode : filter_arg;
+    for (int i = 0; i < 5; ++i) {
+      if (target_filter == tree_filters[i]) {
+        *filter_idx_ptr = i;
+        break;
+      }
+    }
+    auto build_tree_items = [&](const std::string& fmode) {
+      const auto entries = session_filter_tree_entries(agent.session, fmode);
+      const auto labels = session_entry_labels(agent.session);
+      std::vector<PickerItem> items;
+      for (const auto& e : entries) {
+        std::string sec;
+        if (e.message) sec = e.message->role + ": " + message_plain_text(*e.message).substr(0, 44);
+        std::string badge;
+        if (auto lit = labels.find(e.id); lit != labels.end()) badge = "[" + lit->second + "]";
+        items.push_back(PickerItem{
+            .value = e.id,
+            .primary = e.id + " [" + e.type + "]",
+            .secondary = sec,
+            .badge = badge,
+            .is_current = (agent.session.leaf_id && *agent.session.leaf_id == e.id),
+        });
+      }
+      return items;
+    };
+    auto items = build_tree_items(tree_filters[*filter_idx_ptr]);
+    if (items.empty()) {
+      add_system_msg("Session tree is empty for filter: " + std::string(tree_filters[*filter_idx_ptr]));
+      return;
+    }
+    open_picker(
+        "Navigate Session Tree",
+        std::string("Filter: ") + tree_filters[*filter_idx_ptr] + " · Tab to cycle filter · Enter to branch",
+        std::move(items),
+        [&](const std::string& eid) {
+          bool ok = false;
+          {
+            std::lock_guard<std::mutex> lock(agent.state_mutex);
+            auto [next_sess, branched] = session_branch_to(std::move(agent.session), eid);
+            agent.session = std::move(next_sess);
+            ok = branched;
+          }
+          if (ok) {
+            if (agent.config.use_acp) acp_reset_session(agent.acp);
+            refresh_transcript_from_session();
+            add_system_msg("Branched to entry " + eid);
+          }
+        },
+        true, 0, false,
+        [&, filter_idx_ptr, build_tree_items]() {
+          *filter_idx_ptr = (*filter_idx_ptr + 1) % 5;
+          const std::string fm = tree_filters[*filter_idx_ptr];
+          picker_hint = "Filter: " + fm + " · Tab to cycle filter · Enter to branch";
+          picker_all_items = build_tree_items(fm);
+          filter_picker_items();
+        });
+  };
 
   auto handle_slash_command = [&](const std::string& input) -> bool {
     const size_t sp = input.find_first_of(" \t");
@@ -1097,73 +1161,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         }
         return false;
       }
-      static const char* tree_filters[] = {"default", "no-tools", "user-only", "labeled-only", "all"};
-      auto filter_idx_ptr = std::make_shared<int>(0);
-      if (!arg.empty()) {
-        for (int i = 0; i < 5; ++i) {
-          if (arg == tree_filters[i]) {
-            *filter_idx_ptr = i;
-            break;
-          }
-        }
-      } else {
-        for (int i = 0; i < 5; ++i) {
-          if (agent.config.settings.tree_filter_mode == tree_filters[i]) {
-            *filter_idx_ptr = i;
-            break;
-          }
-        }
-      }
-      auto build_tree_items = [&](const std::string& fmode) {
-        const auto entries = session_filter_tree_entries(agent.session, fmode);
-        const auto labels = session_entry_labels(agent.session);
-        std::vector<PickerItem> items;
-        for (const auto& e : entries) {
-          std::string sec;
-          if (e.message) sec = e.message->role + ": " + message_plain_text(*e.message).substr(0, 44);
-          std::string badge;
-          if (auto lit = labels.find(e.id); lit != labels.end()) badge = "[" + lit->second + "]";
-          items.push_back(PickerItem{
-              .value = e.id,
-              .primary = e.id + " [" + e.type + "]",
-              .secondary = sec,
-              .badge = badge,
-              .is_current = (agent.session.leaf_id && *agent.session.leaf_id == e.id),
-          });
-        }
-        return items;
-      };
-      auto items = build_tree_items(tree_filters[*filter_idx_ptr]);
-      if (items.empty())
-        add_system_msg("Session tree is empty for filter: " + std::string(tree_filters[*filter_idx_ptr]));
-      else {
-        open_picker(
-            "Navigate Session Tree",
-            std::string("Filter: ") + tree_filters[*filter_idx_ptr] + " · Tab to cycle filter · Enter to branch",
-            std::move(items),
-            [&](const std::string& eid) {
-              bool ok = false;
-              {
-                std::lock_guard<std::mutex> lock(agent.state_mutex);
-                auto [next_sess, branched] = session_branch_to(std::move(agent.session), eid);
-                agent.session = std::move(next_sess);
-                ok = branched;
-              }
-              if (ok) {
-                if (agent.config.use_acp) acp_reset_session(agent.acp);
-                refresh_transcript_from_session();
-                add_system_msg("Branched to entry " + eid);
-              }
-            },
-            true, 0, false,
-            [&, filter_idx_ptr, build_tree_items]() {
-              *filter_idx_ptr = (*filter_idx_ptr + 1) % 5;
-              const std::string fm = tree_filters[*filter_idx_ptr];
-              picker_hint = "Filter: " + fm + " · Tab to cycle filter · Enter to branch";
-              picker_all_items = build_tree_items(fm);
-              filter_picker_items();
-            });
-      }
+      open_tree_picker(arg);
       return false;
     }
     if (cmd == "/mcp") {
@@ -1848,6 +1846,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.interrupt", key_spec)) {
       if (!ac_dismissed && !ac_mode.empty()) {
         ac_dismissed = true;
+        esc_armed = false;
         return true;
       }
       if (agent.streaming.load() || agent.compacting.load()) {
@@ -1860,9 +1859,19 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           editor_text = restored;
           editor_cursor = static_cast<int>(editor_text.size());
         }
+        esc_armed = false;
+        return true;
+      }
+      if (esc_armed && std::chrono::steady_clock::now() < esc_armed_until) {
+        esc_armed = false;
+        open_tree_picker("");
+      } else {
+        esc_armed = true;
+        esc_armed_until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
       }
       return true;
     }
+    esc_armed = false;
     if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.message.dequeue", key_spec)) {
       const auto [st, fu] = agent_clear_queue(agent);
       std::string restored;
