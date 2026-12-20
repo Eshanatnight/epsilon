@@ -238,7 +238,11 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   bool auto_follow = true;
   float scroll_ratio = 1.0f;
   bool mouse_dragging = false;
-  int drag_start_y = -1;
+  TextSelection selection;
+  std::vector<std::vector<std::string>> captured_cells;
+  ftxui::Box scrollbar_box{-1, -1, -1, -1};
+  std::string toast_notice;
+  std::chrono::steady_clock::time_point toast_until{};
   const std::string git_branch = detect_git_branch(agent.config.cwd);
   auto update_terminal_title = [&]() {
     const std::string label = agent.session.session_name.empty()
@@ -1368,6 +1372,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   auto renderer = ftxui::Renderer(root_container, [&] {
     disable_tty_iexten();
     std::lock_guard<std::mutex> lock(ui_mutex);
+    scrollbar_box = {-1, -1, -1, -1};
     const Theme& theme = agent.ext.active_theme;
 
     ftxui::Elements items_dom;
@@ -1394,7 +1399,8 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     auto transcript_view =
         (opts.mode == TuiMode::Fullscreen)
             ? ftxui::hbox({std::move(transcript_core),
-                           render_scrollbar(scroll_ratio, static_cast<int>(transcript.size()), theme)}) |
+                           render_scrollbar(scroll_ratio, static_cast<int>(transcript.size()), theme) |
+                               ftxui::reflect(scrollbar_box)}) |
                   ftxui::flex
             : std::move(transcript_core);
 
@@ -1483,9 +1489,12 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     const int editor_lines = 1 + static_cast<int>(std::count(editor_text.begin(), editor_text.end(), '\n'));
     const int hidden_editor_lines = std::max(0, editor_lines - 6);
     auto pending_el = render_pending_messages(steering_msgs, follow_up_msgs, theme);
+    const std::string_view active_toast =
+        (!toast_notice.empty() && std::chrono::steady_clock::now() < toast_until) ? std::string_view(toast_notice)
+                                                                                   : std::string_view{};
     auto editor_box = render_editor_box(editor_input->Render(), theme, agent.thinking_level, is_bash_mode,
                                         agent.streaming.load() || agent.compacting.load(), spinner_frame.load(),
-                                        status_notice, hidden_editor_lines);
+                                        status_notice, hidden_editor_lines, active_toast);
 
     if (!ac_dismissed && !ac_mode.empty()) {
       const std::string empty_msg = (ac_mode == "file") ? "No matching files" : "No matching commands";
@@ -1496,8 +1505,47 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     return ftxui::vbox({transcript_view, pending_el, editor_box, footer});
   });
 
-  auto app = ftxui::CatchEvent(renderer, [&](ftxui::Event ev) {
+  auto selectable_renderer = ftxui::Renderer(renderer, [&] {
+    return with_text_selection(renderer->Render(), selection, &scrollbar_box, &captured_cells);
+  });
+
+  auto app = ftxui::CatchEvent(selectable_renderer, [&](ftxui::Event ev) {
     if (ev == ftxui::Event::Custom) return true;
+
+    if (ev.is_mouse()) {
+      const auto btn = ev.mouse().button;
+      const auto mot = ev.mouse().motion;
+      if (!mouse_dragging && btn == ftxui::Mouse::Left && mot == ftxui::Mouse::Pressed) {
+        mouse_dragging = true;
+        selection.active = true;
+        selection.start = {ev.mouse().x, ev.mouse().y};
+        selection.end = selection.start;
+        toast_notice.clear();
+        return false;
+      }
+      if (mouse_dragging && (btn == ftxui::Mouse::Left || btn == ftxui::Mouse::None)) {
+        if (mot == ftxui::Mouse::Pressed) {
+          selection.end = {ev.mouse().x, ev.mouse().y};
+          return selection.start != selection.end;
+        }
+        if (mot == ftxui::Mouse::Released) {
+          mouse_dragging = false;
+          selection.end = {ev.mouse().x, ev.mouse().y};
+          const bool dragged = (selection.start != selection.end);
+          const std::string copied =
+              dragged ? extract_selected_text(captured_cells, selection, scrollbar_box) : std::string{};
+          selection.active = false;
+          if (!copied.empty() && clipboard_copy_text(copied)) {
+            toast_notice = "Copied selection to clipboard";
+            toast_until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+          }
+          return dragged;
+        }
+      }
+    } else if (mouse_dragging) {
+      mouse_dragging = false;
+      selection.active = false;
+    }
 
     if (ask_active && ask_current < ask_questions.size()) {
       auto& q = ask_questions[ask_current];
@@ -1720,27 +1768,6 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           auto_follow = true;
         }
         return true;
-      }
-      if (ev.mouse().button == ftxui::Mouse::Left && ev.mouse().motion == ftxui::Mouse::Pressed) {
-        mouse_dragging = true;
-        drag_start_y = ev.mouse().y;
-        return false;
-      }
-      if (ev.mouse().button == ftxui::Mouse::Left && ev.mouse().motion == ftxui::Mouse::Released && mouse_dragging) {
-        mouse_dragging = false;
-        if (std::abs(ev.mouse().y - drag_start_y) >= 1) {
-          std::lock_guard<std::mutex> lock(ui_mutex);
-          if (!transcript.empty()) {
-            const int idx =
-                std::clamp(static_cast<int>(std::round(scroll_ratio * static_cast<float>(transcript.size() - 1))), 0,
-                           static_cast<int>(transcript.size()) - 1);
-            if (!transcript[static_cast<size_t>(idx)].text.empty() &&
-                clipboard_copy_text(transcript[static_cast<size_t>(idx)].text)) {
-              status_notice = "Copied selection to clipboard";
-            }
-          }
-        }
-        return false;
       }
     }
     if (ev == ftxui::Event::PageUp) {

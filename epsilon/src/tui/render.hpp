@@ -12,6 +12,7 @@
 #include <vector>
 
 #include <ftxui/dom/elements.hpp>
+#include <ftxui/screen/box.hpp>
 
 struct TranscriptItem {
   std::string role; // "user", "assistant", "tool", "system", "bash", "context"
@@ -100,7 +101,8 @@ ftxui::Element render_pending_messages(const std::vector<std::string>& steering,
                                        const std::vector<std::string>& follow_up, const Theme& theme);
 ftxui::Element render_editor_box(ftxui::Element editor_el, const Theme& theme, ThinkingLevel thinking_level,
                                  bool is_bash_mode, bool is_streaming, int spinner_frame,
-                                 std::string_view status_notice, int hidden_lines = 0);
+                                 std::string_view status_notice, int hidden_lines = 0,
+                                 std::string_view toast_notice = "");
 struct PickerItem {
   std::string value;
   std::string primary;
@@ -145,3 +147,21 @@ struct AskQuestionView {
 };
 
 ftxui::Element render_ask_question_panel(const AskQuestionView& view, ftxui::Element input_el, const Theme& theme);
+
+struct ScreenPoint {
+  int x = 0;
+  int y = 0;
+  bool operator==(const ScreenPoint&) const = default;
+};
+
+struct TextSelection {
+  bool active = false;
+  ScreenPoint start;
+  ScreenPoint end;
+};
+
+bool is_cell_selected(const TextSelection& sel, int x, int y);
+std::string extract_selected_text(const std::vector<std::vector<std::string>>& cells, const TextSelection& sel,
+                                  const ftxui::Box& exclude_box = {-1, -1, -1, -1});
+ftxui::Element with_text_selection(ftxui::Element child, const TextSelection& sel, const ftxui::Box* exclude_box,
+                                   std::vector<std::vector<std::string>>* captured_cells);

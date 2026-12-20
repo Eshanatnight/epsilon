@@ -9,6 +9,11 @@
 #include <filesystem>
 #include <format>
 #include <sstream>
+#include <utility>
+
+#include <ftxui/dom/node.hpp>
+#include <ftxui/screen/screen.hpp>
+#include <ftxui/screen/string.hpp>
 
 namespace {
 
@@ -1474,7 +1479,7 @@ ftxui::Element render_pending_messages(const std::vector<std::string>& steering,
 
 ftxui::Element render_editor_box(ftxui::Element editor_el, const Theme& theme, ThinkingLevel thinking_level,
                                  bool is_bash_mode, bool is_streaming, int spinner_frame,
-                                 std::string_view status_notice, int hidden_lines) {
+                                 std::string_view status_notice, int hidden_lines, std::string_view toast_notice) {
   const std::string border_tok = is_bash_mode ? "bashMode" : thinking_border_token(thinking_level);
   const auto border_col = to_ftxui_color(theme, border_tok);
 
@@ -1486,6 +1491,10 @@ ftxui::Element render_editor_box(ftxui::Element editor_el, const Theme& theme, T
     top_parts.push_back(ftxui::text(spinner_glyph(spinner_frame) + " ") |
                         ftxui::color(to_ftxui_color(theme, "accent")));
     top_parts.push_back(ftxui::text(msg) | ftxui::color(to_ftxui_color(theme, "muted")));
+    top_parts.push_back(ftxui::text(" ") | ftxui::color(border_col));
+  } else if (!toast_notice.empty()) {
+    top_parts.push_back(ftxui::text("── ") | ftxui::color(border_col));
+    top_parts.push_back(ftxui::text(std::string(toast_notice)) | ftxui::color(to_ftxui_color(theme, "muted")));
     top_parts.push_back(ftxui::text(" ") | ftxui::color(border_col));
   }
   top_parts.push_back(ftxui::separatorLight() | ftxui::color(border_col) | ftxui::flex);
@@ -1886,4 +1895,110 @@ ftxui::Element render_ask_question_panel(const AskQuestionView& view, ftxui::Ele
   rows.push_back(ftxui::separatorLight() | ftxui::color(border_col));
 
   return ftxui::vbox(std::move(rows));
+}
+
+namespace {
+
+std::pair<ScreenPoint, ScreenPoint> normalize_selection_points(ScreenPoint a, ScreenPoint b) {
+  if (b.y < a.y || (b.y == a.y && b.x < a.x)) std::swap(a, b);
+  return {a, b};
+}
+
+bool box_contains(const ftxui::Box& box, int x, int y) {
+  return box.x_max >= box.x_min && box.y_max >= box.y_min && box.Contain(x, y);
+}
+
+class SelectionNode final : public ftxui::Node {
+ public:
+  SelectionNode(ftxui::Element child, TextSelection sel, const ftxui::Box* exclude_box,
+                std::vector<std::vector<std::string>>* captured_cells)
+      : Node({std::move(child)}), sel_(sel), exclude_box_(exclude_box), captured_cells_(captured_cells) {}
+
+  void ComputeRequirement() override {
+    children_[0]->ComputeRequirement();
+    requirement_ = children_[0]->requirement();
+  }
+
+  void SetBox(ftxui::Box box) override {
+    Node::SetBox(box);
+    children_[0]->SetBox(box);
+  }
+
+  void Render(ftxui::Screen& screen) override {
+    children_[0]->Render(screen);
+    const int w = screen.dimx();
+    const int h = screen.dimy();
+    if (captured_cells_) {
+      captured_cells_->assign(static_cast<std::size_t>(h), std::vector<std::string>(static_cast<std::size_t>(w)));
+      for (int y = 0; y < h; ++y) {
+        bool prev_fullwidth = false;
+        for (int x = 0; x < w; ++x) {
+          const auto& px = screen.PixelAt(x, y);
+          if (!prev_fullwidth) {
+            (*captured_cells_)[static_cast<std::size_t>(y)][static_cast<std::size_t>(x)] = px.character;
+          }
+          prev_fullwidth = (ftxui::string_width(px.character) == 2);
+        }
+      }
+    }
+    if (sel_.active && sel_.start != sel_.end) {
+      for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+          if ((!exclude_box_ || !box_contains(*exclude_box_, x, y)) && is_cell_selected(sel_, x, y)) {
+            screen.PixelAt(x, y).inverted = !screen.PixelAt(x, y).inverted;
+          }
+        }
+      }
+    }
+  }
+
+ private:
+  TextSelection sel_;
+  const ftxui::Box* exclude_box_;
+  std::vector<std::vector<std::string>>* captured_cells_;
+};
+
+} // namespace
+
+bool is_cell_selected(const TextSelection& sel, int x, int y) {
+  if (!sel.active || sel.start == sel.end) return false;
+  const auto [p1, p2] = normalize_selection_points(sel.start, sel.end);
+  if (y < p1.y || y > p2.y) return false;
+  if (p1.y == p2.y) return x >= p1.x && x <= p2.x;
+  if (y == p1.y) return x >= p1.x;
+  if (y == p2.y) return x <= p2.x;
+  return true;
+}
+
+std::string extract_selected_text(const std::vector<std::vector<std::string>>& cells, const TextSelection& sel,
+                                  const ftxui::Box& exclude_box) {
+  if (!sel.active || sel.start == sel.end || cells.empty() || cells[0].empty()) return "";
+  const int h = static_cast<int>(cells.size());
+  const int w = static_cast<int>(cells[0].size());
+  const ScreenPoint clamped_start{std::clamp(sel.start.x, 0, w - 1), std::clamp(sel.start.y, 0, h - 1)};
+  const ScreenPoint clamped_end{std::clamp(sel.end.x, 0, w - 1), std::clamp(sel.end.y, 0, h - 1)};
+  if (clamped_start == clamped_end) return "";
+
+  const auto [p1, p2] = normalize_selection_points(clamped_start, clamped_end);
+  std::string out;
+  for (int y = p1.y; y <= p2.y; ++y) {
+    const int x_begin = (y == p1.y) ? p1.x : 0;
+    const int x_end = (y == p2.y) ? p2.x : (w - 1);
+    std::string line;
+    for (int x = x_begin; x <= x_end; ++x) {
+      if (box_contains(exclude_box, x, y)) continue;
+      line += cells[static_cast<std::size_t>(y)][static_cast<std::size_t>(x)];
+    }
+    while (!line.empty() && line.back() == ' ') line.pop_back();
+    if (y > p1.y) out.push_back('\n');
+    out += line;
+  }
+  const bool has_non_space =
+      std::any_of(out.begin(), out.end(), [](unsigned char ch) { return std::isspace(ch) == 0; });
+  return has_non_space ? out : "";
+}
+
+ftxui::Element with_text_selection(ftxui::Element child, const TextSelection& sel, const ftxui::Box* exclude_box,
+                                   std::vector<std::vector<std::string>>* captured_cells) {
+  return std::make_shared<SelectionNode>(std::move(child), sel, exclude_box, captured_cells);
 }

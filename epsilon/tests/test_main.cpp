@@ -2935,3 +2935,71 @@ TEST_CASE("session_list: distinguishes empty sessions from sessions with chat me
   CHECK(chat_count == 1);
 }
 
+TEST_CASE("TUI text selection highlight, extraction, and toast notice") {
+  TextSelection inactive;
+  CHECK_FALSE(is_cell_selected(inactive, 0, 0));
+
+  TextSelection click{.active = true, .start = {2, 1}, .end = {2, 1}};
+  CHECK_FALSE(is_cell_selected(click, 2, 1));
+
+  TextSelection multi{.active = true, .start = {4, 1}, .end = {3, 2}};
+  CHECK_FALSE(is_cell_selected(multi, 3, 1));
+  CHECK(is_cell_selected(multi, 4, 1));
+  CHECK(is_cell_selected(multi, 9, 1));
+  CHECK(is_cell_selected(multi, 0, 2));
+  CHECK(is_cell_selected(multi, 3, 2));
+  CHECK_FALSE(is_cell_selected(multi, 4, 2));
+
+  // Reverse drag produces identical selection
+  TextSelection multi_rev{.active = true, .start = {3, 2}, .end = {4, 1}};
+  CHECK(is_cell_selected(multi_rev, 4, 1));
+  CHECK(is_cell_selected(multi_rev, 3, 2));
+  CHECK_FALSE(is_cell_selected(multi_rev, 4, 2));
+
+  // Render an FTXUI element with a simulated 1-column scrollbar on the right
+  ftxui::Box scrollbar_box{-1, -1, -1, -1};
+  std::vector<std::vector<std::string>> captured;
+  TextSelection sel{.active = true, .start = {6, 0}, .end = {5, 1}};
+  auto doc = ftxui::hbox({
+      ftxui::vbox({
+          ftxui::text("hello 世界"),
+          ftxui::text("second line"),
+      }) | ftxui::flex,
+      ftxui::vbox({
+          ftxui::text("┃"),
+          ftxui::text("│"),
+      }) | ftxui::reflect(scrollbar_box),
+  });
+  auto wrapped = with_text_selection(std::move(doc), sel, &scrollbar_box, &captured);
+  auto screen = ftxui::Screen::Create(ftxui::Dimension::Fixed(16), ftxui::Dimension::Fixed(2));
+  ftxui::Render(screen, wrapped);
+
+  CHECK_FALSE(bool(screen.PixelAt(5, 0).inverted));
+  CHECK(bool(screen.PixelAt(6, 0).inverted));
+  CHECK(bool(screen.PixelAt(0, 1).inverted));
+  CHECK(bool(screen.PixelAt(5, 1).inverted));
+  CHECK_FALSE(bool(screen.PixelAt(6, 1).inverted));
+  // Scrollbar column is excluded from highlight and extraction
+  CHECK_FALSE(bool(screen.PixelAt(15, 0).inverted));
+
+  CHECK(extract_selected_text(captured, sel, scrollbar_box) == "世界\nsecond");
+
+  // Single-line reverse drag
+  TextSelection single_rev{.active = true, .start = {4, 0}, .end = {0, 0}};
+  CHECK(extract_selected_text(captured, single_rev, scrollbar_box) == "hello");
+
+  // Blank-only selection returns empty string so clipboard is not clobbered
+  TextSelection blank_sel{.active = true, .start = {11, 0}, .end = {14, 0}};
+  CHECK(extract_selected_text(captured, blank_sel, scrollbar_box).empty());
+
+  // Toast notice renders cleanly without streaming "(esc to interrupt)" suffix
+  const Theme dark = theme_builtin_dark();
+  const std::string editor_str =
+      render_element_to_string(render_editor_box(ftxui::text("hi"), dark, ThinkingLevel::Off, false, false, 0, "", 0,
+                                                 "Copied selection to clipboard"),
+                               80, 4);
+  CHECK(editor_str.find("Copied selection to clipboard") != std::string::npos);
+  CHECK(editor_str.find("esc to interrupt") == std::string::npos);
+}
+
+
