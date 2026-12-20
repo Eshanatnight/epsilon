@@ -18,10 +18,12 @@ Dependencies fetched automatically by CMake `FetchContent`:
 ## Build & Test
 
 ```bash
-cmake -S epsilon -B epsilon/build -G Ninja
+cmake -S epsilon -B epsilon/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build epsilon/build -j8
 ctest --test-dir epsilon/build --output-on-failure
 ```
+
+Release builds enable LTO by default (`-DEPSILON_LTO=ON`, `-DEPSILON_LTO_MODE=FAT|THIN`; `FAT` is the default and overrides Clang/AppleClang's default `-flto=thin` to `-flto=full`). Pass `-DEPSILON_LTO=OFF` to disable LTO or `-DCMAKE_BUILD_TYPE=Debug` for debug builds.
 
 ## Usage
 
@@ -67,7 +69,7 @@ ctest --test-dir epsilon/build --output-on-failure
 
 - `read` — Streaming reads for text files (with `offset`/`limit`, 2000-line / 50KB head truncation without buffering full large files) and images (`jpg`, `png`, `gif`, `webp`, `bmp`)
 - `write` — Write files with per-path serialization and automatic parent directory creation
-- `edit` — Unique, non-overlapping exact block replacements (`edits[]`) preserving UTF-8 BOM and CRLF/LF line endings
+- `edit` — Unique, non-overlapping exact block replacements (`edits[]`) preserving UTF-8 BOM and CRLF/LF line endings, returning multi-hunk unified diffs with context lines
 - `bash`, `powershell` — Shell execution with timeout, cancellation, tail truncation (2000 lines / 50KB), and temp log spillover
 - `grep`, `find`, `ls` — Content search (`rg` or C++ `<regex>`), glob file search (`fd` with `.gitignore` filtering fallback), and directory listing
 
@@ -76,7 +78,7 @@ ctest --test-dir epsilon/build --output-on-failure
 - **Modes**: `fullscreen` (default) and `regular` (`--tui-mode regular`)
 - **Rich FTXUI rendering** (`src/tui/render.{hpp,cpp}`):
   - Syntax-highlighted fenced code blocks, inline markdown with flexbox span wrapping, LaTeX math text rendering, and ASCII Mermaid diagram rendering
-  - Pi-style File IO and tool execution cards with timing, diff highlighting, collapsible output, aligned streaming output, truncated thinking previews, and inline `!` / `!!` bash cards
+  - Pi-style File IO and tool execution cards with timing, multi-hunk line-numbered `+`/`-` before/after diffs (`...` hunk separators), collapsible output, aligned streaming output, truncated thinking previews, and inline `!` / `!!` bash cards
   - `/context` dot-matrix visualization with category breakdown (system prompt, context files, skills, tools, messages)
   - Real-time two-line footer showing session token stats, cache hit rate, context window usage (`?` before first usage report), and active model/thinking level
   - Scrollbar & prompt-step scrolling, drag-copy UX, inline `@` (`fd`/`.gitignore`) / `/` autocomplete, searchable picker modals, and interactive project trust prompts
@@ -102,5 +104,5 @@ ctest --test-dir epsilon/build --output-on-failure
 - **Project Trust** (`src/core/trust.{hpp,cpp}`): Gates project-local resources (skills, prompts, themes, MCP servers, plugins, settings) with persistent decisions (`ask` / `always` / `never`, `-a/--approve`, `-na/--no-approve`, `/trust`)
 - **Agent Plugins** (`src/core/plugins.{hpp,cpp}`): Discovers plugin directories, merges plugin skills and MCP servers, and executes lifecycle `PluginHook` commands
 - **MCP**: Stdio and Streamable HTTP servers (via `cpp-mcp` and `libcurl`) configured in `mcp.json`, with OAuth token refresh, exposure modes (`deferred`, `hidden`, `codemode`), `tool_search`, and resource tools (`list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`)
-- **ACP**: Spawns `agy acp --stdio` via `--acp` with session model discovery/switching and `usage_update` reporting
+- **ACP**: Spawns `agy acp --stdio` via `--acp` with session model discovery/switching, `usage_update` reporting, and live tool call forwarding to the TUI (including late `bash` args and `edit`/diff payloads)
 - **Extensibility**: `SKILL.md` skills, `.md` prompt templates (`$1`, `$@`, `${1:-default}`, `${@:N:L}`), JSON themes (`dark`, `light`, `system`, and custom themes), and `keybindings.json`
