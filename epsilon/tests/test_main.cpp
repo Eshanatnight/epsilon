@@ -48,6 +48,22 @@
 #include <utility>
 #include <vector>
 
+static void set_env(const char* name, const std::string& value) {
+#if defined(_WIN32)
+  ::_putenv_s(name, value.c_str());
+#else
+  ::setenv(name, value.c_str(), 1);
+#endif
+}
+
+static void unset_env(const char* name) {
+#if defined(_WIN32)
+  ::_putenv_s(name, "");
+#else
+  ::unsetenv(name);
+#endif
+}
+
 struct TempDir {
   std::filesystem::path path;
   TempDir() {
@@ -68,11 +84,11 @@ struct ScopedHome {
       prev = h;
       had_prev = true;
     }
-    ::setenv("HOME", p.c_str(), 1);
+    set_env("HOME", p.string());
   }
   ~ScopedHome() {
-    if (had_prev) ::setenv("HOME", prev.c_str(), 1);
-    else ::unsetenv("HOME");
+    if (had_prev) set_env("HOME", prev);
+    else unset_env("HOME");
   }
 };
 
@@ -1523,11 +1539,11 @@ TEST_CASE("tool_find and @file respect .gitignore and tool_read streams large fi
   }
   std::filesystem::create_directories(tmp.path / "ignored_dir");
   {
-    std::ofstream f1(tmp.path / "keep.txt");
+    std::ofstream f1(tmp.path / "keep.txt", std::ios::binary);
     f1 << "l1\nl2\nl3\nl4\nl5\n";
-    std::ofstream f2(tmp.path / "skip.ignored");
+    std::ofstream f2(tmp.path / "skip.ignored", std::ios::binary);
     f2 << "secret";
-    std::ofstream f3(tmp.path / "ignored_dir" / "hidden.txt");
+    std::ofstream f3(tmp.path / "ignored_dir" / "hidden.txt", std::ios::binary);
     f3 << "secret";
   }
 

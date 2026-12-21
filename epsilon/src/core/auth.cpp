@@ -4,10 +4,17 @@
 #include "core/process.hpp"
 #include "core/types.hpp"
 
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <sys/stat.h>
+#else
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -23,6 +30,27 @@
 namespace {
 
 struct AuthFileLock {
+#if defined(_WIN32)
+  HANDLE handle = INVALID_HANDLE_VALUE;
+  explicit AuthFileLock(const std::filesystem::path& auth_path) {
+    std::error_code ec;
+    if (auth_path.has_parent_path()) std::filesystem::create_directories(auth_path.parent_path(), ec);
+    const std::wstring lock_p = utf8_to_wide(auth_path.string() + ".lock");
+    handle = ::CreateFileW(lock_p.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle != INVALID_HANDLE_VALUE) {
+      OVERLAPPED ov{};
+      ::LockFileEx(handle, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov);
+    }
+  }
+  ~AuthFileLock() {
+    if (handle != INVALID_HANDLE_VALUE) {
+      OVERLAPPED ov{};
+      ::UnlockFileEx(handle, 0, MAXDWORD, MAXDWORD, &ov);
+      ::CloseHandle(handle);
+    }
+  }
+#else
   int fd = -1;
   explicit AuthFileLock(const std::filesystem::path& auth_path) {
     std::error_code ec;
@@ -37,6 +65,7 @@ struct AuthFileLock {
       ::close(fd);
     }
   }
+#endif
 };
 
 std::string base64url_encode(const std::uint8_t* data, std::size_t len) {
@@ -251,7 +280,11 @@ void auth_save(const AuthState& state) {
   if (ofs) {
     ofs << j.dump(2) << '\n';
     ofs.close();
+#if defined(_WIN32)
+    ::_chmod(state.auth_path.string().c_str(), _S_IREAD | _S_IWRITE);
+#else
     ::chmod(state.auth_path.c_str(), 0600);
+#endif
   }
 }
 

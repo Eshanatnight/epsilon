@@ -4,10 +4,16 @@
 #include "core/process.hpp"
 #include "core/truncate.hpp"
 
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -105,12 +111,27 @@ static bool command_exists(const std::string& name) {
   const char* path_env = std::getenv("PATH");
   if (!path_env) return false;
   const std::string_view pv(path_env);
+#if defined(_WIN32)
+  constexpr char kSep = ';';
+#else
+  constexpr char kSep = ':';
+#endif
   std::size_t pos = 0;
   while (pos <= pv.size()) {
-    std::size_t sep = pv.find(':', pos);
+    std::size_t sep = pv.find(kSep, pos);
     if (sep == std::string_view::npos) sep = pv.size();
     const std::string_view dir = pv.substr(pos, sep - pos);
-    if (!dir.empty() && ::access((std::filesystem::path(dir) / name).c_str(), X_OK) == 0) return true;
+    if (!dir.empty()) {
+#if defined(_WIN32)
+      static constexpr const char* kExts[] = {"", ".exe", ".cmd", ".bat", ".com"};
+      std::error_code ec;
+      for (const char* ext : kExts) {
+        if (std::filesystem::exists(std::filesystem::path(dir) / (name + ext), ec)) return true;
+      }
+#else
+      if (::access((std::filesystem::path(dir) / name).c_str(), X_OK) == 0) return true;
+#endif
+    }
     if (sep == pv.size()) break;
     pos = sep + 1;
   }
@@ -543,6 +564,128 @@ ToolResult tool_edit(const nlohmann::json& args, ToolContext& ctx) {
   });
 }
 
+#if defined(_WIN32)
+
+namespace {
+
+std::vector<std::pair<std::string, std::string>> session_env_overrides(const ToolContext& ctx) {
+  std::vector<std::pair<std::string, std::string>> overrides;
+  if (!ctx.expose_session_env) return overrides;
+  if (!ctx.session_id.empty()) overrides.emplace_back("PI_SESSION_ID", ctx.session_id);
+  if (!ctx.session_file.empty()) overrides.emplace_back("PI_SESSION_FILE", ctx.session_file);
+  if (!ctx.provider.empty()) overrides.emplace_back("PI_PROVIDER", ctx.provider);
+  if (!ctx.model_id.empty()) overrides.emplace_back("PI_MODEL", ctx.model_id);
+  if (!ctx.thinking_level.empty()) overrides.emplace_back("PI_REASONING_LEVEL", ctx.thinking_level);
+  return overrides;
+}
+
+// Spawns argv with stdout+stderr redirected to `output_handle`, suspended and placed in a
+// fresh Job Object so the whole subprocess tree (not just the direct child) can be killed
+// in one shot later -- the Windows equivalent of `setpgid(0,0)` + `kill(-pid, SIGKILL)`.
+bool spawn_shell_job(const std::vector<std::string>& argv, const std::string& cwd,
+                     const std::vector<std::pair<std::string, std::string>>& env_overrides, HANDLE output_handle,
+                     HANDLE& job_out, PROCESS_INFORMATION& pi_out) {
+  std::wstring cmdline = win_build_command_line(argv);
+  std::vector<wchar_t> env_block = win_build_environment_block(env_overrides);
+
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdInput = ::GetStdHandle(STD_INPUT_HANDLE);
+  si.hStdOutput = output_handle;
+  si.hStdError = output_handle;
+
+  const std::wstring wcwd = cwd.empty() ? std::wstring() : utf8_to_wide(cwd);
+  const BOOL ok = ::CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
+                                   CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT,
+                                   env_block.data(), cwd.empty() ? nullptr : wcwd.c_str(), &si, &pi_out);
+  if (!ok) return false;
+
+  job_out = ::CreateJobObjectW(nullptr, nullptr);
+  if (job_out) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    ::SetInformationJobObject(job_out, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+    ::AssignProcessToJobObject(job_out, pi_out.hProcess);
+  }
+  ::ResumeThread(pi_out.hThread);
+  return true;
+}
+
+} // namespace
+
+ShellRunResult run_shell_command(const std::string& shell_bin, const std::vector<std::string>& shell_args,
+                                 const std::string& command, double timeout_seconds, ToolContext& ctx,
+                                 const std::string& log_prefix) {
+  ShellRunResult res;
+  HANDLE child_out, parent_out;
+  if (!win_create_pipe(child_out, parent_out, false)) {
+    res.exit_code = 1;
+    res.output = "Failed to create pipe";
+    return res;
+  }
+  UniqueFd read_fd(::_open_osfhandle(reinterpret_cast<intptr_t>(parent_out), _O_RDONLY));
+
+  std::vector<std::string> argv = {shell_bin};
+  argv.insert(argv.end(), shell_args.begin(), shell_args.end());
+  argv.push_back(command);
+  const auto env_overrides = session_env_overrides(ctx);
+
+  HANDLE job = nullptr;
+  PROCESS_INFORMATION pi{};
+  bool spawned = spawn_shell_job(argv, ctx.cwd, env_overrides, child_out, job, pi);
+  if (!spawned && to_lower_str(shell_bin) != "cmd.exe" && to_lower_str(shell_bin) != "cmd") {
+    argv = {"cmd.exe", "/c", command};
+    spawned = spawn_shell_job(argv, ctx.cwd, env_overrides, child_out, job, pi);
+  }
+  ::CloseHandle(child_out);
+  if (!spawned) {
+    res.exit_code = 1;
+    res.output = "Failed to start shell";
+    return res;
+  }
+  ::CloseHandle(pi.hThread);
+
+  std::string raw_output;
+  const auto start_time = std::chrono::steady_clock::now();
+  bool eof = false;
+
+  while (!eof) {
+    if (ctx.cancel_flag && ctx.cancel_flag->load()) {
+      res.cancelled = true;
+      if (job) ::TerminateJobObject(job, 1);
+      break;
+    }
+    if (timeout_seconds > 0.0) {
+      const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start_time).count();
+      if (elapsed >= timeout_seconds) {
+        res.timed_out = true;
+        if (job) ::TerminateJobObject(job, 1);
+        break;
+      }
+    }
+
+    const std::size_t before = raw_output.size();
+    const auto status = win_read_pipe_nonblocking(read_fd.get(), raw_output);
+    if (status == PipeReadStatus::Closed) {
+      eof = true;
+    } else if (status == PipeReadStatus::Data) {
+      if (ctx.on_stream_output) ctx.on_stream_output(raw_output.substr(before));
+    } else {
+      ::Sleep(50);
+    }
+  }
+  read_fd.reset();
+
+  ::WaitForSingleObject(pi.hProcess, INFINITE);
+  DWORD exit_code = 0;
+  ::GetExitCodeProcess(pi.hProcess, &exit_code);
+  res.exit_code = static_cast<int>(exit_code);
+  ::CloseHandle(pi.hProcess);
+  if (job) ::CloseHandle(job);
+
+#else
+
 ShellRunResult run_shell_command(const std::string& shell_bin, const std::vector<std::string>& shell_args,
                                  const std::string& command, double timeout_seconds, ToolContext& ctx,
                                  const std::string& log_prefix) {
@@ -634,6 +777,7 @@ ShellRunResult run_shell_command(const std::string& shell_bin, const std::vector
   ::waitpid(pid, &status, 0);
   if (WIFEXITED(status)) res.exit_code = WEXITSTATUS(status);
   else if (WIFSIGNALED(status)) res.exit_code = 128 + WTERMSIG(status);
+#endif
 
   const auto trunc = truncate_tail(raw_output);
   res.truncated = trunc.truncated;
@@ -669,7 +813,11 @@ ToolResult tool_bash(const nlohmann::json& args, ToolContext& ctx) {
   }
 
   const char* shell = std::getenv("SHELL");
+#if defined(_WIN32)
+  const std::string shell_bin = (shell && *shell) ? shell : "bash";
+#else
   const std::string shell_bin = (shell && *shell) ? shell : "/bin/bash";
+#endif
   const auto run = run_shell_command(shell_bin, {"-c"}, cmd, timeout, ctx, "epsilon-bash-");
 
   if (run.cancelled) return make_tool_error(run.output + "\n\nCommand aborted");
@@ -739,7 +887,11 @@ ToolResult tool_grep(const nlohmann::json& args, ToolContext& ctx) {
 
     ToolContext sub_ctx = ctx;
     sub_ctx.expose_session_env = false;
+#if defined(_WIN32)
+    const auto res = run_shell_command("bash", {"-c"}, cmd.str(), 30.0, sub_ctx);
+#else
     const auto res = run_shell_command("/bin/sh", {"-c"}, cmd.str(), 30.0, sub_ctx);
+#endif
     if (res.output != "(no output)") {
       const std::string_view out_sv(res.output);
       std::size_t pos = 0;

@@ -1,12 +1,15 @@
 #include "core/acp.hpp"
 #include "core/json_util.hpp"
+#include "core/process.hpp"
 #include "core/tools.hpp"
 #include "httplib.h"
 
+#if !defined(_WIN32)
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 #include <cctype>
 #include <chrono>
 #include <condition_variable>
@@ -22,7 +25,7 @@ static bool acp_send_json(const AcpState& st, const nlohmann::json& j) {
   const std::string line = j.dump() + "\n";
   std::size_t off = 0;
   while (off < line.size()) {
-    const ssize_t n = ::write(st.write_fd, line.data() + off, line.size() - off);
+    const auto n = pipe_write(st.write_fd, line.data() + off, line.size() - off);
     if (n <= 0) return false;
     off += static_cast<std::size_t>(n);
   }
@@ -95,7 +98,9 @@ static std::optional<nlohmann::json> acp_call_sync(
 
   bool sent_cancel = false;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_seconds);
+#if !defined(_WIN32)
   char buf[8192];
+#endif
 
   while (std::chrono::steady_clock::now() < deadline) {
     if (cancel_flag && cancel_flag->load() && !sent_cancel && !st.session_id.empty()) {
@@ -129,6 +134,14 @@ static std::optional<nlohmann::json> acp_call_sync(
       nl = st.read_buf.find('\n');
     }
 
+#if defined(_WIN32)
+    const auto status = win_read_pipe_nonblocking(st.read_fd, st.read_buf);
+    if (status == PipeReadStatus::Closed) {
+      st.last_error = "ACP process closed stdout";
+      return std::nullopt;
+    }
+    if (status == PipeReadStatus::WouldBlock) ::Sleep(50);
+#else
     struct pollfd pfd{st.read_fd, POLLIN, 0};
     if (::poll(&pfd, 1, 50) > 0) {
       const ssize_t n = ::read(st.read_fd, buf, sizeof(buf));
@@ -138,6 +151,7 @@ static std::optional<nlohmann::json> acp_call_sync(
         return std::nullopt;
       }
     }
+#endif
   }
   st.last_error = "ACP request timed out";
   return std::nullopt;
@@ -151,6 +165,59 @@ bool acp_start(AcpState& st) {
   if (acp_is_running(st)) return true;
   st.last_error.clear();
 
+#if defined(_WIN32)
+  HANDLE child_stdin, parent_stdin, child_stdout, parent_stdout;
+  if (!win_create_pipe(child_stdin, parent_stdin, true) || !win_create_pipe(child_stdout, parent_stdout, false)) {
+    st.last_error = "pipe() failed";
+    return false;
+  }
+
+  std::vector<std::string> argv;
+  argv.push_back(st.config.command);
+  argv.insert(argv.end(), st.config.args.begin(), st.config.args.end());
+  std::wstring cmdline = win_build_command_line(argv);
+
+  SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+  const HANDLE devnull = ::CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_WRITE | FILE_SHARE_READ, &sa,
+                                       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdInput = child_stdin;
+  si.hStdOutput = child_stdout;
+  si.hStdError = devnull != INVALID_HANDLE_VALUE ? devnull : child_stdout;
+
+  PROCESS_INFORMATION pi{};
+  const std::wstring wcwd = st.config.cwd.empty() ? std::wstring() : utf8_to_wide(st.config.cwd);
+  BOOL ok = ::CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
+                             st.config.cwd.empty() ? nullptr : wcwd.c_str(), &si, &pi);
+  if (!ok) {
+    // npx/npm-installed CLIs (e.g. claude-agent-acp, codex-acp) are .cmd shims on Windows;
+    // CreateProcessW can't launch those directly, so retry through cmd.exe.
+    std::vector<std::string> shell_argv = {"cmd.exe", "/c"};
+    shell_argv.insert(shell_argv.end(), argv.begin(), argv.end());
+    std::wstring shell_cmdline = win_build_command_line(shell_argv);
+    pi = PROCESS_INFORMATION{};
+    ok = ::CreateProcessW(nullptr, shell_cmdline.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
+                          st.config.cwd.empty() ? nullptr : wcwd.c_str(), &si, &pi);
+  }
+  ::CloseHandle(child_stdin);
+  ::CloseHandle(child_stdout);
+  if (devnull != INVALID_HANDLE_VALUE) ::CloseHandle(devnull);
+  if (!ok) {
+    ::CloseHandle(parent_stdin);
+    ::CloseHandle(parent_stdout);
+    st.last_error = "CreateProcess failed";
+    return false;
+  }
+  ::CloseHandle(pi.hThread);
+  ::CloseHandle(pi.hProcess);
+
+  st.pid = static_cast<int>(pi.dwProcessId);
+  st.write_fd = ::_open_osfhandle(reinterpret_cast<intptr_t>(parent_stdin), _O_WRONLY);
+  st.read_fd = ::_open_osfhandle(reinterpret_cast<intptr_t>(parent_stdout), _O_RDONLY);
+#else
   int in_pipe[2], out_pipe[2];
   if (::pipe(in_pipe) != 0 || ::pipe(out_pipe) != 0) {
     st.last_error = "pipe() failed";
@@ -196,6 +263,7 @@ bool acp_start(AcpState& st) {
   st.pid = pid;
   st.write_fd = in_pipe[1];
   st.read_fd = out_pipe[0];
+#endif
 
   const auto init_res = acp_call_sync(
       st, "initialize",
@@ -503,17 +571,32 @@ void acp_stop(AcpState& st) {
     st.mcp_bridge->stop();
   }
   if (st.write_fd >= 0) {
+#if defined(_WIN32)
+    ::_close(st.write_fd);
+#else
     ::close(st.write_fd);
+#endif
     st.write_fd = -1;
   }
   if (st.read_fd >= 0) {
+#if defined(_WIN32)
+    ::_close(st.read_fd);
+#else
     ::close(st.read_fd);
+#endif
     st.read_fd = -1;
   }
   if (st.pid > 0) {
+#if defined(_WIN32)
+    if (const HANDLE h = ::OpenProcess(PROCESS_TERMINATE, FALSE, static_cast<DWORD>(st.pid))) {
+      ::TerminateProcess(h, 1);
+      ::CloseHandle(h);
+    }
+#else
     ::kill(st.pid, SIGTERM);
     int status = 0;
     ::waitpid(st.pid, &status, WNOHANG);
+#endif
     st.pid = -1;
   }
   if (st.active_turn) {

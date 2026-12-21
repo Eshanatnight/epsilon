@@ -14,8 +14,13 @@
 #include "modes/modes.hpp"
 #include "tui/tui.hpp"
 
+#if defined(_WIN32)
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -251,15 +256,27 @@ int main(int argc, char* argv[]) try {
     const char* path_env = std::getenv("PATH");
     if (!path_env) return false;
     const std::string_view pv(path_env);
+#if defined(_WIN32)
+    constexpr char kSep = ';';
+#else
+    constexpr char kSep = ':';
+#endif
     std::size_t pos = 0;
     while (pos <= pv.size()) {
-      std::size_t sep = pv.find(':', pos);
+      std::size_t sep = pv.find(kSep, pos);
       if (sep == std::string_view::npos) sep = pv.size();
       const std::string_view dir = pv.substr(pos, sep - pos);
       if (!dir.empty()) {
         std::error_code ec;
         const auto cand = std::filesystem::path(dir) / exe;
+#if defined(_WIN32)
+        static constexpr const char* kExts[] = {"", ".exe", ".cmd", ".bat", ".com"};
+        for (const char* ext : kExts) {
+          if (std::filesystem::exists(std::filesystem::path(cand).concat(ext), ec)) return true;
+        }
+#else
         if (std::filesystem::exists(cand, ec) && ::access(cand.c_str(), X_OK) == 0) return true;
+#endif
       }
       if (sep == pv.size()) break;
       pos = sep + 1;
@@ -398,8 +415,13 @@ int main(int argc, char* argv[]) try {
   }
   if (opt_name) session = session_append_session_info(std::move(session), *opt_name);
 
+#if defined(_WIN32)
+  const bool stdin_tty = ::_isatty(_fileno(stdin)) != 0;
+  const bool stdout_tty = ::_isatty(_fileno(stdout)) != 0;
+#else
   const bool stdin_tty = ::isatty(STDIN_FILENO) != 0;
   const bool stdout_tty = ::isatty(STDOUT_FILENO) != 0;
+#endif
   const ExecutionMode mode = resolve_execution_mode(opts, stdin_tty, stdout_tty);
   if (opts.resume && mode != ExecutionMode::Interactive) {
     std::cerr << "Error: --resume requires interactive mode\n";

@@ -6,7 +6,6 @@
 #include "core/tools.hpp"
 #include "tui/render.hpp"
 
-#include <sys/wait.h>
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -30,7 +29,12 @@
 #include <thread>
 #include <unordered_map>
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
 #endif
@@ -2105,10 +2109,12 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       show_thinking = !show_thinking;
       return true;
     }
+#if !defined(_WIN32)
     if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.suspend", key_spec)) {
       screen.WithRestoredIO([&]() { ::raise(SIGTSTP); })();
       return true;
     }
+#endif
     if (!key_spec.empty() && keybindings_match(agent.ext.keybindings, "app.message.copy", key_spec)) {
       const auto sctx = session_build_context(agent.session);
       std::string copied;
@@ -2168,9 +2174,24 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       }
       const char* ed = std::getenv("VISUAL");
       if (!ed || !*ed) ed = std::getenv("EDITOR");
+#if defined(_WIN32)
+      if (!ed || !*ed) ed = "notepad";
+#else
       if (!ed || !*ed) ed = "vi";
+#endif
       const std::string cmd = std::string(ed) + " \"" + tmp.string() + "\"";
       screen.WithRestoredIO([&]() {
+#if defined(_WIN32)
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        std::wstring cmdline = utf8_to_wide(cmd);
+        if (::CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+          ::WaitForSingleObject(pi.hProcess, INFINITE);
+          ::CloseHandle(pi.hThread);
+          ::CloseHandle(pi.hProcess);
+        }
+#else
         const pid_t pid = ::fork();
         if (pid == 0) {
           const char* argv[] = {"/bin/sh", "-c", cmd.c_str(), nullptr};
@@ -2181,6 +2202,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           int status = 0;
           ::waitpid(pid, &status, 0);
         }
+#endif
       })();
       if (std::ifstream ifs(tmp); ifs) {
         std::ostringstream oss;

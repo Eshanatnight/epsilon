@@ -40,15 +40,30 @@ FetchContent_Declare(
   GIT_SHALLOW TRUE
 )
 
+FetchContent_Declare(
+  curl
+  GIT_REPOSITORY https://github.com/curl/curl.git
+  GIT_TAG curl-8_24_0
+  GIT_SHALLOW TRUE
+)
+
 set(FTXUI_BUILD_DOCS OFF CACHE BOOL "" FORCE)
 set(FTXUI_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(FTXUI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(FTXUI_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
 
+set(BUILD_CURL_EXE OFF CACHE BOOL "" FORCE)
+set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(CURL_USE_OPENSSL ON CACHE BOOL "" FORCE)
+set(CURL_USE_SCHANNEL OFF CACHE BOOL "" FORCE)
+set(CURL_USE_LIBPSL OFF CACHE BOOL "" FORCE)
+set(CURL_ZSTD OFF CACHE BOOL "" FORCE)
+set(CURL_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
+
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 # Header-only httplib changes class layout under CPPHTTPLIB_OPENSSL_SUPPORT, so cpp_mcp and epsilon must agree.
 set(MCP_SSL ON CACHE BOOL "" FORCE)
-FetchContent_MakeAvailable(nlohmann_json doctest ftxui cpp_mcp)
+FetchContent_MakeAvailable(nlohmann_json doctest ftxui cpp_mcp curl)
 
 option(EPSILON_LTO "Enable LTO on Release builds" ON)
 set(EPSILON_LTO_MODE "FAT" CACHE STRING "LTO mode on Release builds (FAT or THIN)")
@@ -68,9 +83,14 @@ if(EPSILON_LTO)
   endif()
 endif()
 
-find_package(CURL REQUIRED)
 find_package(OpenSSL 3.0.0 REQUIRED COMPONENTS SSL Crypto)
 find_package(Threads REQUIRED)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+  set(EPSILON_WARNING_FLAGS -Wall -Wextra -Wpedantic -Wno-unused-parameter)
+elseif(MSVC)
+  set(EPSILON_WARNING_FLAGS /W4)
+endif()
 
 add_library(epsilon_core STATIC
   src/cli/cli.cpp
@@ -124,21 +144,16 @@ elseif(UNIX)
   target_compile_definitions(epsilon_core PUBLIC EPSILON_LINUX=1)
 endif()
 
-target_compile_options(epsilon_core PRIVATE
-  -Wall
-  -Wextra
-  -Wpedantic
-  -Wno-unused-parameter
-)
+target_compile_options(epsilon_core PRIVATE ${EPSILON_WARNING_FLAGS})
 
 add_executable(ep src/main.cpp)
 target_link_libraries(ep PRIVATE epsilon_core)
-target_compile_options(ep PRIVATE -Wall -Wextra -Wpedantic -Wno-unused-parameter)
+target_compile_options(ep PRIVATE ${EPSILON_WARNING_FLAGS})
 
 enable_testing()
 add_executable(epsilon_tests tests/test_main.cpp)
 target_link_libraries(epsilon_tests PRIVATE epsilon_core doctest::doctest)
-target_compile_options(epsilon_tests PRIVATE -Wall -Wextra -Wpedantic -Wno-unused-parameter)
+target_compile_options(epsilon_tests PRIVATE ${EPSILON_WARNING_FLAGS})
 
 include(CTest)
 add_test(NAME epsilon_unit_tests COMMAND epsilon_tests)

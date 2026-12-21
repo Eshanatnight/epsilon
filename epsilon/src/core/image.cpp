@@ -1,8 +1,10 @@
 #include "core/image.hpp"
 #include "core/json_util.hpp"
+#include "core/process.hpp"
 
-#include <sys/wait.h>
+#if !defined(_WIN32)
 #include <unistd.h>
+#endif
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
@@ -107,24 +109,14 @@ ProcessedImage process_image_file(const std::filesystem::path& path, const std::
       std::filesystem::temp_directory_path() / ("epsilon-resize-" + generate_short_id() + ".png");
   const std::string dim_str = std::to_string(max_dim);
 #ifdef EPSILON_MACOS
-  const char* argv[] = {"sips",       "-Z",    dim_str.c_str(), "-s",   "format", "png",
-                        path.c_str(), "--out", tmp_out.c_str(), nullptr};
+  const std::vector<std::string> resize_args = {"sips",         "-Z",    dim_str,
+                                                "-s",           "format", "png",
+                                                path.string(),  "--out", tmp_out.string()};
 #else
   const std::string resize_arg = dim_str + "x" + dim_str + ">";
-  const char* argv[] = {"magick", path.c_str(), "-resize", resize_arg.c_str(), tmp_out.c_str(), nullptr};
+  const std::vector<std::string> resize_args = {"magick", path.string(), "-resize", resize_arg, tmp_out.string()};
 #endif
-  bool resize_ok = false;
-  const pid_t pid = ::fork();
-  if (pid == 0) {
-    ::execvp(argv[0], const_cast<char* const*>(argv));
-    ::_exit(127);
-  }
-  if (pid > 0) {
-    int status = 0;
-    if (::waitpid(pid, &status, 0) > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
-      resize_ok = true;
-    }
-  }
+  const bool resize_ok = run_argv_wait(resize_args);
   if (resize_ok) {
     std::string resized_bytes = read_file_bytes(tmp_out);
     if (!resized_bytes.empty()) {
@@ -186,6 +178,12 @@ std::string format_inline_image_passthrough(const std::string& base64_data, Term
 }
 
 bool emit_inline_image_to_tty(const std::string& base64_data, int cols, int rows) {
+#if defined(_WIN32)
+  (void)base64_data;
+  (void)cols;
+  (void)rows;
+  return false;
+#else
   if (::isatty(STDOUT_FILENO) == 0) return false;
   auto env_s = [](const char* k) -> std::string {
     const char* v = std::getenv(k);
@@ -198,4 +196,5 @@ bool emit_inline_image_to_tty(const std::string& base64_data, int cols, int rows
   if (!tty) return false;
   tty << seq << "\n" << std::flush;
   return true;
+#endif
 }

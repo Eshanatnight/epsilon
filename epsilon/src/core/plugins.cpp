@@ -1,10 +1,17 @@
 #include "core/plugins.hpp"
 #include "core/json_util.hpp"
+#include "core/process.hpp"
 
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
@@ -17,6 +24,9 @@ namespace {
 
 std::filesystem::path home_dir_path() {
   if (const char* h = std::getenv("HOME"); h && *h) return std::filesystem::path(h);
+#if defined(_WIN32)
+  if (const char* u = std::getenv("USERPROFILE"); u && *u) return std::filesystem::path(u);
+#endif
   return std::filesystem::current_path();
 }
 
@@ -160,6 +170,97 @@ struct ExecOutput {
   std::string stderr_text;
 };
 
+#if defined(_WIN32)
+ExecOutput run_hook_process(const PluginHook& hk, const std::string& stdin_payload, const std::string& cwd) {
+  ExecOutput res;
+  HANDLE child_in, parent_in, child_out, parent_out, child_err, parent_err;
+  if (!win_create_pipe(child_in, parent_in, true) || !win_create_pipe(child_out, parent_out, false) ||
+      !win_create_pipe(child_err, parent_err, false)) {
+    res.exit_code = -1;
+    res.stderr_text = "pipe() failed";
+    return res;
+  }
+
+  std::vector<std::string> argv;
+  if (hk.args.empty()) {
+    argv = {"cmd.exe", "/c", hk.command};
+  } else {
+    argv.push_back(hk.command);
+    argv.insert(argv.end(), hk.args.begin(), hk.args.end());
+  }
+  std::wstring cmdline = win_build_command_line(argv);
+  std::vector<wchar_t> env_block = win_build_environment_block(
+      {{"PLUGIN_ROOT", hk.plugin_root}, {"CLAUDE_PLUGIN_ROOT", hk.plugin_root}, {"EPSILON_HOOK_EVENT", hk.event}});
+
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  si.dwFlags = STARTF_USESTDHANDLES;
+  si.hStdInput = child_in;
+  si.hStdOutput = child_out;
+  si.hStdError = child_err;
+  PROCESS_INFORMATION pi{};
+  const std::wstring wcwd = cwd.empty() ? std::wstring() : utf8_to_wide(cwd);
+  const BOOL ok =
+      ::CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
+                       CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, env_block.data(),
+                       cwd.empty() ? nullptr : wcwd.c_str(), &si, &pi);
+  ::CloseHandle(child_in);
+  ::CloseHandle(child_out);
+  ::CloseHandle(child_err);
+  if (!ok) {
+    ::CloseHandle(parent_in);
+    ::CloseHandle(parent_out);
+    ::CloseHandle(parent_err);
+    res.exit_code = -1;
+    res.stderr_text = "CreateProcess failed";
+    return res;
+  }
+  ::CloseHandle(pi.hThread);
+
+  UniqueFd in_fd(::_open_osfhandle(reinterpret_cast<intptr_t>(parent_in), _O_WRONLY));
+  UniqueFd out_fd(::_open_osfhandle(reinterpret_cast<intptr_t>(parent_out), _O_RDONLY));
+  UniqueFd err_fd(::_open_osfhandle(reinterpret_cast<intptr_t>(parent_err), _O_RDONLY));
+
+  if (!stdin_payload.empty()) {
+    std::size_t off = 0;
+    while (off < stdin_payload.size()) {
+      const auto n = pipe_write(in_fd.get(), stdin_payload.data() + off, stdin_payload.size() - off);
+      if (n <= 0) break;
+      off += static_cast<std::size_t>(n);
+    }
+  }
+  in_fd.reset();
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(std::max(1, hk.timeout_seconds));
+  bool out_open = true, err_open = true;
+  while ((out_open || err_open) && std::chrono::steady_clock::now() < deadline) {
+    bool any = false;
+    if (out_open) {
+      const auto st = win_read_pipe_nonblocking(out_fd.get(), res.stdout_text);
+      if (st == PipeReadStatus::Closed) out_open = false;
+      else if (st == PipeReadStatus::Data) any = true;
+    }
+    if (err_open) {
+      const auto st = win_read_pipe_nonblocking(err_fd.get(), res.stderr_text);
+      if (st == PipeReadStatus::Closed) err_open = false;
+      else if (st == PipeReadStatus::Data) any = true;
+    }
+    if (!any) ::Sleep(50);
+  }
+  out_fd.reset();
+  err_fd.reset();
+
+  if (::WaitForSingleObject(pi.hProcess, 0) != WAIT_OBJECT_0) {
+    if (out_open || err_open) ::TerminateProcess(pi.hProcess, 1);
+    ::WaitForSingleObject(pi.hProcess, INFINITE);
+  }
+  DWORD exit_code = 0;
+  ::GetExitCodeProcess(pi.hProcess, &exit_code);
+  ::CloseHandle(pi.hProcess);
+  res.exit_code = static_cast<int>(exit_code);
+  return res;
+}
+#else
 ExecOutput run_hook_process(const PluginHook& hk, const std::string& stdin_payload, const std::string& cwd) {
   ExecOutput res;
   int in_pipe[2], out_pipe[2], err_pipe[2];
@@ -268,6 +369,7 @@ ExecOutput run_hook_process(const PluginHook& hk, const std::string& stdin_paylo
   res.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
   return res;
 }
+#endif
 
 } // namespace
 

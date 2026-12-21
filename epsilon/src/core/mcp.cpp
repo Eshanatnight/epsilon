@@ -254,7 +254,9 @@ McpState mcp_connect_server(McpState state, const std::string& name) {
   if (!st.config.enabled) return state;
 
   if (st.config.type == "stdio") {
+#if !defined(_WIN32)
     std::signal(SIGPIPE, SIG_IGN);
+#endif
     if (st.config.command.empty()) {
       st.last_error = "Missing command";
       return state;

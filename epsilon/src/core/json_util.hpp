@@ -82,6 +82,9 @@ struct Overloaded : Ts... {
 
 [[nodiscard]] inline std::filesystem::path home_dir() {
   if (const char* h = std::getenv("HOME"); h && *h) return std::filesystem::path(h);
+#if defined(_WIN32)
+  if (const char* u = std::getenv("USERPROFILE"); u && *u) return std::filesystem::path(u);
+#endif
   return std::filesystem::current_path();
 }
 
