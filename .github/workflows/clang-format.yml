@@ -1,0 +1,58 @@
+name: clang-format
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'epsilon/src/**'
+      - 'epsilon/tests/**'
+      - 'epsilon/.clang-format'
+      - '.github/workflows/clang-format.yml'
+  pull_request:
+    paths:
+      - 'epsilon/src/**'
+      - 'epsilon/tests/**'
+      - 'epsilon/.clang-format'
+      - '.github/workflows/clang-format.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: clang-format-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-format:
+    name: Check clang-format
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install clang-format 23
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ca-certificates curl gnupg
+          # epsilon/.clang-format uses KeepEmptyLines (clang-format 19+); LLVM 23 matches local dev.
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/llvm.gpg
+          echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-format-23
+          clang-format-23 --version
+
+      - name: Check formatting
+        run: |
+          set -euo pipefail
+          mapfile -d '' files < <(
+            find epsilon/src epsilon/tests -type f \( -name '*.cpp' -o -name '*.hpp' \) -print0 | sort -z
+          )
+          clang-format-23 --dry-run --Werror --style=file:epsilon/.clang-format "${files[@]}"

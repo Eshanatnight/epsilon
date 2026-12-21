@@ -1,0 +1,88 @@
+name: clang-tidy
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'epsilon/src/**'
+      - 'epsilon/tests/**'
+      - 'epsilon/CMakeLists.txt'
+      - 'epsilon/.clang-tidy'
+      - 'epsilon/.clang-format'
+      - '.github/workflows/clang-tidy.yml'
+  pull_request:
+    paths:
+      - 'epsilon/src/**'
+      - 'epsilon/tests/**'
+      - 'epsilon/CMakeLists.txt'
+      - 'epsilon/.clang-tidy'
+      - 'epsilon/.clang-format'
+      - '.github/workflows/clang-tidy.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: clang-tidy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  clang-tidy:
+    name: Run clang-tidy
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies and clang-tidy 23
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates \
+            cmake \
+            curl \
+            gcc-14 \
+            g++-14 \
+            gnupg \
+            libssl-dev \
+            ninja-build \
+            pkg-config
+          # LLVM 23 matches local dev and supports FormatStyle/C++23 checks in epsilon/.clang-tidy.
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/llvm.gpg
+          echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-tidy-23
+          g++-14 --version
+          clang-tidy-23 --version
+
+      - name: Configure CMake
+        run: |
+          set -euo pipefail
+          # Linux CMake requires GCC 14+ for C++23 libstdc++; this also generates compile_commands.json
+          # and fetches/configures FetchContent headers needed by clang-tidy.
+          cmake -S epsilon -B epsilon/build -G Ninja \
+            -DCMAKE_C_COMPILER=gcc-14 \
+            -DCMAKE_CXX_COMPILER=g++-14 \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DEPSILON_LTO=OFF \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+
+      - name: Run clang-tidy
+        run: |
+          set -euo pipefail
+          run-clang-tidy-23 \
+            -clang-tidy-binary clang-tidy-23 \
+            -p epsilon/build \
+            -config-file epsilon/.clang-tidy \
+            -warnings-as-errors='*' \
+            -j "$(nproc)" \
+            -hide-progress \
+            "$(pwd)/epsilon/(src|tests)/.*\.cpp$"
