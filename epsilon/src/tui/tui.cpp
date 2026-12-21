@@ -1615,7 +1615,6 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       selection.active = false;
     }
 
-    std::lock_guard<std::mutex> ask_lock(ui_mutex);
     if (ask_active && ask_current < ask_questions.size()) {
       auto& q = ask_questions[ask_current];
       if (ev == ftxui::Event::Escape) {

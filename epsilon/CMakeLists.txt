@@ -46,6 +46,8 @@ set(FTXUI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(FTXUI_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
 
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+# Header-only httplib changes class layout under CPPHTTPLIB_OPENSSL_SUPPORT, so cpp_mcp and epsilon must agree.
+set(MCP_SSL ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(nlohmann_json doctest ftxui cpp_mcp)
 
 option(EPSILON_LTO "Enable LTO on Release builds" ON)
@@ -67,6 +69,7 @@ if(EPSILON_LTO)
 endif()
 
 find_package(CURL REQUIRED)
+find_package(OpenSSL 3.0.0 REQUIRED COMPONENTS SSL Crypto)
 find_package(Threads REQUIRED)
 
 add_library(epsilon_core STATIC
@@ -107,9 +110,13 @@ target_link_libraries(epsilon_core
     ftxui::dom
     ftxui::component
     CURL::libcurl
+    OpenSSL::SSL
+    OpenSSL::Crypto
     Threads::Threads
     mcp
 )
+
+target_compile_definitions(epsilon_core PUBLIC CPPHTTPLIB_OPENSSL_SUPPORT)
 
 if(APPLE)
   target_compile_definitions(epsilon_core PUBLIC EPSILON_MACOS=1)

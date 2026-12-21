@@ -1,11 +1,14 @@
 #include "core/http.hpp"
 #include "core/json_util.hpp"
 
-#include <curl/curl.h>
+#include "httplib.h"
+
+#include <charconv>
 #include <chrono>
-#include <limits>
+#include <curl/curl.h>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <utility>
 
@@ -68,35 +71,12 @@ static void ensure_curl_init() {
   std::call_once(flag, []() { curl_global_init(CURL_GLOBAL_DEFAULT); });
 }
 
-static size_t write_body_cb(char* ptr, size_t size, size_t nmemb, void* userdata) try {
-  const size_t total = size == 0 ? 0 : nmemb <= std::numeric_limits<size_t>::max() / size ? size * nmemb : 0;
-  static_cast<std::string*>(userdata)->append(ptr, total);
-  return total;
-} catch (...) {
-  return 0;
-}
-
-static size_t header_cb(char* buffer, size_t size, size_t nitems, void* userdata) try {
-  const size_t total = size == 0 ? 0 : nitems <= std::numeric_limits<size_t>::max() / size ? size * nitems : 0;
-  auto* hdrs = static_cast<std::map<std::string, std::string>*>(userdata);
-  const std::string_view line(buffer, total);
-  if (const auto colon = line.find(':'); colon != std::string_view::npos) {
-    (*hdrs)[to_lower_str(trim_str(line.substr(0, colon)))] = trim_str(line.substr(colon + 1));
-  }
-  return total;
-} catch (...) {
-  return 0;
-}
-
 struct SseContext {
   std::string buffer;
   std::string error_body;
   std::string current_event;
   std::string current_data;
-  long status_code = 0;
-  CURL* curl = nullptr;
   std::function<void(const SseEvent&)> on_event;
-  std::atomic<bool>* cancel_flag = nullptr;
 };
 
 static void sse_dispatch_line(SseContext& ctx, std::string_view line) {
@@ -121,136 +101,155 @@ static void sse_dispatch_line(SseContext& ctx, std::string_view line) {
   }
 }
 
-static size_t sse_write_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
-  auto* ctx = static_cast<SseContext*>(userdata);
-  if (ctx->cancel_flag && ctx->cancel_flag->load()) return 0;
-  const size_t total = size == 0 ? 0 : nmemb <= std::numeric_limits<size_t>::max() / size ? size * nmemb : 0;
-  try {
-    if (ctx->status_code == 0 && ctx->curl) {
-      curl_easy_getinfo(ctx->curl, CURLINFO_RESPONSE_CODE, &ctx->status_code);
-    }
-    if (ctx->status_code >= 400) {
-      ctx->error_body.append(ptr, total);
-      return total;
-    }
-    ctx->buffer.append(ptr, total);
-    size_t pos = 0;
-    while (true) {
-      const size_t nl = ctx->buffer.find('\n', pos);
-      if (nl == std::string::npos) break;
-      sse_dispatch_line(*ctx, std::string_view(ctx->buffer).substr(pos, nl - pos));
-      pos = nl + 1;
-    }
-    if (pos > 0) ctx->buffer.erase(0, pos);
-  } catch (...) {
-    return 0;
+static void sse_feed(SseContext& ctx, std::string_view chunk) {
+  ctx.buffer.append(chunk);
+  size_t pos = 0;
+  for (size_t nl; (nl = ctx.buffer.find('\n', pos)) != std::string::npos; pos = nl + 1) {
+    sse_dispatch_line(ctx, std::string_view(ctx.buffer).substr(pos, nl - pos));
   }
-  return total;
+  ctx.buffer.erase(0, pos);
 }
 
-static int xfer_info_cb(void* clientp, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
-  auto* cancel = static_cast<std::atomic<bool>*>(clientp);
-  return (cancel && cancel->load()) ? 1 : 0;
+struct UrlParts {
+  std::string origin;  // scheme://host[:port], the form httplib::Client takes
+  std::string path;    // path and query, never empty
+};
+
+static std::optional<UrlParts> split_url(std::string_view url) {
+  const size_t host_start = url.find("://");
+  if (host_start == std::string_view::npos) return std::nullopt;
+  const size_t path_start = url.find_first_of("/?", host_start + 3);
+  if (path_start == std::string_view::npos) return UrlParts{std::string(url), "/"};
+  std::string path(url.substr(path_start));
+  if (path.front() == '?') path.insert(0, "/");
+  return UrlParts{std::string(url.substr(0, path_start)), std::move(path)};
+}
+
+// shortcut: proxy credentials and socks proxies are not supported; upgrade when a user needs them.
+static void apply_proxy(httplib::Client& cli) {
+  const auto proxy = split_url(http_get_global_proxy());
+  if (!proxy) return;
+  const size_t scheme_end = proxy->origin.find("://");
+  const std::string_view authority = std::string_view(proxy->origin).substr(scheme_end + 3);
+  int port = proxy->origin.starts_with("https") ? 443 : 80;
+  std::string_view host = authority;
+  if (const size_t colon = authority.rfind(':'); colon != std::string_view::npos) {
+    host = authority.substr(0, colon);
+    std::from_chars(authority.data() + colon + 1, authority.data() + authority.size(), port);
+  }
+  cli.set_proxy(std::string(host), port);
+}
+
+// The timeout applies to connect and to each read or write, not to the whole transfer.
+static httplib::Client make_client(const std::string& origin, long timeout_seconds) {
+  httplib::Client cli(origin);
+  cli.set_connection_timeout(timeout_seconds);
+  cli.set_read_timeout(timeout_seconds);
+  cli.set_write_timeout(timeout_seconds);
+  apply_proxy(cli);
+  return cli;
+}
+
+static httplib::Request make_request(std::string method, const UrlParts& url,
+                                     const std::map<std::string, std::string>& headers, const std::string& body) {
+  httplib::Request req;
+  req.method = std::move(method);
+  req.path = url.path;
+  req.headers.insert(headers.begin(), headers.end());
+  req.body = body;
+  return req;
 }
 
 HttpResponse http_request(const std::string& method, const std::string& url,
                           const std::map<std::string, std::string>& headers, const std::string& body,
                           long timeout_seconds) {
-  ensure_curl_init();
   HttpResponse res;
-  CurlHandle curl(curl_easy_init());
-  if (!curl) {
-    res.error = "curl_easy_init failed";
+  const auto parts = split_url(url);
+  if (!parts) {
+    res.error = "Invalid URL: " + url;
     return res;
   }
-
-  curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
-  curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
-  apply_curl_proxy(curl.get());
-  curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT, timeout_seconds);
-  curl_easy_setopt(curl.get(), CURLOPT_FOLLOWLOCATION, 1L);
-  curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, write_body_cb);
-  curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &res.body);
-  curl_easy_setopt(curl.get(), CURLOPT_HEADERFUNCTION, header_cb);
-  curl_easy_setopt(curl.get(), CURLOPT_HEADERDATA, &res.headers);
-
-  if (method == "POST") {
-    curl_easy_setopt(curl.get(), CURLOPT_POST, 1L);
-    curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDS, body.c_str());
-    curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
-  } else if (method != "GET") {
-    curl_easy_setopt(curl.get(), CURLOPT_CUSTOMREQUEST, method.c_str());
-    if (!body.empty()) {
-      curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDS, body.c_str());
-      curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
-    }
+  auto cli = make_client(parts->origin, timeout_seconds);
+  cli.set_follow_location(true);
+  const auto result = cli.send(make_request(method, *parts, headers, body));
+  if (!result) {
+    res.error = httplib::to_string(result.error());
+    return res;
   }
-
-  CurlSlist chunk = make_curl_headers(headers);
-  if (chunk) curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, chunk.get());
-
-  const CURLcode code = curl_easy_perform(curl.get());
-  if (code != CURLE_OK) res.error = curl_easy_strerror(code);
-  else curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &res.status_code);
-
+  res.status_code = result->status;
+  res.body = result->body;
+  for (const auto& [k, v] : result->headers) res.headers[to_lower_str(k)] = v;
   return res;
 }
 
 long http_stream_sse(const std::string& url, const std::map<std::string, std::string>& headers, const std::string& body,
                      const std::function<void(const SseEvent&)>& on_event, std::string& error_out,
                      std::atomic<bool>* cancel_flag, long timeout_seconds) {
-  ensure_curl_init();
-  CurlHandle curl(curl_easy_init());
-  if (!curl) {
-    error_out = "curl_easy_init failed";
+  const auto parts = split_url(url);
+  if (!parts) {
+    error_out = "Invalid URL: " + url;
     return 0;
   }
+  const auto cancelled = [&] { return cancel_flag && cancel_flag->load(); };
 
   SseContext ctx;
-  ctx.curl = curl.get();
   ctx.on_event = on_event;
-  ctx.cancel_flag = cancel_flag;
+  long status = 0;
+  bool processing_failed = false;
 
-  curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
-  curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
-  apply_curl_proxy(curl.get());
-  curl_easy_setopt(curl.get(), CURLOPT_POST, 1L);
-  curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDS, body.c_str());
-  curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
-  curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT, timeout_seconds);
-  curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, sse_write_cb);
-  curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &ctx);
+  auto cli = make_client(parts->origin, timeout_seconds);
+  auto req = make_request("POST", *parts, headers, body);
+  req.headers.emplace("Accept", "text/event-stream");
+  req.response_handler = [&](const httplib::Response& r) {
+    status = r.status;
+    return true;
+  };
+  req.content_receiver = [&](const char* data, size_t len, uint64_t, uint64_t) {
+    if (cancelled()) return false;
+    if (status >= 400) {
+      ctx.error_body.append(data, len);
+      return true;
+    }
+    try {
+      sse_feed(ctx, std::string_view(data, len));
+    } catch (...) {
+      processing_failed = true;
+      return false;
+    }
+    return true;
+  };
 
+  // The receiver only runs when bytes arrive; closing the socket is what interrupts an idle stream.
+  // Declared after cli so it is joined before cli is destroyed.
+  std::jthread canceller;
   if (cancel_flag) {
-    curl_easy_setopt(curl.get(), CURLOPT_NOPROGRESS, 0L);
-    curl_easy_setopt(curl.get(), CURLOPT_XFERINFOFUNCTION, xfer_info_cb);
-    curl_easy_setopt(curl.get(), CURLOPT_XFERINFODATA, cancel_flag);
+    canceller = std::jthread([&](std::stop_token done) {
+      while (!done.stop_requested()) {
+        if (cancelled()) return cli.stop();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      }
+    });
   }
 
-  CurlSlist chunk = make_curl_headers(headers, "Accept: text/event-stream");
-  curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, chunk.get());
+  const auto result = cli.send(req);
+  if (result) status = result->status;
 
-  const CURLcode code = curl_easy_perform(curl.get());
-  long status = 0;
-  curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status);
-
-  if (code == CURLE_OK && status < 400) {
+  if (cancelled()) {
+    error_out = "Request aborted";
+  } else if (processing_failed) {
+    error_out = "Response processing failed";
+  } else if (!result) {
+    error_out = httplib::to_string(result.error());
+  } else if (status >= 400) {
+    error_out = !ctx.error_body.empty() ? ctx.error_body : ("HTTP " + std::to_string(status));
+  } else {
     try {
       if (!ctx.buffer.empty()) sse_dispatch_line(ctx, ctx.buffer);
       sse_dispatch_line(ctx, "");
     } catch (...) {
       error_out = "Response processing failed";
     }
-  } else if (code == CURLE_ABORTED_BY_CALLBACK) {
-    error_out = (cancel_flag && cancel_flag->load()) ? "Request aborted" : "Response processing failed";
-  } else if (cancel_flag && cancel_flag->load()) {
-    error_out = "Request aborted";
-  } else if (code != CURLE_OK) {
-    error_out = curl_easy_strerror(code);
-  } else {
-    error_out = !ctx.error_body.empty() ? ctx.error_body : ("HTTP " + std::to_string(status));
   }
-
   return status;
 }
 

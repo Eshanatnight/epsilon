@@ -21,6 +21,7 @@
 #include "core/tools.hpp"
 #include "core/truncate.hpp"
 #include "core/trust.hpp"
+#include "httplib.h"
 #include "tui/render.hpp"
 #include "tui/tui.hpp"
 
@@ -30,6 +31,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <thread>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -3221,4 +3223,67 @@ TEST_CASE("Session tree row building and rendering") {
   CHECK(out.find("[bash: ls -la]") != std::string::npos);
   CHECK(out.find("(2/3)") != std::string::npos);
   std::filesystem::remove_all(tmp_dir);
+}
+
+TEST_CASE("http_request and http_stream_sse against a local server") {
+  httplib::Server svr;
+  svr.Post("/echo", [](const httplib::Request& req, httplib::Response& res) {
+    res.set_content(req.get_header_value("X-Test") + "|" + req.body, "text/plain");
+  });
+  svr.Get("/old", [](const httplib::Request&, httplib::Response& res) { res.set_redirect("/new?q=1"); });
+  svr.Get("/new", [](const httplib::Request& req, httplib::Response& res) {
+    res.set_content(req.get_param_value("q"), "text/plain");
+  });
+  svr.Post("/sse", [](const httplib::Request&, httplib::Response& res) {
+    res.set_content("event: a\ndata: 1\n\n: ping\ndata: x\ndata: y\n\n", "text/event-stream");
+  });
+  svr.Post("/fail", [](const httplib::Request&, httplib::Response& res) {
+    res.status = 429;
+    res.set_content("slow down", "text/plain");
+  });
+  svr.Post("/idle", [](const httplib::Request&, httplib::Response& res) {
+    res.set_chunked_content_provider("text/event-stream", [](size_t, httplib::DataSink& sink) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      return sink.is_writable();
+    });
+  });
+  const int port = svr.bind_to_any_port("127.0.0.1");
+  std::thread server([&] { svr.listen_after_bind(); });
+  svr.wait_until_ready();
+  const std::string base = "http://127.0.0.1:" + std::to_string(port);
+
+  const auto echo = http_request("POST", base + "/echo", {{"X-Test", "h"}}, "body", 5);
+  CHECK(echo.error.empty());
+  CHECK(echo.status_code == 200);
+  CHECK(echo.body == "h|body");
+  CHECK(echo.headers.at("content-type") == "text/plain");
+
+  CHECK(http_request("GET", base + "/old", {}, "", 5).body == "1");
+  CHECK(!http_request("GET", "not a url", {}, "", 5).error.empty());
+
+  std::vector<SseEvent> events;
+  std::string err;
+  CHECK(http_stream_sse(base + "/sse", {}, "{}", [&](const SseEvent& e) { events.push_back(e); }, err) == 200);
+  CHECK(err.empty());
+  REQUIRE(events.size() == 2);
+  CHECK(events[0].event == "a");
+  CHECK(events[0].data == "1");
+  CHECK(events[1].data == "x\ny");
+
+  err.clear();
+  CHECK(http_stream_sse(base + "/fail", {}, "{}", nullptr, err) == 429);
+  CHECK(err == "slow down");
+
+  std::atomic<bool> cancel{false};
+  std::thread canceller([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    cancel = true;
+  });
+  err.clear();
+  http_stream_sse(base + "/idle", {}, "{}", nullptr, err, &cancel, 30);
+  CHECK(err == "Request aborted");
+  canceller.join();
+
+  svr.stop();
+  server.join();
 }
