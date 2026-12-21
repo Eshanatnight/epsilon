@@ -4,11 +4,16 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <format>
+#include <memory>
 #include <sstream>
+#include <system_error>
 #include <utility>
 
 #include <ftxui/dom/node.hpp>
@@ -306,11 +311,14 @@ std::string thinking_border_token(ThinkingLevel lvl) {
 }
 
 std::string format_tokens_compact(std::int64_t count) {
-  if (count < 1000) return std::format("{}", count);
-  if (count < 10000) return std::format("{:.1f}k", static_cast<double>(count) / 1000.0);
-  if (count < 1000000) return std::format("{}k", std::llround(static_cast<double>(count) / 1000.0));
-  if (count < 10000000) return std::format("{:.1f}M", static_cast<double>(count) / 1000000.0);
-  return std::format("{}M", std::llround(static_cast<double>(count) / 1000000.0));
+  const double kilos = static_cast<double>(count) / 1000.0;
+  const double millions = static_cast<double>(count) / 1000000.0;
+  if (count >= 0 && count < 1000) return std::format("{}", count);
+  if (millions >= 10.0 || millions <= -10.0) return std::format("{}M", std::round(millions));
+  if (kilos >= -10.0 && kilos < 10.0) return std::format("{:.1f}k", kilos);
+  if (kilos < 1000.0) return std::format("{}k", std::round(kilos));
+  if (millions >= -10.0 && millions < 10.0) return std::format("{:.1f}M", millions);
+  return std::format("{}M", std::round(millions));
 }
 
 std::string format_cwd_tilde(std::string_view cwd) {
@@ -556,11 +564,11 @@ std::string render_latex_text(std::string_view expr) {
 
   std::string s(expr);
   // Handle \frac{a}{b}
-  size_t fp = 0;
+  std::size_t fp = 0;
   while ((fp = s.find("\\frac{", fp)) != std::string::npos) {
-    const size_t a_end = s.find('}', fp + 6);
+    const std::size_t a_end = s.find('}', fp + 6);
     if (a_end == std::string::npos || a_end + 1 >= s.size() || s[a_end + 1] != '{') break;
-    const size_t b_end = s.find('}', a_end + 2);
+    const std::size_t b_end = s.find('}', a_end + 2);
     if (b_end == std::string::npos) break;
     const std::string a = s.substr(fp + 6, a_end - (fp + 6));
     const std::string b = s.substr(a_end + 2, b_end - (a_end + 2));
@@ -569,7 +577,7 @@ std::string render_latex_text(std::string_view expr) {
     fp += repl.size();
   }
   for (const auto& [cmd, uni] : cmds) {
-    size_t pos = 0;
+    std::size_t pos = 0;
     const std::string cstr(cmd);
     while ((pos = s.find(cstr, pos)) != std::string::npos) {
       s.replace(pos, cstr.size(), uni);
@@ -578,15 +586,15 @@ std::string render_latex_text(std::string_view expr) {
   }
 
   std::string out;
-  for (size_t i = 0; i < s.size(); ++i) {
+  for (std::size_t i = 0; i < s.size(); ++i) {
     if ((s[i] == '^' || s[i] == '_') && i + 1 < s.size()) {
       const bool is_sup = (s[i] == '^');
       if (s[i + 1] == '{') {
-        const size_t end = s.find('}', i + 2);
+        const std::size_t end = s.find('}', i + 2);
         if (end != std::string::npos) {
           bool all_mapped = true;
           std::string mapped;
-          for (size_t k = i + 2; k < end; ++k) {
+          for (std::size_t k = i + 2; k < end; ++k) {
             const char* m = is_sup ? sup_char(s[k]) : sub_char(s[k]);
             if (!m) {
               all_mapped = false;
@@ -619,8 +627,8 @@ std::vector<std::string> render_mermaid_ascii(std::string_view src) {
   auto parse_node = [](std::string raw) -> std::pair<std::string, std::string> {
     raw = trim_str(raw);
     for (const auto [open, close] : std::array<std::pair<char, char>, 3>{{{'[', ']'}, {'(', ')'}, {'{', '}'}}}) {
-      const size_t p = raw.find(open);
-      const size_t q = raw.rfind(close);
+      const std::size_t p = raw.find(open);
+      const std::size_t q = raw.rfind(close);
       if (p != std::string::npos && q != std::string::npos && q > p) {
         return {trim_str(raw.substr(0, p)), trim_str(raw.substr(p + 1, q - p - 1))};
       }
@@ -639,18 +647,18 @@ std::vector<std::string> render_mermaid_ascii(std::string_view src) {
       continue;
     }
     for (const char* arrow : {"-->", "-.->", "==>", "->>", "-->>"}) {
-      const size_t ap = line.find(arrow);
+      const std::size_t ap = line.find(arrow);
       if (ap != std::string::npos) {
         std::string lhs = trim_str(line.substr(0, ap));
         std::string rhs = trim_str(line.substr(ap + std::string(arrow).size()));
         std::string lbl;
         if (rhs.starts_with("|")) {
-          const size_t e2 = rhs.find('|', 1);
+          const std::size_t e2 = rhs.find('|', 1);
           if (e2 != std::string::npos) {
             lbl = trim_str(rhs.substr(1, e2 - 1));
             rhs = trim_str(rhs.substr(e2 + 1));
           }
-        } else if (const size_t col = rhs.find(':');
+        } else if (const std::size_t col = rhs.find(':');
                    col != std::string::npos && std::string(arrow).find(">>") != std::string::npos) {
           lbl = trim_str(rhs.substr(col + 1));
           rhs = trim_str(rhs.substr(0, col));
@@ -1009,9 +1017,9 @@ namespace {
 
 std::string format_tokens_commas(std::int64_t count) {
   const bool neg = count < 0;
-  const std::string digits = std::to_string(neg ? -count : count);
+  const std::string digits = neg ? std::to_string(count).substr(1) : std::to_string(count);
   std::string out;
-  out.reserve(digits.size() + digits.size() / 3 + 1);
+  out.reserve(digits.size() + digits.size() / 3 + (neg ? 1 : 0));
   if (neg) out.push_back('-');
   for (std::size_t i = 0; i < digits.size(); ++i) {
     if (i > 0 && (digits.size() - i) % 3 == 0) out.push_back(',');
@@ -1165,6 +1173,11 @@ ftxui::Elements render_diff_lines(const std::vector<std::string>& lines, const T
   int new_ln = 1;
   ftxui::Elements out;
 
+  auto parse_ln = [](std::string_view text, int& value) {
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.remove_prefix(1);
+    const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+    return ec == std::errc{} && ptr != text.data();
+  };
   auto fmt_ln = [](std::string_view prefix, int n) {
     char buf[24];
     std::snprintf(buf, sizeof(buf), "%.*s%4d ", static_cast<int>(prefix.size()), prefix.data(), n);
@@ -1174,9 +1187,9 @@ ftxui::Elements render_diff_lines(const std::vector<std::string>& lines, const T
   for (const auto& line : lines) {
     if (line.starts_with("@@")) {
       int o = 1, n = 1;
-      if (std::sscanf(line.c_str(), "@@ -%d", &o) == 1) old_ln = o;
+      if (parse_ln(std::string_view(line).substr(4), o)) old_ln = o;
       if (const auto plus = line.find('+'); plus != std::string::npos) {
-        if (std::sscanf(line.c_str() + plus, "+%d", &n) == 1) new_ln = n;
+        if (parse_ln(std::string_view(line).substr(plus + 1), n)) new_ln = n;
       }
       out.push_back(ftxui::text("...") | ftxui::color(dim_col));
       continue;
@@ -1388,8 +1401,9 @@ ftxui::Element render_context_usage(const ContextBreakdown& b, const Theme& them
 
   auto to_cells = [&](std::int64_t tok) -> int {
     if (tok <= 0 || denom <= 0) return 0;
-    return std::max(
-        1, static_cast<int>(std::llround(static_cast<double>(tok) * TOTAL_CELLS / static_cast<double>(denom))));
+    const long double cells = static_cast<long double>(tok) * TOTAL_CELLS / static_cast<long double>(denom);
+    if (cells >= TOTAL_CELLS) return TOTAL_CELLS;
+    return std::max(1, static_cast<int>(std::round(cells)));
   };
 
   int user_cells = to_cells(b.user_tokens);
@@ -1588,7 +1602,7 @@ float step_prompt_scroll_ratio(const std::vector<TranscriptItem>& items, float c
   if (items.empty()) return current_ratio;
   std::vector<int> user_indices;
   for (int i = 0; i < static_cast<int>(items.size()); ++i) {
-    if (items[static_cast<size_t>(i)].role == "user") user_indices.push_back(i);
+    if (items[static_cast<std::size_t>(i)].role == "user") user_indices.push_back(i);
   }
   if (user_indices.empty()) {
     return std::clamp(current_ratio + (direction > 0 ? 0.15f : -0.15f), 0.0f, 1.0f);
@@ -1966,8 +1980,7 @@ ftxui::Element render_session_tree(const SessionTreeView& view, ftxui::Element s
       ftxui::text("↑/↓ move · ←/→ page · option+←/→ branch · ctrl+x copy · shift+l label · shift+t label time · "
                   "filters ctrl+d/t/u/l/a") |
       ftxui::color(dim_col));
-  const std::string filter_suffix =
-      (view.filter_mode == "default") ? "" : ("  [" + view.filter_mode + "]");
+  const std::string filter_suffix = (view.filter_mode == "default") ? "" : ("  [" + view.filter_mode + "]");
   header_rows.push_back(ftxui::text("cycle ctrl+o/shift+ctrl+o" + filter_suffix) | ftxui::color(dim_col));
   if (view.labeling) {
     header_rows.push_back(ftxui::hbox({

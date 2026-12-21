@@ -27,9 +27,9 @@ ToolResult make_tool_error(const std::string& text) {
 std::vector<std::string> split_csv(const std::string& raw) {
   std::vector<std::string> out;
   const std::string_view sv(raw);
-  size_t pos = 0;
+  std::size_t pos = 0;
   while (pos <= sv.size()) {
-    size_t comma = sv.find(',', pos);
+    std::size_t comma = sv.find(',', pos);
     if (comma == std::string_view::npos) comma = sv.size();
     const std::string t = trim_str(sv.substr(pos, comma - pos));
     if (!t.empty()) out.push_back(t);
@@ -57,11 +57,11 @@ std::optional<SubagentDefinition> parse_agent_markdown(const std::filesystem::pa
   std::string fm;
   std::string body = raw;
   if (raw.starts_with("---\n") || raw.starts_with("---\r\n")) {
-    const size_t first_nl = raw.find('\n');
-    const size_t end_pos = raw.find("\n---", first_nl + 1);
+    const std::size_t first_nl = raw.find('\n');
+    const std::size_t end_pos = raw.find("\n---", first_nl + 1);
     if (end_pos != std::string::npos) {
       fm = raw.substr(first_nl + 1, end_pos - (first_nl + 1));
-      size_t body_start = end_pos + 4;
+      std::size_t body_start = end_pos + 4;
       if (body_start < raw.size() && raw[body_start] == '\r') ++body_start;
       if (body_start < raw.size() && raw[body_start] == '\n') ++body_start;
       body = raw.substr(body_start);
@@ -75,14 +75,14 @@ std::optional<SubagentDefinition> parse_agent_markdown(const std::filesystem::pa
   def.system_prompt = trim_str(body);
 
   const std::string_view fm_sv(fm);
-  size_t fm_pos = 0;
+  std::size_t fm_pos = 0;
   while (fm_pos <= fm_sv.size()) {
-    size_t nl = fm_sv.find('\n', fm_pos);
+    std::size_t nl = fm_sv.find('\n', fm_pos);
     if (nl == std::string_view::npos) nl = fm_sv.size();
     std::string_view line = fm_sv.substr(fm_pos, nl - fm_pos);
     fm_pos = nl + 1;
     if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-    const size_t colon = line.find(':');
+    const std::size_t colon = line.find(':');
     if (colon != std::string_view::npos) {
       const std::string key = to_lower_str(trim_str(line.substr(0, colon)));
       const std::string val = strip_quotes(std::string(line.substr(colon + 1)));
@@ -150,7 +150,7 @@ std::string make_default_label(const std::string& agent, const std::string& task
   return t.empty() ? agent : (agent + ": " + t);
 }
 
-std::string format_run_result_text(const SubagentRunSummary& r, size_t max_bytes, size_t max_lines,
+std::string format_run_result_text(const SubagentRunSummary& r, std::size_t max_bytes, std::size_t max_lines,
                                    const std::string& output_mode) {
   std::ostringstream oss;
   oss << "Run " << r.id << " (" << r.agent << ") status=" << r.status;
@@ -198,8 +198,8 @@ struct SubagentRunEntry {
   bool finished = false;
   bool write_artifacts = true;
   bool share_session = false;
-  size_t max_output_bytes = DEFAULT_MAX_BYTES;
-  size_t max_output_lines = DEFAULT_MAX_LINES;
+  std::size_t max_output_bytes = DEFAULT_MAX_BYTES;
+  std::size_t max_output_lines = DEFAULT_MAX_LINES;
   std::string output_mode = "inline";
   std::string explicit_output_file;
 };
@@ -563,11 +563,11 @@ static std::pair<std::shared_ptr<SubagentRunEntry>, std::string> launch_subagent
     const auto& mo = options["maxOutput"];
     if (mo.contains("bytes") && mo["bytes"].is_number_integer()) {
       const auto v = mo["bytes"].get<std::int64_t>();
-      if (v > 0) entry->max_output_bytes = static_cast<size_t>(v);
+      if (v > 0) entry->max_output_bytes = static_cast<std::size_t>(v);
     }
     if (mo.contains("lines") && mo["lines"].is_number_integer()) {
       const auto v = mo["lines"].get<std::int64_t>();
-      if (v > 0) entry->max_output_lines = static_cast<size_t>(v);
+      if (v > 0) entry->max_output_lines = static_cast<std::size_t>(v);
     }
   }
 
@@ -682,7 +682,7 @@ std::vector<RegisteredTool> subagent_create_tools(AgentContext& parent) {
 
            if (!is_async) {
              std::ostringstream oss;
-             for (size_t i = 0; i < spawned.size(); ++i) {
+             for (std::size_t i = 0; i < spawned.size(); ++i) {
                wait_for_entry(spawned[i], timeout_ms, tctx.cancel_flag);
                SubagentRunSummary snap;
                {
@@ -761,7 +761,7 @@ std::vector<RegisteredTool> subagent_create_tools(AgentContext& parent) {
                << "Description: " << found->description << "\n"
                << "Default context: " << found->default_context << "\n"
                << "Tools: ";
-           for (size_t i = 0; i < found->tools.size(); ++i) {
+           for (std::size_t i = 0; i < found->tools.size(); ++i) {
              if (i > 0) oss << ", ";
              oss << found->tools[i];
            }
@@ -862,7 +862,7 @@ std::vector<RegisteredTool> subagent_create_tools(AgentContext& parent) {
                      if (targets.empty()) return make_tool_text("No subagent runs to wait for.");
                      const int timeout_ms = args.value("timeoutMs", 120000);
                      std::ostringstream oss;
-                     for (size_t i = 0; i < targets.size(); ++i) {
+                     for (std::size_t i = 0; i < targets.size(); ++i) {
                        wait_for_entry(targets[i], timeout_ms, tctx.cancel_flag);
                        SubagentRunSummary snap;
                        {

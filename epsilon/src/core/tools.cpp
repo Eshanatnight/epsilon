@@ -12,9 +12,11 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -70,7 +72,7 @@ static std::string read_file_bytes(const std::filesystem::path& p, std::error_co
   }
   const auto size = ifs.tellg();
   if (size < 0) return {};
-  std::string buf(static_cast<size_t>(size), '\0');
+  std::string buf(static_cast<std::size_t>(size), '\0');
   ifs.seekg(0);
   if (!ifs.read(buf.data(), size)) {
     ec = std::make_error_code(std::errc::io_error);
@@ -80,7 +82,7 @@ static std::string read_file_bytes(const std::filesystem::path& p, std::error_co
 }
 
 static bool glob_match(std::string_view pattern, std::string_view text) {
-  size_t pi = 0, ti = 0, star = std::string_view::npos, match = 0;
+  std::size_t pi = 0, ti = 0, star = std::string_view::npos, match = 0;
   while (ti < text.size()) {
     if (pi < pattern.size() && (pattern[pi] == '?' || pattern[pi] == text[ti])) {
       ++pi;
@@ -103,9 +105,9 @@ static bool command_exists(const std::string& name) {
   const char* path_env = std::getenv("PATH");
   if (!path_env) return false;
   const std::string_view pv(path_env);
-  size_t pos = 0;
+  std::size_t pos = 0;
   while (pos <= pv.size()) {
-    size_t sep = pv.find(':', pos);
+    std::size_t sep = pv.find(':', pos);
     if (sep == std::string_view::npos) sep = pv.size();
     const std::string_view dir = pv.substr(pos, sep - pos);
     if (!dir.empty() && ::access((std::filesystem::path(dir) / name).c_str(), X_OK) == 0) return true;
@@ -119,9 +121,9 @@ std::string build_unified_diff(const std::string& old_text, const std::string& n
                                int* first_changed_line) {
   auto split = [](const std::string& s) {
     std::vector<std::string> v;
-    size_t start = 0;
+    std::size_t start = 0;
     while (start <= s.size()) {
-      const size_t nl = s.find('\n', start);
+      const std::size_t nl = s.find('\n', start);
       if (nl == std::string::npos) {
         std::string line = s.substr(start);
         if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -139,9 +141,9 @@ std::string build_unified_diff(const std::string& old_text, const std::string& n
   const auto old_lines = split(old_text);
   const auto new_lines = split(new_text);
 
-  size_t prefix = 0;
+  std::size_t prefix = 0;
   while (prefix < old_lines.size() && prefix < new_lines.size() && old_lines[prefix] == new_lines[prefix]) ++prefix;
-  size_t suffix = 0;
+  std::size_t suffix = 0;
   while (suffix + prefix < old_lines.size() && suffix + prefix < new_lines.size() &&
          old_lines[old_lines.size() - 1 - suffix] == new_lines[new_lines.size() - 1 - suffix]) {
     ++suffix;
@@ -161,19 +163,19 @@ std::string build_unified_diff(const std::string& old_text, const std::string& n
   std::vector<DiffOp> ops;
   ops.reserve(old_lines.size() + new_lines.size());
 
-  for (size_t i = 0; i < prefix; ++i) {
+  for (std::size_t i = 0; i < prefix; ++i) {
     ops.push_back({' ', static_cast<int>(i), static_cast<int>(i), old_lines[i]});
   }
 
-  const size_t m = old_lines.size() - prefix - suffix;
-  const size_t n = new_lines.size() - prefix - suffix;
-  if (m > 0 && n > 0 && m * n <= 4000000) {
+  const std::size_t m = old_lines.size() - prefix - suffix;
+  const std::size_t n = new_lines.size() - prefix - suffix;
+  if (m > 0 && n > 0 && m <= 4000000 / n) {
     std::vector<int> dp((m + 1) * (n + 1), 0);
-    auto at = [&](size_t i, size_t j) -> int& {
+    auto at = [&](std::size_t i, std::size_t j) -> int& {
       return dp[i * (n + 1) + j];
     };
-    for (size_t i = m; i > 0; --i) {
-      for (size_t j = n; j > 0; --j) {
+    for (std::size_t i = m; i > 0; --i) {
+      for (std::size_t j = n; j > 0; --j) {
         if (old_lines[prefix + i - 1] == new_lines[prefix + j - 1]) {
           at(i - 1, j - 1) = 1 + at(i, j);
         } else {
@@ -181,7 +183,7 @@ std::string build_unified_diff(const std::string& old_text, const std::string& n
         }
       }
     }
-    size_t i = 0, j = 0;
+    std::size_t i = 0, j = 0;
     while (i < m && j < n) {
       if (old_lines[prefix + i] == new_lines[prefix + j]) {
         ops.push_back({' ', static_cast<int>(prefix + i), static_cast<int>(prefix + j), old_lines[prefix + i]});
@@ -204,18 +206,18 @@ std::string build_unified_diff(const std::string& old_text, const std::string& n
       ++j;
     }
   } else {
-    for (size_t i = 0; i < m; ++i) {
+    for (std::size_t i = 0; i < m; ++i) {
       ops.push_back({'-', static_cast<int>(prefix + i), static_cast<int>(prefix), old_lines[prefix + i]});
     }
-    for (size_t j = 0; j < n; ++j) {
+    for (std::size_t j = 0; j < n; ++j) {
       ops.push_back({'+', static_cast<int>(prefix + m), static_cast<int>(prefix + j), new_lines[prefix + j]});
     }
   }
 
-  for (size_t k = 0; k < suffix; ++k) {
+  for (std::size_t k = 0; k < suffix; ++k) {
     const int oi = static_cast<int>(old_lines.size() - suffix + k);
     const int ni = static_cast<int>(new_lines.size() - suffix + k);
-    ops.push_back({' ', oi, ni, old_lines[static_cast<size_t>(oi)]});
+    ops.push_back({' ', oi, ni, old_lines[static_cast<std::size_t>(oi)]});
   }
 
   if (first_changed_line) {
@@ -229,11 +231,11 @@ std::string build_unified_diff(const std::string& old_text, const std::string& n
   }
 
   const int ctx = std::max(0, context_lines);
-  std::vector<std::pair<size_t, size_t>> hunks;
-  for (size_t i = 0; i < ops.size(); ++i) {
+  std::vector<std::pair<std::size_t, std::size_t>> hunks;
+  for (std::size_t i = 0; i < ops.size(); ++i) {
     if (ops[i].op == ' ') continue;
-    const size_t start = (i > static_cast<size_t>(ctx)) ? (i - static_cast<size_t>(ctx)) : 0;
-    const size_t end = std::min(ops.size(), i + static_cast<size_t>(ctx) + 1);
+    const std::size_t start = (i > static_cast<std::size_t>(ctx)) ? (i - static_cast<std::size_t>(ctx)) : 0;
+    const std::size_t end = std::min(ops.size(), i + static_cast<std::size_t>(ctx) + 1);
     if (!hunks.empty() && start <= hunks.back().second) {
       hunks.back().second = std::max(hunks.back().second, end);
     } else {
@@ -247,12 +249,12 @@ std::string build_unified_diff(const std::string& old_text, const std::string& n
     int new_start = ops[hstart].new_idx + 1;
     int old_cnt = 0;
     int new_cnt = 0;
-    for (size_t k = hstart; k < hend; ++k) {
+    for (std::size_t k = hstart; k < hend; ++k) {
       if (ops[k].op != '+') ++old_cnt;
       if (ops[k].op != '-') ++new_cnt;
     }
     oss << "@@ -" << old_start << "," << old_cnt << " +" << new_start << "," << new_cnt << " @@\n";
-    for (size_t k = hstart; k < hend; ++k) {
+    for (std::size_t k = hstart; k < hend; ++k) {
       oss << ops[k].op << ops[k].text << "\n";
     }
   }
@@ -262,7 +264,7 @@ std::string build_unified_diff(const std::string& old_text, const std::string& n
 static std::string normalize_lf(const std::string& s) {
   std::string out;
   out.reserve(s.size());
-  for (size_t i = 0; i < s.size(); ++i) {
+  for (std::size_t i = 0; i < s.size(); ++i) {
     if (s[i] == '\r' && i + 1 < s.size() && s[i + 1] == '\n') continue;
     out.push_back(s[i]);
   }
@@ -318,27 +320,28 @@ ToolResult tool_read(const nlohmann::json& args, ToolContext& ctx) {
   std::ifstream ifs(p, std::ios::binary);
   if (!ifs) return make_tool_error("Failed to read file: " + path_str);
 
-  size_t start_line = 1;
+  std::size_t start_line = 1;
   if (args.contains("offset") && args["offset"].is_number_integer()) {
     const auto off = args["offset"].get<std::int64_t>();
     if (off < 1) return make_tool_error("offset must be >= 1");
-    start_line = static_cast<size_t>(off);
+    start_line = static_cast<std::size_t>(off);
   }
 
   bool has_limit = false;
-  size_t req_limit = SIZE_MAX;
+  std::size_t req_limit = SIZE_MAX;
   if (args.contains("limit") && args["limit"].is_number_integer()) {
     const auto lim = args["limit"].get<std::int64_t>();
     if (lim < 0) return make_tool_error("limit must be >= 0");
     has_limit = true;
-    req_limit = static_cast<size_t>(lim);
+    req_limit = static_cast<std::size_t>(lim);
   }
 
-  const size_t max_collect_lines = has_limit ? std::min(req_limit, DEFAULT_MAX_LINES + 1) : (DEFAULT_MAX_LINES + 1);
+  const std::size_t max_collect_lines =
+      has_limit ? std::min(req_limit, DEFAULT_MAX_LINES + 1) : (DEFAULT_MAX_LINES + 1);
   std::string slice;
-  size_t total_file_lines = 0;
-  size_t collected_lines = 0;
-  size_t first_line_bytes = 0;
+  std::size_t total_file_lines = 0;
+  std::size_t collected_lines = 0;
+  std::size_t first_line_bytes = 0;
 
   std::string cur_line;
   bool any_byte = false;
@@ -352,7 +355,7 @@ ToolResult tool_read(const nlohmann::json& args, ToolContext& ctx) {
       const char ch = chunk[k];
       if (ch == '\n') {
         ++total_file_lines;
-        const size_t line_no = total_file_lines;
+        const std::size_t line_no = total_file_lines;
         if (line_no >= start_line && collected_lines < max_collect_lines && slice.size() <= DEFAULT_MAX_BYTES * 2) {
           if (collected_lines == 0) first_line_bytes = cur_line.size();
           else slice.push_back('\n');
@@ -370,7 +373,7 @@ ToolResult tool_read(const nlohmann::json& args, ToolContext& ctx) {
   }
   if (!any_byte || ended_with_nl || !cur_line.empty()) {
     ++total_file_lines;
-    const size_t line_no = total_file_lines;
+    const std::size_t line_no = total_file_lines;
     if (line_no >= start_line && collected_lines < max_collect_lines && slice.size() <= DEFAULT_MAX_BYTES * 2) {
       if (collected_lines == 0) first_line_bytes = cur_line.size();
       else slice.push_back('\n');
@@ -384,7 +387,7 @@ ToolResult tool_read(const nlohmann::json& args, ToolContext& ctx) {
                            std::to_string(total_file_lines) + " lines total)");
   }
 
-  const size_t end_line = has_limit ? std::min(total_file_lines, start_line - 1 + req_limit) : total_file_lines;
+  const std::size_t end_line = has_limit ? std::min(total_file_lines, start_line - 1 + req_limit) : total_file_lines;
 
   const auto trunc = truncate_head(slice);
   if (trunc.first_line_exceeds_limit) {
@@ -394,14 +397,14 @@ ToolResult tool_read(const nlohmann::json& args, ToolContext& ctx) {
   }
 
   std::string out = trunc.content;
-  const size_t shown_end = start_line + trunc.output_lines - (trunc.output_lines > 0 ? 1 : 0);
+  const std::size_t shown_end = start_line + trunc.output_lines - (trunc.output_lines > 0 ? 1 : 0);
   if (trunc.truncated) {
     const std::string limit_note = (trunc.truncated_by && *trunc.truncated_by == "bytes") ? " (50.0KB limit)" : "";
     out += "\n\n[Showing lines " + std::to_string(start_line) + "-" + std::to_string(shown_end) + " of " +
            std::to_string(total_file_lines) + limit_note + ". Use offset=" + std::to_string(shown_end + 1) +
            " to continue.]";
   } else if (has_limit && end_line < total_file_lines) {
-    const size_t remaining = total_file_lines - end_line;
+    const std::size_t remaining = total_file_lines - end_line;
     out += "\n\n[" + std::to_string(remaining) + " more lines in file. Use offset=" + std::to_string(end_line + 1) +
            " to continue.]";
   }
@@ -484,17 +487,17 @@ ToolResult tool_edit(const nlohmann::json& args, ToolContext& ctx) {
     const std::string norm = normalize_lf(body);
 
     struct MatchSpan {
-      size_t start;
-      size_t len;
+      std::size_t start;
+      std::size_t len;
       std::string replacement;
     };
     std::vector<MatchSpan> spans;
     spans.reserve(edits.size());
 
-    for (size_t i = 0; i < edits.size(); ++i) {
+    for (std::size_t i = 0; i < edits.size(); ++i) {
       const std::string needle = normalize_lf(edits[i].old_text);
       if (needle.empty()) return make_tool_error("edits[" + std::to_string(i) + "].oldText must not be empty");
-      const size_t first = norm.find(needle);
+      const std::size_t first = norm.find(needle);
       if (first == std::string::npos) {
         return make_tool_error("Could not find exact match for edits[" + std::to_string(i) + "].oldText in " +
                                raw_path);
@@ -507,16 +510,17 @@ ToolResult tool_edit(const nlohmann::json& args, ToolContext& ctx) {
     }
 
     std::sort(spans.begin(), spans.end(), [](const MatchSpan& a, const MatchSpan& b) { return a.start < b.start; });
-    for (size_t i = 1; i < spans.size(); ++i) {
+    for (std::size_t i = 1; i < spans.size(); ++i) {
       if (spans[i].start < spans[i - 1].start + spans[i - 1].len)
         return make_tool_error("Edits overlap in " + raw_path);
     }
 
     std::string updated;
     updated.reserve(norm.size());
-    size_t cursor = 0;
-    const size_t first_changed_line =
-        1 + static_cast<size_t>(std::count(norm.begin(), norm.begin() + spans[0].start, '\n'));
+    std::size_t cursor = 0;
+    const std::size_t first_changed_line =
+        1 + static_cast<std::size_t>(
+                std::count(norm.begin(), norm.begin() + static_cast<std::ptrdiff_t>(spans[0].start), '\n'));
     for (const auto& sp : spans) {
       updated.append(norm.data() + cursor, sp.start - cursor);
       updated.append(sp.replacement);
@@ -615,8 +619,8 @@ ShellRunResult run_shell_command(const std::string& shell_bin, const std::vector
     if (::poll(&pfd, 1, 50) > 0) {
       const ssize_t n = ::read(rfd, buf, sizeof(buf));
       if (n > 0) {
-        raw_output.append(buf, static_cast<size_t>(n));
-        if (ctx.on_stream_output) ctx.on_stream_output(std::string(buf, static_cast<size_t>(n)));
+        raw_output.append(buf, static_cast<std::size_t>(n));
+        if (ctx.on_stream_output) ctx.on_stream_output(std::string(buf, static_cast<std::size_t>(n)));
       } else if (n == 0) {
         eof = true;
       } else if (errno != EAGAIN && errno != EWOULDBLOCK) {
@@ -642,7 +646,7 @@ ShellRunResult run_shell_command(const std::string& shell_bin, const std::vector
       res.full_output_path = tmp_path.string();
     }
     std::string out = trunc.content;
-    const size_t start_line = trunc.total_lines - trunc.output_lines + 1;
+    const std::size_t start_line = trunc.total_lines - trunc.output_lines + 1;
     const std::string limit_note = (trunc.truncated_by && *trunc.truncated_by == "bytes") ? " (50.0KB limit)" : "";
     out += "\n\n[Showing lines " + std::to_string(start_line) + "-" + std::to_string(trunc.total_lines) + " of " +
            std::to_string(trunc.total_lines) + limit_note + "]";
@@ -738,9 +742,9 @@ ToolResult tool_grep(const nlohmann::json& args, ToolContext& ctx) {
     const auto res = run_shell_command("/bin/sh", {"-c"}, cmd.str(), 30.0, sub_ctx);
     if (res.output != "(no output)") {
       const std::string_view out_sv(res.output);
-      size_t pos = 0;
+      std::size_t pos = 0;
       while (pos < out_sv.size()) {
-        size_t nl = out_sv.find('\n', pos);
+        std::size_t nl = out_sv.find('\n', pos);
         if (nl == std::string_view::npos) nl = out_sv.size();
         std::string_view line = out_sv.substr(pos, nl - pos);
         pos = nl + 1;
@@ -772,7 +776,7 @@ ToolResult tool_grep(const nlohmann::json& args, ToolContext& ctx) {
       std::ifstream ifs(fp);
       if (!ifs) return;
       std::string line;
-      size_t ln = 0;
+      std::size_t ln = 0;
       std::string rel = std::filesystem::relative(fp, search_path, ec).string();
       if (rel.empty() || rel == ".") rel = fp.filename().string();
       while (std::getline(ifs, line)) {
@@ -811,7 +815,7 @@ ToolResult tool_grep(const nlohmann::json& args, ToolContext& ctx) {
   if (out_lines.empty()) return make_tool_text("No matches found");
 
   std::string joined;
-  for (size_t i = 0; i < out_lines.size(); ++i) {
+  for (std::size_t i = 0; i < out_lines.size(); ++i) {
     if (i > 0) joined.push_back('\n');
     joined.append(out_lines[i]);
   }
@@ -825,7 +829,7 @@ ToolResult tool_grep(const nlohmann::json& args, ToolContext& ctx) {
   if (any_line_truncated) notices.push_back("Some lines truncated to 500 chars. Use read tool to see full lines");
   if (!notices.empty()) {
     result += "\n\n[";
-    for (size_t i = 0; i < notices.size(); ++i) {
+    for (std::size_t i = 0; i < notices.size(); ++i) {
       if (i > 0) result += ". ";
       result += notices[i];
     }
@@ -858,7 +862,7 @@ static bool matches_gitignore(const std::vector<std::string>& pats, const std::s
   return false;
 }
 
-std::vector<std::string> find_workspace_files(const std::string& cwd, const std::string& query, size_t max_items) {
+std::vector<std::string> find_workspace_files(const std::string& cwd, const std::string& query, std::size_t max_items) {
   std::vector<std::string> matches;
   const std::string q = to_lower_str(query);
   if (command_exists("fd")) {
@@ -870,15 +874,15 @@ std::vector<std::string> find_workspace_files(const std::string& cwd, const std:
                                            "--exclude",
                                            ".git",
                                            "--max-results",
-                                           std::to_string(std::max<size_t>(max_items * 4, 64)),
+                                           std::to_string(std::max<std::size_t>(max_items * 4, 64)),
                                            ".",
                                            cwd};
     if (auto out = run_argv_capture(args)) {
       const std::string_view out_sv(*out);
-      size_t pos = 0;
+      std::size_t pos = 0;
       std::error_code ec;
       while (pos < out_sv.size()) {
-        size_t nl = out_sv.find('\n', pos);
+        std::size_t nl = out_sv.find('\n', pos);
         if (nl == std::string_view::npos) nl = out_sv.size();
         std::string p = trim_str(out_sv.substr(pos, nl - pos));
         pos = nl + 1;
@@ -938,9 +942,9 @@ ToolResult tool_find(const nlohmann::json& args, ToolContext& ctx) {
                                    std::to_string(limit), pattern, search_path});
     if (auto out = run_argv_capture(fd_args)) {
       const std::string_view out_sv(*out);
-      size_t pos = 0;
+      std::size_t pos = 0;
       while (pos < out_sv.size()) {
-        size_t nl = out_sv.find('\n', pos);
+        std::size_t nl = out_sv.find('\n', pos);
         if (nl == std::string_view::npos) nl = out_sv.size();
         std::string p = trim_str(out_sv.substr(pos, nl - pos));
         pos = nl + 1;
@@ -957,7 +961,7 @@ ToolResult tool_find(const nlohmann::json& args, ToolContext& ctx) {
       if (results.empty()) return make_tool_text("No files found matching pattern");
       std::ranges::sort(results);
       std::string joined;
-      for (size_t i = 0; i < results.size(); ++i) {
+      for (std::size_t i = 0; i < results.size(); ++i) {
         if (i > 0) joined.push_back('\n');
         joined.append(results[i]);
       }
@@ -993,7 +997,7 @@ ToolResult tool_find(const nlohmann::json& args, ToolContext& ctx) {
   std::sort(results.begin(), results.end());
 
   std::string joined;
-  for (size_t i = 0; i < results.size(); ++i) {
+  for (std::size_t i = 0; i < results.size(); ++i) {
     if (i > 0) joined.push_back('\n');
     joined.append(results[i]);
   }
@@ -1029,11 +1033,11 @@ ToolResult tool_ls(const nlohmann::json& args, ToolContext& ctx) {
 
   bool hit_limit = false;
   if (static_cast<int>(entries.size()) > limit) {
-    entries.resize(static_cast<size_t>(limit));
+    entries.resize(static_cast<std::size_t>(limit));
     hit_limit = true;
   }
   std::string joined;
-  for (size_t i = 0; i < entries.size(); ++i) {
+  for (std::size_t i = 0; i < entries.size(); ++i) {
     if (i > 0) joined.push_back('\n');
     joined.append(entries[i]);
   }
@@ -1102,12 +1106,12 @@ ToolResult tool_ask_question(const nlohmann::json& args, ToolContext& ctx) {
   }
 
   std::ostringstream oss;
-  for (size_t i = 0; i < resp["answers"].size(); ++i) {
+  for (std::size_t i = 0; i < resp["answers"].size(); ++i) {
     const auto& a = resp["answers"][i];
     if (i > 0) oss << "\n";
     oss << "Q: " << a.value("question", "") << "\nA: ";
     if (a.contains("answers") && a["answers"].is_array()) {
-      for (size_t j = 0; j < a["answers"].size(); ++j) {
+      for (std::size_t j = 0; j < a["answers"].size(); ++j) {
         if (j > 0) oss << ", ";
         oss << a["answers"][j].get<std::string>();
       }

@@ -19,9 +19,9 @@ bool cmd_exists(const std::string& bin) {
   const char* path_env = std::getenv("PATH");
   if (!path_env) return false;
   const std::string_view pv(path_env);
-  size_t pos = 0;
+  std::size_t pos = 0;
   while (pos <= pv.size()) {
-    size_t sep = pv.find(':', pos);
+    std::size_t sep = pv.find(':', pos);
     if (sep == std::string_view::npos) sep = pv.size();
     const std::string_view dir = pv.substr(pos, sep - pos);
     if (!dir.empty() && ::access((std::filesystem::path(dir) / bin).c_str(), X_OK) == 0) return true;
@@ -33,7 +33,7 @@ bool cmd_exists(const std::string& bin) {
 
 std::string replace_path_placeholder(std::string tmpl, const std::filesystem::path& p) {
   const std::string needle = "{PATH}";
-  const size_t pos = tmpl.find(needle);
+  const std::size_t pos = tmpl.find(needle);
   if (pos != std::string::npos) tmpl.replace(pos, needle.size(), p.string());
   return tmpl;
 }
@@ -100,9 +100,9 @@ bool clipboard_copy_text(const std::string& text) {
   if (cmds.copy_text_cmd.empty()) return false;
   UniquePipe pipe(::popen(cmds.copy_text_cmd.c_str(), "w"));
   if (!pipe) return false;
-  size_t off = 0;
+  std::size_t off = 0;
   while (off < text.size()) {
-    const size_t n = std::fwrite(text.data() + off, 1, text.size() - off, pipe.get());
+    const std::size_t n = std::fwrite(text.data() + off, 1, text.size() - off, pipe.get());
     if (n == 0) break;
     off += n;
   }

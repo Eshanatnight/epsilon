@@ -4,11 +4,12 @@
 #include <algorithm>
 #include <fstream>
 #include <ranges>
+#include <utility>
 
 static bool glob_match_ci(std::string_view pat, std::string_view txt) {
   const std::string p = to_lower_str(pat);
   const std::string t = to_lower_str(txt);
-  size_t pi = 0, ti = 0, star = std::string::npos, match = 0;
+  std::size_t pi = 0, ti = 0, star = std::string::npos, match = 0;
   while (ti < t.size()) {
     if (pi < p.size() && (p[pi] == '?' || p[pi] == t[ti])) {
       ++pi;
@@ -337,7 +338,7 @@ ThinkingLevel clamp_thinking_level(const Model& m, ThinkingLevel lvl) {
 
 ThinkingLevel next_thinking_level(const Model& m, ThinkingLevel current) {
   const auto avail = available_thinking_levels(m);
-  for (size_t i = 0; i < avail.size(); ++i) {
+  for (std::size_t i = 0; i < avail.size(); ++i) {
     if (avail[i] == current) return avail[(i + 1) % avail.size()];
   }
   return avail.front();

@@ -13,23 +13,38 @@
 #include "core/mcp.hpp"
 #include "core/models.hpp"
 #include "core/plugins.hpp"
-#include "core/subagents.hpp"
 #include "core/providers.hpp"
 #include "core/session.hpp"
 #include "core/settings.hpp"
+#include "core/subagents.hpp"
 #include "core/toml.hpp"
 #include "core/tools.hpp"
-#include "core/trust.hpp"
 #include "core/truncate.hpp"
+#include "core/trust.hpp"
 #include "tui/render.hpp"
 #include "tui/tui.hpp"
 
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/screen/screen.hpp>
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
 
 struct TempDir {
   std::filesystem::path path;
@@ -59,6 +74,30 @@ struct ScopedHome {
   }
 };
 
+TEST_CASE("C++23 boundary behavior: usage totals and token formatting") {
+  const auto usage = usage_from_json({{"input", 2}, {"output", 3}});
+  CHECK(usage.total_tokens == 0);
+  CHECK(usage_to_json(usage)["totalTokens"] == 5);
+  CHECK(calculate_context_tokens(usage) == 5);
+  CHECK(format_tokens_compact(1500) == "1.5k");
+  CHECK(format_tokens_compact(1999) == "2.0k");
+  CHECK(format_tokens_compact(2000) == "2.0k");
+  CHECK(format_tokens_compact(999999) == "1000k");
+  CHECK(format_tokens_compact(1000000) == "1.0M");
+  CHECK(format_tokens_compact(std::numeric_limits<std::int64_t>::min()) == "-9223372036855M");
+}
+
+TEST_CASE("C++23 boundary behavior: session IDs export safely") {
+  TempDir tmp;
+  SessionState session = session_create(tmp.path / "agent", tmp.path.string(), std::nullopt, false, std::nullopt, "x");
+  std::string written;
+  CHECK(session_export_html(session, std::nullopt, written));
+  CHECK(std::filesystem::exists(written));
+  const auto shared = session_share(session, "radius", "");
+  CHECK_FALSE(shared.first);
+  CHECK(shared.second.find("Radius sharing requires") != std::string::npos);
+}
+
 TEST_CASE("Truncation head, tail, and line") {
   const auto h = truncate_head("line1\nline2\nline3\nline4", {.max_lines = 2, .max_bytes = 1024});
   CHECK(h.truncated);
@@ -85,10 +124,9 @@ TEST_CASE("Built-in tools: write, read, edit (CRLF + BOM), ls, find, grep, bash"
   CHECK_FALSE(rd.is_error);
   CHECK(tool_result_plain_text(rd).find("line2") != std::string::npos);
 
-  const auto ed = tool_edit({
-      {"path", "hello.txt"},
-      {"edits", nlohmann::json::array({{{"oldText", "line2"}, {"newText", "LINE_TWO"}}})}
-  }, ctx);
+  const auto ed = tool_edit(
+      {{"path", "hello.txt"}, {"edits", nlohmann::json::array({{{"oldText", "line2"}, {"newText", "LINE_TWO"}}})}},
+      ctx);
   CHECK_FALSE(ed.is_error);
 
   std::ifstream ifs(tmp.path / "hello.txt", std::ios::binary);
@@ -116,13 +154,16 @@ TEST_CASE("Session tree, branching, fork, clone, and HTML export") {
   TempDir tmp;
   SessionState sess = session_create(tmp.path / "agent", tmp.path.string());
 
-  sess = session_append_message(std::move(sess), {.role = "user", .content = {{.type = "text", .text = "first"}}, .timestamp = 1});
+  sess = session_append_message(std::move(sess),
+                                {.role = "user", .content = {{.type = "text", .text = "first"}}, .timestamp = 1});
   const std::string id1 = *sess.leaf_id;
 
-  sess = session_append_message(std::move(sess), {.role = "assistant", .content = {{.type = "text", .text = "reply1"}}, .timestamp = 2});
+  sess = session_append_message(std::move(sess),
+                                {.role = "assistant", .content = {{.type = "text", .text = "reply1"}}, .timestamp = 2});
   auto [branched, ok] = session_branch_to(std::move(sess), id1);
   CHECK(ok);
-  sess = session_append_message(std::move(branched), {.role = "assistant", .content = {{.type = "text", .text = "reply2"}}, .timestamp = 3});
+  sess = session_append_message(std::move(branched),
+                                {.role = "assistant", .content = {{.type = "text", .text = "reply2"}}, .timestamp = 3});
 
   const auto ctx = session_build_context(sess);
   REQUIRE(ctx.messages.size() == 2);
@@ -177,7 +218,17 @@ TEST_CASE("Extensibility: Skills, Prompt Templates, Themes, Keybindings") {
 
 TEST_CASE("Provider payload builders") {
   CompletionRequest req;
-  req.model = {"claude-sonnet-4-5-20250929", "Claude", "anthropic-messages", "anthropic", "", true, {"text"}, 200000, 16384, {}, {}};
+  req.model = {"claude-sonnet-4-5-20250929",
+               "Claude",
+               "anthropic-messages",
+               "anthropic",
+               "",
+               true,
+               {"text"},
+               200000,
+               16384,
+               {},
+               {}};
   req.system_prompt = "You are helpful.";
   req.thinking_level = ThinkingLevel::Medium;
   req.messages.push_back({.role = "user", .content = {{.type = "text", .text = "Hi"}}});
@@ -278,7 +329,8 @@ TEST_CASE("TUI pure renderers match epsilon layout") {
     write_item.tool_name = "write";
     write_item.tool_arg = "src/demo.cpp";
     write_item.text = "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nl12\n";
-    const std::string write_collapsed = render_element_to_string(render_tool_execution(write_item, dark, false), 80, 18);
+    const std::string write_collapsed =
+        render_element_to_string(render_tool_execution(write_item, dark, false), 80, 18);
     CHECK(write_collapsed.find("write src/demo.cpp") != std::string::npos);
     CHECK(write_collapsed.find("l10") != std::string::npos);
     CHECK(write_collapsed.find("l11") == std::string::npos);
@@ -310,13 +362,13 @@ TEST_CASE("TUI pure renderers match epsilon layout") {
 
   SUBCASE("Editor working spinner in top border and footer") {
     const std::string ed_working = render_element_to_string(
-        render_editor_box(ftxui::text("hello"), dark, ThinkingLevel::High, false, true, 0, ""),
-        80, 4);
+        render_editor_box(ftxui::text("hello"), dark, ThinkingLevel::High, false, true, 0, ""), 80, 4);
     CHECK(ed_working.find("⠋ Working... (esc to interrupt)") != std::string::npos);
 
-    const std::string ed_compacting = render_element_to_string(
-        render_editor_box(ftxui::text("hello"), dark, ThinkingLevel::High, false, true, 1, "Auto-compacting context..."),
-        80, 4);
+    const std::string ed_compacting =
+        render_element_to_string(render_editor_box(ftxui::text("hello"), dark, ThinkingLevel::High, false, true, 1,
+                                                   "Auto-compacting context..."),
+                                 80, 4);
     CHECK(ed_compacting.find("⠙ Auto-compacting context... (esc to interrupt)") != std::string::npos);
 
     TempDir rtmp;
@@ -375,11 +427,16 @@ TEST_CASE("TUI pure renderers match epsilon layout") {
     PickerView pv;
     pv.hint = "Only showing models from configured providers.";
     pv.items = {
-        PickerItem{.value = "anthropic/claude-sonnet-4-5", .primary = "claude-sonnet-4-5", .secondary = "(Claude Sonnet 4.5)", .badge = "[anthropic]", .is_current = true},
+        PickerItem{.value = "anthropic/claude-sonnet-4-5",
+                   .primary = "claude-sonnet-4-5",
+                   .secondary = "(Claude Sonnet 4.5)",
+                   .badge = "[anthropic]",
+                   .is_current = true},
         PickerItem{.value = "openai/gpt-5", .primary = "gpt-5", .badge = "[openai]", .is_current = false},
     };
     pv.selected = 0;
-    const std::string sel_out = render_element_to_string(render_selector_panel(pv, ftxui::text("sonnet"), dark), 100, 14);
+    const std::string sel_out =
+        render_element_to_string(render_selector_panel(pv, ftxui::text("sonnet"), dark), 100, 14);
     CHECK(sel_out.find("> sonnet") != std::string::npos);
     CHECK(sel_out.find("→ ✓ claude-sonnet-4-5 (Claude Sonnet 4.5) [anthropic]") != std::string::npos);
     CHECK(sel_out.find("Enter to select · Esc to cancel") != std::string::npos);
@@ -388,7 +445,8 @@ TEST_CASE("TUI pure renderers match epsilon layout") {
         PickerItem{.value = "src/main.cpp", .primary = "src/main.cpp"},
         PickerItem{.value = "src/tui/render.cpp", .primary = "src/tui/render.cpp"},
     };
-    const std::string ac_out = render_element_to_string(render_inline_autocomplete(files, 1, "No matching files", dark), 80, 5);
+    const std::string ac_out =
+        render_element_to_string(render_inline_autocomplete(files, 1, "No matching files", dark), 80, 5);
     CHECK(ac_out.find("  src/main.cpp") != std::string::npos);
     CHECK(ac_out.find("→ src/tui/render.cpp") != std::string::npos);
   }
@@ -438,10 +496,9 @@ TEST_CASE("TUI pure renderers match epsilon layout") {
     CHECK(out.find("+   10 new line") != std::string::npos);
     CHECK(out.find("    11 ctx") != std::string::npos);
 
-    const std::string multi = build_unified_diff(
-        "a1\na2\na3\na4\na5\na6\na7\na8\na9\na10\na11\na12\na13\na14\na15\n",
-        "a1-mod\na2\na3\na4\na5\na6\na7\na8\na9\na10\na11\na12\na13\na14\na15-mod\n",
-        2);
+    const std::string multi =
+        build_unified_diff("a1\na2\na3\na4\na5\na6\na7\na8\na9\na10\na11\na12\na13\na14\na15\n",
+                           "a1-mod\na2\na3\na4\na5\na6\na7\na8\na9\na10\na11\na12\na13\na14\na15-mod\n", 2);
     CHECK(multi.find("@@ -1,3 +1,3 @@") != std::string::npos);
     CHECK(multi.find("@@ -13,3 +13,3 @@") != std::string::npos);
   }
@@ -461,14 +518,16 @@ TEST_CASE("TUI pure renderers match epsilon layout") {
     CHECK(hdr.find("Skills: 2 · Templates: 1 · Context files: 3") != std::string::npos);
 
     const std::string overflow = render_element_to_string(
-        render_editor_box(ftxui::text("a\nb\nc"), dark, ThinkingLevel::Low, false, false, 0, "", 3),
-        80, 5);
+        render_editor_box(ftxui::text("a\nb\nc"), dark, ThinkingLevel::Low, false, false, 0, "", 3), 80, 5);
     CHECK(overflow.find("↑ 3 more") != std::string::npos);
 
     const std::vector<PickerItem> skills = {
-        PickerItem{.value = "/skill:demo", .primary = "/skill:demo", .secondary = "Line one\nLine two with a very long description that should be truncated cleanly"},
+        PickerItem{.value = "/skill:demo",
+                   .primary = "/skill:demo",
+                   .secondary = "Line one\nLine two with a very long description that should be truncated cleanly"},
     };
-    const std::string sk_out = render_element_to_string(render_inline_autocomplete(skills, 0, "No matching commands", dark), 100, 3);
+    const std::string sk_out =
+        render_element_to_string(render_inline_autocomplete(skills, 0, "No matching commands", dark), 100, 3);
     CHECK(sk_out.find("→ /skill:demo") != std::string::npos);
     CHECK(sk_out.find("...") != std::string::npos);
   }
@@ -659,7 +718,8 @@ TEST_CASE("CLI --thinking, --provider, and --api-key validation") {
     CHECK(opts.error->find("--api-key requires --model") != std::string::npos);
   }
   {
-    const auto opts = parse_cli_args({"--provider", "anthropic", "--model", "claude-sonnet-4-5", "--api-key", "sk-123"}, def_dir);
+    const auto opts =
+        parse_cli_args({"--provider", "anthropic", "--model", "claude-sonnet-4-5", "--api-key", "sk-123"}, def_dir);
     CHECK_FALSE(opts.error.has_value());
     CHECK(opts.provider == "anthropic");
     CHECK(opts.model == "claude-sonnet-4-5");
@@ -754,15 +814,18 @@ TEST_CASE("Agent Plugins: manifest, skills, mcp.json ${PLUGIN_ROOT}, and portabl
   const McpState mcp = plugins_merge_mcp(mcp_load(agent_dir, cwd.string()), plugins);
   CHECK(mcp.servers.contains("demo-srv"));
 
-  const auto prompt_hook = plugins_run_hooks(plugins, "UserPromptSubmit", {{"event", "UserPromptSubmit"}}, cwd.string());
+  const auto prompt_hook =
+      plugins_run_hooks(plugins, "UserPromptSubmit", {{"event", "UserPromptSubmit"}}, cwd.string());
   CHECK_FALSE(prompt_hook.blocked);
   CHECK(prompt_hook.additional_context == "plugin context");
 
-  const auto bash_hook = plugins_run_hooks(plugins, "PreToolUse", {{"event", "PreToolUse"}, {"toolName", "bash"}}, cwd.string());
+  const auto bash_hook =
+      plugins_run_hooks(plugins, "PreToolUse", {{"event", "PreToolUse"}, {"toolName", "bash"}}, cwd.string());
   CHECK(bash_hook.blocked);
   CHECK(bash_hook.reason == "bash blocked by plugin");
 
-  const auto read_hook = plugins_run_hooks(plugins, "PreToolUse", {{"event", "PreToolUse"}, {"toolName", "read"}}, cwd.string());
+  const auto read_hook =
+      plugins_run_hooks(plugins, "PreToolUse", {{"event", "PreToolUse"}, {"toolName", "read"}}, cwd.string());
   CHECK_FALSE(read_hook.blocked);
 
   const auto cli_opts = parse_cli_args({"--plugin", pl_dir.string(), "--no-plugins"}, agent_dir);
@@ -808,7 +871,8 @@ TEST_CASE("Project Trust Gating: store, resource gating, CLI flags, and Trust UI
   // Trusted: project resources are loaded
   {
     const ExtState ext_trusted = ext_load(agent_dir, proj_dir.string(), {.trust_project = true});
-    CHECK(std::any_of(ext_trusted.skills.begin(), ext_trusted.skills.end(), [](const Skill& s) { return s.name == "proj-skill"; }));
+    CHECK(std::any_of(ext_trusted.skills.begin(), ext_trusted.skills.end(),
+                      [](const Skill& s) { return s.name == "proj-skill"; }));
     const McpState mcp_trusted = mcp_load(agent_dir, proj_dir.string(), true);
     CHECK(mcp_trusted.servers.contains("proj-mcp"));
     const PluginState pl_trusted = plugins_discover(agent_dir, proj_dir.string(), {}, true);
@@ -850,8 +914,7 @@ TEST_CASE("Project Trust Gating: store, resource gating, CLI flags, and Trust UI
   {
     const Theme dark = theme_builtin_dark();
     const std::string sel_ui = render_element_to_string(
-        render_trust_selector(proj_dir.string(), inherited, true, opts_parent, 1, dark),
-        100, 18);
+        render_trust_selector(proj_dir.string(), inherited, true, opts_parent, 1, dark), 100, 18);
     CHECK(sel_ui.find("Project trust") != std::string::npos);
     CHECK(sel_ui.find("Saved decision: trusted (inherited from") != std::string::npos);
     CHECK(sel_ui.find("Current session: trusted") != std::string::npos);
@@ -860,9 +923,8 @@ TEST_CASE("Project Trust Gating: store, resource gating, CLI flags, and Trust UI
     CHECK(sel_ui.find("↑↓ navigate  Enter save  Esc cancel") != std::string::npos);
 
     const auto prompt_opts = get_project_trust_options(proj_dir.string(), true);
-    const std::string prompt_ui = render_element_to_string(
-        render_trust_prompt(proj_dir.string(), prompt_opts, 0, dark),
-        100, 18);
+    const std::string prompt_ui =
+        render_element_to_string(render_trust_prompt(proj_dir.string(), prompt_opts, 0, dark), 100, 18);
     CHECK(prompt_ui.find("Trust project folder?") != std::string::npos);
     CHECK(prompt_ui.find("Trust (this session only)") != std::string::npos);
     CHECK(prompt_ui.find("Do not trust (this session only)") != std::string::npos);
@@ -948,8 +1010,12 @@ TEST_CASE("OpenAI Completions and Responses thinking_delta streaming") {
     std::string thinking_deltas;
     std::string text_deltas;
     StreamCallbacks cb;
-    cb.on_thinking_delta = [&](int, const std::string& d) { thinking_deltas += d; };
-    cb.on_text_delta = [&](int, const std::string& d) { text_deltas += d; };
+    cb.on_thinking_delta = [&](int, const std::string& d) {
+      thinking_deltas += d;
+    };
+    cb.on_text_delta = [&](int, const std::string& d) {
+      text_deltas += d;
+    };
 
     process_openai_completions_sse_data(R"({"choices":[{"delta":{"reasoning_content":"step 1 "}}]})", st, cb);
     process_openai_completions_sse_data(R"({"choices":[{"delta":{"reasoning":"step 2"}}]})", st, cb);
@@ -969,9 +1035,12 @@ TEST_CASE("OpenAI Completions and Responses thinking_delta streaming") {
     OpenAIStreamState st;
     std::string thinking_deltas;
     StreamCallbacks cb;
-    cb.on_thinking_delta = [&](int, const std::string& d) { thinking_deltas += d; };
+    cb.on_thinking_delta = [&](int, const std::string& d) {
+      thinking_deltas += d;
+    };
 
-    process_openai_responses_sse_data("", R"({"type":"response.reasoning_summary_text.delta","delta":"plan "})", st, cb);
+    process_openai_responses_sse_data("", R"({"type":"response.reasoning_summary_text.delta","delta":"plan "})", st,
+                                      cb);
     process_openai_responses_sse_data("", R"({"type":"response.reasoning_text.delta","delta":"details"})", st, cb);
     process_openai_responses_sse_data("", R"({"type":"response.output_text.delta","delta":"ok"})", st, cb);
     finalize_openai_stream_state(Model{.id = "gpt-5", .api = "openai-responses"}, st, cb);
@@ -1018,7 +1087,10 @@ TEST_CASE("Auth: OAuth PKCE, authorize URL, expiration, and locked auth.json per
 
 TEST_CASE("Providers: Bedrock Converse payload and custom streamSimple provider registration") {
   CompletionRequest req;
-  req.model = Model{.id = "anthropic.claude-3-5-sonnet", .api = "bedrock-converse-stream", .provider = "amazon-bedrock", .max_tokens = 4096};
+  req.model = Model{.id = "anthropic.claude-3-5-sonnet",
+                    .api = "bedrock-converse-stream",
+                    .provider = "amazon-bedrock",
+                    .max_tokens = 4096};
   req.system_prompt = "Be concise.";
   AgentMessage umsg;
   umsg.role = "user";
@@ -1059,8 +1131,10 @@ TEST_CASE("Virtual Models (pi-virtual): route resolution and session state persi
   VirtualModelDefinition vdef;
   vdef.id = "auto-router";
   vdef.name = "Auto Router";
-  vdef.routes["user"] = VirtualModelRoute{.provider = "anthropic", .model_id = "claude-sonnet-4-5-20250929", .thinking = ThinkingLevel::High};
-  vdef.routes["continuation"] = VirtualModelRoute{.provider = "openai", .model_id = "gpt-5", .thinking = ThinkingLevel::Low};
+  vdef.routes["user"] = VirtualModelRoute{
+      .provider = "anthropic", .model_id = "claude-sonnet-4-5-20250929", .thinking = ThinkingLevel::High};
+  vdef.routes["continuation"] =
+      VirtualModelRoute{.provider = "openai", .model_id = "gpt-5", .thinking = ThinkingLevel::Low};
   cat = models_register_virtual(std::move(cat), vdef);
 
   const auto vm = models_get(cat, "pi-virtual", "auto-router");
@@ -1110,13 +1184,14 @@ TEST_CASE("Transports, proxy, provider retries, and cache warmer") {
 TEST_CASE("MCP OAuth tokens, deferred/codemode exposure, tool_search, and resource tools") {
   TempDir tmp;
   McpState st = mcp_load(tmp.path, tmp.path.string(), true);
-  st = mcp_set_oauth_token(std::move(st), "srv1", McpOAuthToken{
-      .access_token = "mcp-acc-1",
-      .refresh_token = "mcp-ref-1",
-      .expires_at = now_ms() + 3600000,
-      .token_endpoint = "https://example.com/token",
-      .client_id = "cid-1",
-  });
+  st = mcp_set_oauth_token(std::move(st), "srv1",
+                           McpOAuthToken{
+                               .access_token = "mcp-acc-1",
+                               .refresh_token = "mcp-ref-1",
+                               .expires_at = now_ms() + 3600000,
+                               .token_endpoint = "https://example.com/token",
+                               .client_id = "cid-1",
+                           });
   const McpState reloaded = mcp_load(tmp.path, tmp.path.string(), true);
   REQUIRE(reloaded.oauth_tokens.contains("srv1"));
   CHECK(reloaded.oauth_tokens.at("srv1").access_token == "mcp-acc-1");
@@ -1125,13 +1200,21 @@ TEST_CASE("MCP OAuth tokens, deferred/codemode exposure, tool_search, and resour
   McpServerState s_def;
   s_def.config = McpServerConfig{.name = "def", .type = "stdio", .exposure = "deferred"};
   s_def.connected = true;
-  s_def.tools.push_back({.server_name = "def", .tool_name = "ping", .registered_name = "mcp__def__ping", .description = "Ping server", .input_schema = {{"type", "object"}}});
+  s_def.tools.push_back({.server_name = "def",
+                         .tool_name = "ping",
+                         .registered_name = "mcp__def__ping",
+                         .description = "Ping server",
+                         .input_schema = {{"type", "object"}}});
   st.servers["def"] = s_def;
 
   McpServerState s_cm;
   s_cm.config = McpServerConfig{.name = "cm", .type = "stdio", .exposure = "codemode"};
   s_cm.connected = true;
-  s_cm.tools.push_back({.server_name = "cm", .tool_name = "eval", .registered_name = "mcp__cm__eval", .description = "Eval", .input_schema = {{"type", "object"}}});
+  s_cm.tools.push_back({.server_name = "cm",
+                        .tool_name = "eval",
+                        .registered_name = "mcp__cm__eval",
+                        .description = "Eval",
+                        .input_schema = {{"type", "object"}}});
   st.servers["cm"] = s_cm;
 
   auto mtx = std::make_shared<std::mutex>();
@@ -1194,8 +1277,10 @@ TEST_CASE("Configurable keybindings event-to-spec mapping and dispatch") {
   CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[1;9C")) == "alt+right");
   CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b\x1b[D")) == "alt+left");
   CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b\x1b[C")) == "alt+right");
-  CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b" "b")) == "alt+b");
-  CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b" "f")) == "alt+f");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b"
+                                                      "b")) == "alt+b");
+  CHECK(ftxui_event_to_key_spec(ftxui::Event::Special("\x1b"
+                                                      "f")) == "alt+f");
   CHECK(ftxui_event_to_key_spec(ftxui::Event::ArrowLeftCtrl) == "ctrl+left");
   CHECK(ftxui_event_to_key_spec(ftxui::Event::ArrowRightCtrl) == "ctrl+right");
 
@@ -1207,10 +1292,16 @@ TEST_CASE("Configurable keybindings event-to-spec mapping and dispatch") {
   CHECK(keybindings_match(kb, "app.exit", ftxui_event_to_key_spec(ftxui::Event::Special("\x04"))));
   CHECK(keybindings_match(kb, "app.model.cycleReverse", ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[112;6u"))));
   CHECK(keybindings_match(kb, "app.thinking.cycle", ftxui_event_to_key_spec(ftxui::Event::TabReverse)));
-  CHECK(keybindings_match(kb, "tui.editor.cursorWordLeft", ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[1;3D"))));
-  CHECK(keybindings_match(kb, "tui.editor.cursorWordLeft", ftxui_event_to_key_spec(ftxui::Event::Special("\x1b" "b"))));
-  CHECK(keybindings_match(kb, "tui.editor.cursorWordRight", ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[1;3C"))));
-  CHECK(keybindings_match(kb, "tui.editor.cursorWordRight", ftxui_event_to_key_spec(ftxui::Event::Special("\x1b" "f"))));
+  CHECK(
+      keybindings_match(kb, "tui.editor.cursorWordLeft", ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[1;3D"))));
+  CHECK(keybindings_match(kb, "tui.editor.cursorWordLeft",
+                          ftxui_event_to_key_spec(ftxui::Event::Special("\x1b"
+                                                                        "b"))));
+  CHECK(
+      keybindings_match(kb, "tui.editor.cursorWordRight", ftxui_event_to_key_spec(ftxui::Event::Special("\x1b[1;3C"))));
+  CHECK(keybindings_match(kb, "tui.editor.cursorWordRight",
+                          ftxui_event_to_key_spec(ftxui::Event::Special("\x1b"
+                                                                        "f"))));
 
   KeybindingMap custom = kb;
   custom["app.message.copy"] = {"ctrl+y"};
@@ -1228,14 +1319,20 @@ TEST_CASE("Editor Option+Left and Option+Right word jumping") {
 
   CHECK(dispatch_input_event(input, ftxui::Event::Special("\x1b[1;3D"), kb));
   CHECK(cursor == 12);
-  CHECK(dispatch_input_event(input, ftxui::Event::Special("\x1b" "b"), kb));
+  CHECK(dispatch_input_event(input,
+                             ftxui::Event::Special("\x1b"
+                                                   "b"),
+                             kb));
   CHECK(cursor == 6);
   CHECK(dispatch_input_event(input, ftxui::Event::Special("\x1b\x1b[D"), kb));
   CHECK(cursor == 0);
 
   CHECK(dispatch_input_event(input, ftxui::Event::Special("\x1b[1;3C"), kb));
   CHECK(cursor == 5);
-  CHECK(dispatch_input_event(input, ftxui::Event::Special("\x1b" "f"), kb));
+  CHECK(dispatch_input_event(input,
+                             ftxui::Event::Special("\x1b"
+                                                   "f"),
+                             kb));
   CHECK(cursor == 11);
   CHECK(dispatch_input_event(input, ftxui::Event::Special("\x1b[1;9C"), kb));
   CHECK(cursor == 15);
@@ -1298,9 +1395,14 @@ TEST_CASE("Thinking text truncation and ctrl+o expansion") {
 TEST_CASE("Image dimension detection, terminal protocol detection, and Kitty/iTerm2 escapes") {
   // Minimal 24-byte PNG header with 320x240 IHDR
   std::string png(24, '\0');
-  png[0] = '\x89'; png[1] = 'P'; png[2] = 'N'; png[3] = 'G';
-  png[18] = '\x01'; png[19] = '\x40'; // width = 320
-  png[22] = '\x00'; png[23] = '\xF0'; // height = 240
+  png[0] = '\x89';
+  png[1] = 'P';
+  png[2] = 'N';
+  png[3] = 'G';
+  png[18] = '\x01';
+  png[19] = '\x40'; // width = 320
+  png[22] = '\x00';
+  png[23] = '\xF0'; // height = 240
   const auto dims = detect_image_dimensions(png, "image/png");
   CHECK(dims.width == 320);
   CHECK(dims.height == 240);
@@ -1330,8 +1432,7 @@ TEST_CASE("Mermaid and LaTeX rendering in markdown") {
 
   const Theme dark = theme_builtin_dark();
   const std::string md_out = render_element_to_string(
-      render_markdown("Inline $\\pi r^2$\n\n```mermaid\nA[Input] --> B[Output]\n```", dark),
-      80, 8);
+      render_markdown("Inline $\\pi r^2$\n\n```mermaid\nA[Input] --> B[Output]\n```", dark), 80, 8);
   CHECK(md_out.find("π r²") != std::string::npos);
   CHECK(md_out.find("[Input] ──▶ [Output]") != std::string::npos);
 }
@@ -1405,13 +1506,10 @@ TEST_CASE("WebSocket URL conversion and CacheWarmer background timer lifecycle")
   cfg.agent_dir = tmp.path;
   cfg.cwd = tmp.path.string();
   cfg.settings.cache_warming = "idle";
-  auto agent = agent_create(
-      std::move(cfg),
-      auth_load(tmp.path),
-      models_load(tmp.path),
-      session_create(tmp.path, tmp.path.string(), std::nullopt, false),
-      mcp_load(tmp.path, tmp.path.string(), false),
-      ext_load(tmp.path, tmp.path.string(), {.trust_project = false}));
+  auto agent = agent_create(std::move(cfg), auth_load(tmp.path), models_load(tmp.path),
+                            session_create(tmp.path, tmp.path.string(), std::nullopt, false),
+                            mcp_load(tmp.path, tmp.path.string(), false),
+                            ext_load(tmp.path, tmp.path.string(), {.trust_project = false}));
   CHECK(agent->warmer_thread.joinable());
 }
 
@@ -1454,19 +1552,22 @@ TEST_CASE("ACP model parsing from session/new models and configOptions") {
   AcpState st;
   const nlohmann::json session_with_models = {
       {"sessionId", "s1"},
-      {"models", {
-          {"currentModelId", "gemini-helium-high"},
-          {"availableModels", nlohmann::json::array({
-              {{"modelId", "gemini-helium-high"}, {"name", "Gemini Helium (High)"}},
-              {{"modelId", "gemini-4-hydrogen-medium"}, {"name", "Gemini Hydrogen (Medium)"}},
-          })},
-      }},
+      {"models",
+       {
+           {"currentModelId", "gemini-helium-high"},
+           {"availableModels", nlohmann::json::array({
+                                   {{"modelId", "gemini-helium-high"}, {"name", "Gemini Helium (High)"}},
+                                   {{"modelId", "gemini-4-hydrogen-medium"}, {"name", "Gemini Hydrogen (Medium)"}},
+                               })},
+       }},
       {"configOptions", nlohmann::json::array({
-          {{"id", "model"}, {"category", "model"}, {"currentValue", "gemini-helium"},
-           {"options", nlohmann::json::array({
-               {{"value", "gemini-helium"}, {"name", "Gemini Helium"}},
-           })}},
-      })},
+                            {{"id", "model"},
+                             {"category", "model"},
+                             {"currentValue", "gemini-helium"},
+                             {"options", nlohmann::json::array({
+                                             {{"value", "gemini-helium"}, {"name", "Gemini Helium"}},
+                                         })}},
+                        })},
   };
   acp_apply_session_models(st, session_with_models);
   REQUIRE(st.available_models.size() == 2);
@@ -1493,14 +1594,18 @@ TEST_CASE("ACP model parsing from session/new models and configOptions") {
   const nlohmann::json session_with_config_only = {
       {"sessionId", "s2"},
       {"configOptions", nlohmann::json::array({
-          {{"id", "model_sel"}, {"category", "model"}, {"currentValue", "claude-b"},
-           {"options", nlohmann::json::array({
-               {{"group", "A"}, {"name", "Group A"}, {"options", nlohmann::json::array({
-                   {{"value", "claude-a"}, {"name", "Claude A"}},
-                   {{"value", "claude-b"}, {"name", "Claude B"}},
-               })}},
-           })}},
-      })},
+                            {{"id", "model_sel"},
+                             {"category", "model"},
+                             {"currentValue", "claude-b"},
+                             {"options", nlohmann::json::array({
+                                             {{"group", "A"},
+                                              {"name", "Group A"},
+                                              {"options", nlohmann::json::array({
+                                                              {{"value", "claude-a"}, {"name", "Claude A"}},
+                                                              {{"value", "claude-b"}, {"name", "Claude B"}},
+                                                          })}},
+                                         })}},
+                        })},
   };
   acp_apply_session_models(st2, session_with_config_only);
   REQUIRE(st2.available_models.size() == 2);
@@ -1600,13 +1705,10 @@ for line in sys.stdin:
     cfg.use_acp = true;
     cfg.acp_command = "python3";
     cfg.acp_args = {script_path.string(), "models"};
-    auto agent = agent_create(
-        std::move(cfg),
-        auth_load(tmp.path),
-        models_load(tmp.path),
-        session_create(tmp.path, tmp.path.string(), std::nullopt, false),
-        mcp_load(tmp.path, tmp.path.string(), false),
-        ext_load(tmp.path, tmp.path.string(), {.trust_project = false}));
+    auto agent = agent_create(std::move(cfg), auth_load(tmp.path), models_load(tmp.path),
+                              session_create(tmp.path, tmp.path.string(), std::nullopt, false),
+                              mcp_load(tmp.path, tmp.path.string(), false),
+                              ext_load(tmp.path, tmp.path.string(), {.trust_project = false}));
 
     CHECK(agent->model.provider == "acp");
     CHECK(agent->model.id == "model-alpha");
@@ -1663,22 +1765,27 @@ TEST_CASE("Context breakdown and /context formatting") {
       "# " + (tmp.path / "AGENTS.md").string() + "\nAlways write tests.",
   };
   ext.skills = {
-      Skill{.name = "active-skill", .description = "Does useful stuff", .path = "/tmp/a/SKILL.md", .disable_model_invocation = false},
-      Skill{.name = "hidden-skill", .description = "Manual only", .path = "/tmp/b/SKILL.md", .disable_model_invocation = true},
+      Skill{.name = "active-skill",
+            .description = "Does useful stuff",
+            .path = "/tmp/a/SKILL.md",
+            .disable_model_invocation = false},
+      Skill{.name = "hidden-skill",
+            .description = "Manual only",
+            .path = "/tmp/b/SKILL.md",
+            .disable_model_invocation = true},
   };
 
   SessionState sess = session_create(cfg.agent_dir, cfg.cwd, std::nullopt, false);
-  sess = session_append_message(std::move(sess), {.role = "user", .content = {{.type = "text", .text = "Hello world"}}, .timestamp = 1});
-  sess = session_append_message(std::move(sess), {.role = "assistant", .content = {{.type = "text", .text = "Hi there, let me check."}}, .timestamp = 2});
-  sess = session_append_message(std::move(sess), {.role = "toolResult", .content = {{.type = "text", .text = "file contents here"}}, .timestamp = 3});
-
-  auto agent = agent_create(
-      cfg,
-      AuthState{},
-      ModelCatalog{},
+  sess = session_append_message(std::move(sess),
+                                {.role = "user", .content = {{.type = "text", .text = "Hello world"}}, .timestamp = 1});
+  sess = session_append_message(
       std::move(sess),
-      McpState{},
-      std::move(ext));
+      {.role = "assistant", .content = {{.type = "text", .text = "Hi there, let me check."}}, .timestamp = 2});
+  sess = session_append_message(
+      std::move(sess),
+      {.role = "toolResult", .content = {{.type = "text", .text = "file contents here"}}, .timestamp = 3});
+
+  auto agent = agent_create(cfg, AuthState{}, ModelCatalog{}, std::move(sess), McpState{}, std::move(ext));
   agent->model.provider = "anthropic";
   agent->model.id = "claude-sonnet-4-5";
   agent->model.context_window = 200000;
@@ -1701,7 +1808,8 @@ TEST_CASE("Context breakdown and /context formatting") {
   CHECK(b.assistant_messages == 1);
   CHECK(b.tool_result_messages == 1);
   CHECK(b.messages_tokens > 0);
-  CHECK(b.total_tokens() == b.system_prompt_tokens + b.context_files_tokens + b.skills_tokens + b.tools_tokens + b.messages_tokens);
+  CHECK(b.total_tokens() ==
+        b.system_prompt_tokens + b.context_files_tokens + b.skills_tokens + b.tools_tokens + b.messages_tokens);
 
   const std::string report = format_context_breakdown(b, cfg.cwd);
   CHECK(report.find("Context Usage") != std::string::npos);
@@ -1814,14 +1922,10 @@ TEST_CASE("Real-time LLM context usage updates during streaming") {
 
   AuthState auth = auth_set_runtime_key(AuthState{}, "testprov", "test-key");
 
-  auto agent = agent_create(
-      cfg,
-      auth,
-      ModelCatalog{},
-      session_create(cfg.agent_dir, cfg.cwd, std::nullopt, false),
-      McpState{},
-      ExtState{});
-  agent->model = Model{.id = "test-model", .name = "Test", .api = custom_api, .provider = "testprov", .context_window = 10000};
+  auto agent = agent_create(cfg, auth, ModelCatalog{}, session_create(cfg.agent_dir, cfg.cwd, std::nullopt, false),
+                            McpState{}, ExtState{});
+  agent->model =
+      Model{.id = "test-model", .name = "Test", .api = custom_api, .provider = "testprov", .context_window = 10000};
 
   int usage_events = 0;
   agent_add_listener(*agent, [&](const nlohmann::json& ev) {
@@ -1866,8 +1970,7 @@ TEST_CASE("OpenAI SSE usage emits on_usage callback") {
     ++calls;
   };
   process_openai_completions_sse_data(
-      R"({"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":30,"total_tokens":150}})",
-      st, cb);
+      R"({"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":30,"total_tokens":150}})", st, cb);
   CHECK(calls == 1);
   CHECK(captured.input == 120);
   CHECK(captured.output == 30);
@@ -1919,18 +2022,20 @@ TEST_CASE("ask_question tool and TUI panel rendering") {
     return {
         {"cancelled", false},
         {"answers", nlohmann::json::array({
-            {{"question", "Framework?"}, {"answer", "FTXUI"}},
-            {{"question", "Features?"}, {"answers", nlohmann::json::array({"Diff", "History"})}},
-        })},
+                        {{"question", "Framework?"}, {"answer", "FTXUI"}},
+                        {{"question", "Features?"}, {"answers", nlohmann::json::array({"Diff", "History"})}},
+                    })},
     };
   };
 
-  const ToolResult ok = tool_ask_question({
-      {"questions", nlohmann::json::array({
-          {{"question", "Framework?"}, {"options", nlohmann::json::array({"FTXUI", "ncurses"})}},
-          {{"question", "Features?"}, {"options", nlohmann::json::array({"Diff", "History"})}, {"is_multi_select", true}},
-      })}
-  }, ui_ctx);
+  const ToolResult ok = tool_ask_question(
+      {{"questions", nlohmann::json::array({
+                         {{"question", "Framework?"}, {"options", nlohmann::json::array({"FTXUI", "ncurses"})}},
+                         {{"question", "Features?"},
+                          {"options", nlohmann::json::array({"Diff", "History"})},
+                          {"is_multi_select", true}},
+                     })}},
+      ui_ctx);
   CHECK_FALSE(ok.is_error);
   REQUIRE(!ok.content.empty());
   CHECK(ok.content[0].text.find("Q: Framework?") != std::string::npos);
@@ -1952,8 +2057,8 @@ TEST_CASE("ask_question tool and TUI panel rendering") {
   av.multi_select = true;
   av.index = 0;
   av.total = 2;
-  const std::string rendered = render_element_to_string(
-      render_ask_question_panel(av, ftxui::text("custom"), theme_builtin_dark()), 80, 14);
+  const std::string rendered =
+      render_element_to_string(render_ask_question_panel(av, ftxui::text("custom"), theme_builtin_dark()), 80, 14);
   CHECK(rendered.find("Question 1/2") != std::string::npos);
   CHECK(rendered.find("Pick options") != std::string::npos);
   CHECK(rendered.find("[x] Alpha") != std::string::npos);
@@ -2048,13 +2153,10 @@ for raw in sys.stdin:
   cfg.acp_command = "python3";
   cfg.acp_args = {script_path.string()};
 
-  auto agent = agent_create(
-      std::move(cfg),
-      auth_load(tmp.path),
-      models_load(tmp.path),
-      session_create(tmp.path, tmp.path.string(), std::nullopt, false),
-      mcp_load(tmp.path, tmp.path.string(), false),
-      ext_load(tmp.path, tmp.path.string(), {.trust_project = false}));
+  auto agent = agent_create(std::move(cfg), auth_load(tmp.path), models_load(tmp.path),
+                            session_create(tmp.path, tmp.path.string(), std::nullopt, false),
+                            mcp_load(tmp.path, tmp.path.string(), false),
+                            ext_load(tmp.path, tmp.path.string(), {.trust_project = false}));
   REQUIRE(agent != nullptr);
 
   bool asked = false;
@@ -2211,13 +2313,10 @@ for raw in sys.stdin:
   cfg.acp_command = "python3";
   cfg.acp_args = {script_path.string()};
 
-  auto agent = agent_create(
-      std::move(cfg),
-      auth_load(tmp.path),
-      models_load(tmp.path),
-      session_create(tmp.path, tmp.path.string(), std::nullopt, false),
-      mcp_load(tmp.path, tmp.path.string(), false),
-      ext_load(tmp.path, tmp.path.string(), {.trust_project = false}));
+  auto agent = agent_create(std::move(cfg), auth_load(tmp.path), models_load(tmp.path),
+                            session_create(tmp.path, tmp.path.string(), std::nullopt, false),
+                            mcp_load(tmp.path, tmp.path.string(), false),
+                            ext_load(tmp.path, tmp.path.string(), {.trust_project = false}));
   REQUIRE(agent != nullptr);
   CHECK(agent->acp.is_claude_acp);
   CHECK(agent->acp.supports_std_system_prompt);
@@ -2355,13 +2454,10 @@ for raw in sys.stdin:
   cfg.acp_command = "python3";
   cfg.acp_args = {script_path.string()};
 
-  auto agent = agent_create(
-      std::move(cfg),
-      auth_load(tmp.path),
-      models_load(tmp.path),
-      session_create(tmp.path, tmp.path.string(), std::nullopt, false),
-      mcp_load(tmp.path, tmp.path.string(), false),
-      ext_load(tmp.path, tmp.path.string(), {.trust_project = false}));
+  auto agent = agent_create(std::move(cfg), auth_load(tmp.path), models_load(tmp.path),
+                            session_create(tmp.path, tmp.path.string(), std::nullopt, false),
+                            mcp_load(tmp.path, tmp.path.string(), false),
+                            ext_load(tmp.path, tmp.path.string(), {.trust_project = false}));
   REQUIRE(agent != nullptr);
   CHECK(agent->acp.is_codex_acp);
   CHECK_FALSE(agent->acp.is_claude_acp);
@@ -2452,13 +2548,10 @@ for line in sys.stdin:
     cfg.auto_compaction = true;
     cfg.acp_command = "python3";
     cfg.acp_args = {script_path.string(), log_path.string()};
-    auto agent = agent_create(
-        std::move(cfg),
-        auth_load(tmp.path / "agent"),
-        models_load(tmp.path / "agent"),
-        session_create(tmp.path / "agent", tmp.path.string(), std::nullopt, false),
-        mcp_load(tmp.path / "agent", tmp.path.string(), false),
-        ext_load(tmp.path / "agent", tmp.path.string(), {.trust_project = false}));
+    auto agent = agent_create(std::move(cfg), auth_load(tmp.path / "agent"), models_load(tmp.path / "agent"),
+                              session_create(tmp.path / "agent", tmp.path.string(), std::nullopt, false),
+                              mcp_load(tmp.path / "agent", tmp.path.string(), false),
+                              ext_load(tmp.path / "agent", tmp.path.string(), {.trust_project = false}));
     agent->model.context_window = 20000;
     return agent;
   };
@@ -2524,7 +2617,8 @@ for line in sys.stdin:
     }
     REQUIRE(prompts.size() == 2);
     CHECK(prompts[0].value("sessionId", "") != prompts[1].value("sessionId", ""));
-    CHECK(prompts[0].value("text", "").find("Summarize the following coding session conversation") != std::string::npos);
+    CHECK(prompts[0].value("text", "").find("Summarize the following coding session conversation") !=
+          std::string::npos);
     const std::string followup_text = prompts[1].value("text", "");
     CHECK(followup_text.find("<epsilon_conversation_context>") != std::string::npos);
     CHECK(followup_text.find("[Summary]: ## Goal\nCompacted ACP goal") != std::string::npos);
@@ -2610,7 +2704,8 @@ TEST_CASE("Subagents: discovery, async delegation, truncation, artifacts, and se
   });
 
   ModelCatalog cat = models_load(agent_dir);
-  Model m{"sub-test", "Sub Test", custom_api, "testprov", "https://example.invalid", false, {"text"}, 100000, 4096, {}, {}};
+  Model m{"sub-test", "Sub Test", custom_api, "testprov", "https://example.invalid", false, {"text"},
+          100000,     4096,       {},         {}};
   cat.models.push_back(m);
   AuthState auth = auth_load(agent_dir);
   auth = auth_set_api_key(std::move(auth), "testprov", "dummy-key");
@@ -2626,13 +2721,9 @@ TEST_CASE("Subagents: discovery, async delegation, truncation, artifacts, and se
   cfg.cwd = proj_dir.string();
   cfg.project_trusted = true;
 
-  auto parent = agent_create(
-      std::move(cfg),
-      std::move(auth),
-      std::move(cat),
-      std::move(parent_sess),
-      mcp_load(agent_dir, proj_dir.string(), false),
-      ext_load(agent_dir, proj_dir.string(), {.trust_project = true}));
+  auto parent = agent_create(std::move(cfg), std::move(auth), std::move(cat), std::move(parent_sess),
+                             mcp_load(agent_dir, proj_dir.string(), false),
+                             ext_load(agent_dir, proj_dir.string(), {.trust_project = true}));
   REQUIRE(agent_set_model(*parent, m));
 
   const auto tools = agent_active_tools(*parent);
@@ -2654,12 +2745,15 @@ TEST_CASE("Subagents: discovery, async delegation, truncation, artifacts, and se
   tctx.cwd = proj_dir.string();
 
   // 1. Async launch with maxOutput truncation + artifacts.
-  const ToolResult launched = find_tool("subagent")->execute({
-      {"agent", "scout"},
-      {"task", "inspect code"},
-      {"async", true},
-      {"options", {{"maxOutput", {{"lines", 5}}}, {"artifacts", true}}},
-  }, tctx);
+  const ToolResult launched = find_tool("subagent")
+                                  ->execute(
+                                      {
+                                          {"agent", "scout"},
+                                          {"task", "inspect code"},
+                                          {"async", true},
+                                          {"options", {{"maxOutput", {{"lines", 5}}}, {"artifacts", true}}},
+                                      },
+                                      tctx);
   CHECK_FALSE(launched.is_error);
   CHECK(launched.content[0].text.find("Started background subagent") != std::string::npos);
 
@@ -2684,25 +2778,31 @@ TEST_CASE("Subagents: discovery, async delegation, truncation, artifacts, and se
   CHECK(std::filesystem::exists(std::filesystem::path(runs_after[0].artifact_dir) / "meta.json"));
 
   // 2. Forked context + parallel tasks in foreground.
-  const ToolResult parallel = find_tool("subagent")->execute({
-      {"tasks", nlohmann::json::array({
-          {{"agent", "oracle"}, {"task", "check plan"}},
-          {{"agent", "reviewer"}, {"task", "check tests"}},
-      })},
-      {"context", "fork"},
-      {"async", false},
-  }, tctx);
+  const ToolResult parallel = find_tool("subagent")
+                                  ->execute(
+                                      {
+                                          {"tasks", nlohmann::json::array({
+                                                        {{"agent", "oracle"}, {"task", "check plan"}},
+                                                        {{"agent", "reviewer"}, {"task", "check tests"}},
+                                                    })},
+                                          {"context", "fork"},
+                                          {"async", false},
+                                      },
+                                      tctx);
   CHECK_FALSE(parallel.is_error);
   CHECK(parallel.content[0].text.find("saw_fork=prior_parent_context") != std::string::npos);
   CHECK(parallel.content[0].text.find("check plan") != std::string::npos);
   CHECK(parallel.content[0].text.find("check tests") != std::string::npos);
 
   // 3. Resume existing run synchronously.
-  const ToolResult resumed = find_tool("subagent_resume")->execute({
-      {"id", run_id},
-      {"message", "follow up"},
-      {"async", false},
-  }, tctx);
+  const ToolResult resumed = find_tool("subagent_resume")
+                                 ->execute(
+                                     {
+                                         {"id", run_id},
+                                         {"message", "follow up"},
+                                         {"async", false},
+                                     },
+                                     tctx);
   CHECK_FALSE(resumed.is_error);
   CHECK(resumed.content[0].text.find("line 30: follow up") != std::string::npos);
 
@@ -2921,8 +3021,8 @@ TEST_CASE("session_list: distinguishes empty sessions from sessions with chat me
   const auto listed = session_list(chat_sess, false);
   REQUIRE(listed.size() == 2);
 
-  size_t empty_count = 0;
-  size_t chat_count = 0;
+  std::size_t empty_count = 0;
+  std::size_t chat_count = 0;
   for (const auto& s : listed) {
     if (s.id == empty_sess.header.id) {
       CHECK(s.message_count == 0);
@@ -3023,8 +3123,9 @@ TEST_CASE("Skill invocation transcript parsing and rendering") {
   SessionState sess = session_create(tmp_dir / "agent", tmp_dir.string(), std::nullopt, true);
   AgentMessage m1;
   m1.role = "user";
-  m1.content.push_back({.type = "text",
-                        .text = "<skill name=\"cpp\" location=\"/tmp/SKILL.md\">\nReferences here.\n</skill>\n\nfix bug"});
+  m1.content.push_back(
+      {.type = "text",
+       .text = "<skill name=\"cpp\" location=\"/tmp/SKILL.md\">\nReferences here.\n</skill>\n\nfix bug"});
   sess = session_append_message(sess, m1);
   AgentMessage m2;
   m2.role = "user";
@@ -3121,5 +3222,3 @@ TEST_CASE("Session tree row building and rendering") {
   CHECK(out.find("(2/3)") != std::string::npos);
   std::filesystem::remove_all(tmp_dir);
 }
-
-

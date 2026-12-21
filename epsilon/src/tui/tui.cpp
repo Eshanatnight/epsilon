@@ -9,17 +9,26 @@
 #include <sys/wait.h>
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <fstream>
+#include <functional>
+#include <iterator>
+#include <limits>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <string_view>
+#include <system_error>
 #include <thread>
+#include <unordered_map>
 
 #if !defined(_WIN32)
 #include <termios.h>
@@ -80,7 +89,7 @@ static std::optional<ContentBlock> try_load_image_file(const std::string& raw_pa
 }
 
 static std::vector<std::string> collect_workspace_files(const std::string& cwd, const std::string& query,
-                                                        size_t max_items = 14) {
+                                                        std::size_t max_items = 14) {
   return find_workspace_files(cwd, query, max_items);
 }
 
@@ -92,6 +101,10 @@ static std::string format_read_range_from_args(const nlohmann::json& args) {
   const std::int64_t start = has_off ? args["offset"].get<std::int64_t>() : 1;
   if (!has_lim) return ":" + std::to_string(start);
   const std::int64_t count = args["limit"].get<std::int64_t>();
+  if (count > 0 && start > std::numeric_limits<std::int64_t>::max() - (count - 1))
+    return ":" + std::to_string(start) + "-";
+  if (count < 0 && start < std::numeric_limits<std::int64_t>::min() - (count + 1))
+    return ":" + std::to_string(start) + "-";
   const std::int64_t end = start + count - 1;
   return ":" + std::to_string(start) + "-" + std::to_string(end);
 }
@@ -698,7 +711,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
   };
 
   auto handle_slash_command = [&](const std::string& input) -> bool {
-    const size_t sp = input.find_first_of(" \t");
+    const std::size_t sp = input.find_first_of(" \t");
     const std::string cmd = (sp == std::string::npos) ? input : input.substr(0, sp);
     const std::string arg = (sp == std::string::npos) ? "" : trim_str(input.substr(sp + 1));
 
@@ -792,7 +805,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
             },
             false);
       } else {
-        const size_t sp2 = arg.find(' ');
+        const std::size_t sp2 = arg.find(' ');
         const std::string prov = (sp2 == std::string::npos) ? arg : arg.substr(0, sp2);
         const std::string key = (sp2 == std::string::npos) ? "" : trim_str(arg.substr(sp2 + 1));
         if (prov.empty() || key.empty()) add_system_msg("Usage: /login <provider> <api_key>");
@@ -948,7 +961,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         std::vector<PickerItem> items;
         int cur_idx = 0;
         const auto levels = available_thinking_levels(agent.model);
-        for (size_t i = 0; i < levels.size(); ++i) {
+        for (std::size_t i = 0; i < levels.size(); ++i) {
           const bool is_cur = (levels[i] == agent.thinking_level);
           if (is_cur) cur_idx = static_cast<int>(i);
           const std::string s(thinking_to_string(levels[i]));
@@ -1157,7 +1170,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     if (cmd == "/tree") {
       if (arg.starts_with("label ")) {
         const std::string rest = trim_str(arg.substr(6));
-        const size_t sp2 = rest.find(' ');
+        const std::size_t sp2 = rest.find(' ');
         if (sp2 != std::string::npos) {
           const std::string tid = rest.substr(0, sp2);
           const std::string lbl = trim_str(rest.substr(sp2 + 1));
@@ -1206,7 +1219,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       std::ostringstream oss;
       for (const auto& [act, keys] : agent.ext.keybindings) {
         oss << act << ": ";
-        for (size_t i = 0; i < keys.size(); ++i) {
+        for (std::size_t i = 0; i < keys.size(); ++i) {
           if (i > 0) oss << ", ";
           oss << keys[i];
         }
@@ -1236,7 +1249,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       } else {
         std::vector<PickerItem> items;
         int cur_idx = 0;
-        for (size_t i = 0; i < agent.ext.themes.size(); ++i) {
+        for (std::size_t i = 0; i < agent.ext.themes.size(); ++i) {
           const auto& t = agent.ext.themes[i];
           const bool cur = (t.name == agent.ext.active_theme.name);
           if (cur) cur_idx = static_cast<int>(i);
@@ -1292,7 +1305,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       trust_options = get_project_trust_options(agent.config.cwd, false);
       trust_selected = 0;
       for (int i = 0; i < static_cast<int>(trust_options.size()); ++i) {
-        const auto& opt = trust_options[static_cast<size_t>(i)];
+        const auto& opt = trust_options[static_cast<std::size_t>(i)];
         if (opt.saved_path.has_value() && trust_saved_decision.has_value() &&
             trust_saved_decision->decision == opt.trusted && trust_saved_decision->path == *opt.saved_path) {
           trust_selected = i;
@@ -1545,9 +1558,9 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     const int editor_lines = 1 + static_cast<int>(std::count(editor_text.begin(), editor_text.end(), '\n'));
     const int hidden_editor_lines = std::max(0, editor_lines - 6);
     auto pending_el = render_pending_messages(steering_msgs, follow_up_msgs, theme);
-    const std::string_view active_toast =
-        (!toast_notice.empty() && std::chrono::steady_clock::now() < toast_until) ? std::string_view(toast_notice)
-                                                                                   : std::string_view{};
+    const std::string_view active_toast = (!toast_notice.empty() && std::chrono::steady_clock::now() < toast_until)
+                                              ? std::string_view(toast_notice)
+                                              : std::string_view{};
     auto editor_box = render_editor_box(editor_input->Render(), theme, agent.thinking_level, is_bash_mode,
                                         agent.streaming.load() || agent.compacting.load(), spinner_frame.load(),
                                         status_notice, hidden_editor_lines, active_toast);
@@ -1561,9 +1574,8 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     return ftxui::vbox({transcript_view, pending_el, editor_box, footer});
   });
 
-  auto selectable_renderer = ftxui::Renderer(renderer, [&] {
-    return with_text_selection(renderer->Render(), selection, &scrollbar_box, &captured_cells);
-  });
+  auto selectable_renderer = ftxui::Renderer(
+      renderer, [&] { return with_text_selection(renderer->Render(), selection, &scrollbar_box, &captured_cells); });
 
   auto app = ftxui::CatchEvent(selectable_renderer, [&](ftxui::Event ev) {
     if (ev == ftxui::Event::Custom) return true;
@@ -1603,6 +1615,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       selection.active = false;
     }
 
+    std::lock_guard<std::mutex> ask_lock(ui_mutex);
     if (ask_active && ask_current < ask_questions.size()) {
       auto& q = ask_questions[ask_current];
       if (ev == ftxui::Event::Escape) {
@@ -1628,7 +1641,8 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           q.cursor = std::min(total_rows - 1, q.cursor + 1);
           return true;
         }
-        if (q.multi_select && ev == ftxui::Event::Character(' ') && q.cursor < static_cast<int>(q.options.size())) {
+        if (q.multi_select && ev == ftxui::Event::Character(' ') && q.cursor >= 0 &&
+            q.cursor < static_cast<int>(q.options.size())) {
           q.checked[static_cast<std::size_t>(q.cursor)] = !q.checked[static_cast<std::size_t>(q.cursor)];
           return true;
         }
@@ -1726,7 +1740,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       }
       if (ev == ftxui::Event::Return) {
         if (trust_selected >= 0 && trust_selected < static_cast<int>(trust_options.size())) {
-          const auto& sel = trust_options[static_cast<size_t>(trust_selected)];
+          const auto& sel = trust_options[static_cast<std::size_t>(trust_selected)];
           ProjectTrustStore store(agent.config.agent_dir);
           store.set_many(sel.updates);
           add_system_msg(std::string("Saved trust decision: ") + (sel.trusted ? "trusted" : "untrusted") +
@@ -1848,11 +1862,26 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         tree_filter_idx = idx;
         rebuild_tree_rows(true);
       };
-      if (tkey == "ctrl+d") { set_tree_filter(0); return true; }
-      if (tkey == "ctrl+t") { set_tree_filter(1); return true; }
-      if (tkey == "ctrl+u") { set_tree_filter(2); return true; }
-      if (tkey == "ctrl+l") { set_tree_filter(3); return true; }
-      if (tkey == "ctrl+a") { set_tree_filter(4); return true; }
+      if (tkey == "ctrl+d") {
+        set_tree_filter(0);
+        return true;
+      }
+      if (tkey == "ctrl+t") {
+        set_tree_filter(1);
+        return true;
+      }
+      if (tkey == "ctrl+u") {
+        set_tree_filter(2);
+        return true;
+      }
+      if (tkey == "ctrl+l") {
+        set_tree_filter(3);
+        return true;
+      }
+      if (tkey == "ctrl+a") {
+        set_tree_filter(4);
+        return true;
+      }
       if (tkey == "ctrl+o" || ev == ftxui::Event::Tab) {
         set_tree_filter((tree_filter_idx + 1) % 5);
         return true;
@@ -1899,7 +1928,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       if (ev == ftxui::Event::Return) {
         if (!picker_filtered_items.empty()) {
           const int idx = std::clamp(picker_selected, 0, static_cast<int>(picker_filtered_items.size()) - 1);
-          const std::string chosen = picker_filtered_items[static_cast<size_t>(idx)].value;
+          const std::string chosen = picker_filtered_items[static_cast<std::size_t>(idx)].value;
           auto fn = picker_on_select;
           if (!picker_keep_open) picker_active = false;
           if (fn) fn(chosen);
@@ -2053,8 +2082,8 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         pool = agent.models.models;
       }
       if (!pool.empty()) {
-        size_t idx = 0;
-        for (size_t i = 0; i < pool.size(); ++i) {
+        std::size_t idx = 0;
+        for (std::size_t i = 0; i < pool.size(); ++i) {
           if (pool[i].provider == agent.model.provider && pool[i].id == agent.model.id) {
             idx = reverse ? ((i == 0) ? (pool.size() - 1) : (i - 1)) : ((i + 1) % pool.size());
             break;
@@ -2110,7 +2139,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           attached_images.push_back(*img);
           std::error_code ec;
           std::filesystem::remove(clip_png, ec);
-          screen.WithRestoredIO([&]() { emit_inline_image_to_tty(img->data); })();
+          screen.WithRestoredIO([data = img->data]() { emit_inline_image_to_tty(data); })();
           add_system_msg("Pasted image from clipboard.");
           return true;
         }
@@ -2168,7 +2197,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     if (ev == ftxui::Event::Tab) {
       if (!ac_dismissed && !ac_mode.empty() && !ac_items.empty()) {
         const int idx = std::clamp(ac_selected, 0, static_cast<int>(ac_items.size()) - 1);
-        const std::string chosen = ac_items[static_cast<size_t>(idx)].value;
+        const std::string chosen = ac_items[static_cast<std::size_t>(idx)].value;
         if (ac_mode == "file") {
           editor_text = editor_text.substr(0, ac_token_start + 1) + chosen + " ";
         } else {
@@ -2204,7 +2233,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     if (ev == ftxui::Event::Return) {
       if (!ac_dismissed && !ac_items.empty()) {
         const int idx = std::clamp(ac_selected, 0, static_cast<int>(ac_items.size()) - 1);
-        const std::string chosen = ac_items[static_cast<size_t>(idx)].value;
+        const std::string chosen = ac_items[static_cast<std::size_t>(idx)].value;
         if (ac_mode == "file") {
           editor_text = editor_text.substr(0, ac_token_start + 1) + chosen + " ";
           editor_cursor = static_cast<int>(editor_text.size());
@@ -2317,7 +2346,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       } else if (history_idx > 0) {
         --history_idx;
       }
-      editor_text = input_history[static_cast<size_t>(history_idx)];
+      editor_text = input_history[static_cast<std::size_t>(history_idx)];
       editor_cursor = static_cast<int>(editor_text.size());
       dismiss_autocomplete_for_history();
       return true;
@@ -2325,7 +2354,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     if (ev == ftxui::Event::ArrowDown && on_last_line && history_idx >= 0) {
       if (history_idx + 1 < static_cast<int>(input_history.size())) {
         ++history_idx;
-        editor_text = input_history[static_cast<size_t>(history_idx)];
+        editor_text = input_history[static_cast<std::size_t>(history_idx)];
       } else {
         history_idx = -1;
         editor_text = history_draft;
@@ -2391,7 +2420,7 @@ bool run_project_trust_prompt(const std::string& cwd, ProjectTrustStore& store, 
     }
     if (ev == ftxui::Event::Return) {
       if (selected >= 0 && selected < static_cast<int>(options.size())) {
-        const auto& opt = options[static_cast<size_t>(selected)];
+        const auto& opt = options[static_cast<std::size_t>(selected)];
         if (!opt.updates.empty()) store.set_many(opt.updates);
         trusted = opt.trusted;
       }

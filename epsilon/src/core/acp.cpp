@@ -7,6 +7,7 @@
 #include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <csignal>
@@ -19,11 +20,11 @@
 static bool acp_send_json(const AcpState& st, const nlohmann::json& j) {
   if (st.write_fd < 0) return false;
   const std::string line = j.dump() + "\n";
-  size_t off = 0;
+  std::size_t off = 0;
   while (off < line.size()) {
     const ssize_t n = ::write(st.write_fd, line.data() + off, line.size() - off);
     if (n <= 0) return false;
-    off += static_cast<size_t>(n);
+    off += static_cast<std::size_t>(n);
   }
   return true;
 }
@@ -102,7 +103,7 @@ static std::optional<nlohmann::json> acp_call_sync(
       acp_send_json(st, {{"jsonrpc", "2.0"}, {"method", "session/cancel"}, {"params", {{"sessionId", st.session_id}}}});
     }
 
-    size_t nl = st.read_buf.find('\n');
+    std::size_t nl = st.read_buf.find('\n');
     while (nl != std::string::npos) {
       std::string line = st.read_buf.substr(0, nl);
       st.read_buf.erase(0, nl + 1);
@@ -131,7 +132,7 @@ static std::optional<nlohmann::json> acp_call_sync(
     struct pollfd pfd{st.read_fd, POLLIN, 0};
     if (::poll(&pfd, 1, 50) > 0) {
       const ssize_t n = ::read(st.read_fd, buf, sizeof(buf));
-      if (n > 0) st.read_buf.append(buf, static_cast<size_t>(n));
+      if (n > 0) st.read_buf.append(buf, static_cast<std::size_t>(n));
       else if (n == 0) {
         st.last_error = "ACP process closed stdout";
         return std::nullopt;
@@ -275,7 +276,7 @@ struct AcpMcpBridge {
       const std::string expected = "Bearer " + token;
       if (auth.size() != expected.size()) return false;
       unsigned char diff = 0;
-      for (size_t i = 0; i < auth.size(); ++i) {
+      for (std::size_t i = 0; i < auth.size(); ++i) {
         diff |= static_cast<unsigned char>(auth[i] ^ expected[i]);
       }
       return diff == 0;
@@ -1008,7 +1009,7 @@ static std::string build_epsilon_tools_system_prompt_append(const std::vector<To
                                                             bool is_claude_acp, bool is_codex_acp) {
   if (tools.empty()) return "";
   std::string names;
-  for (size_t i = 0; i < tools.size(); ++i) {
+  for (std::size_t i = 0; i < tools.size(); ++i) {
     if (i > 0) names += ", ";
     names += tools[i].name;
   }
@@ -1071,14 +1072,14 @@ static bool is_internal_epsilon_mcp_tool_call(const nlohmann::json& upd, const s
   return false;
 }
 
-static std::string build_prior_context_handoff(const std::vector<AgentMessage>& messages, size_t last_user_idx) {
+static std::string build_prior_context_handoff(const std::vector<AgentMessage>& messages, std::size_t last_user_idx) {
   std::vector<std::string> lines;
-  size_t budget = 16000;
-  for (size_t idx = last_user_idx; idx > 0; --idx) {
+  std::size_t budget = 16000;
+  for (std::size_t idx = last_user_idx; idx > 0; --idx) {
     const auto& m = messages[idx - 1];
     std::string text;
     const char* prefix = nullptr;
-    size_t max_entry_chars = 1500;
+    std::size_t max_entry_chars = 1500;
     if (m.role == "compactionSummary" || m.role == "branchSummary") {
       text = m.summary;
       prefix = "[Summary]: ";
@@ -1105,7 +1106,7 @@ static std::string build_prior_context_handoff(const std::vector<AgentMessage>& 
   std::reverse(lines.begin(), lines.end());
   std::string out =
       "<epsilon_conversation_context>\nThe following prior conversation turns occurred in Epsilon before this Antigravity ACP session started:\n\n";
-  for (size_t i = 0; i < lines.size(); ++i) {
+  for (std::size_t i = 0; i < lines.size(); ++i) {
     if (i > 0) out += "\n\n";
     out += lines[i];
   }
@@ -1136,14 +1137,14 @@ AgentMessage stream_acp_completion(AcpState& st, const CompletionRequest& req, c
 
   acp_prepare_tools(st, req.tools);
 
-  size_t user_turn_count = 0;
+  std::size_t user_turn_count = 0;
   for (const auto& m : req.messages) {
     if (m.role == "user") ++user_turn_count;
   }
 
   // Collect trailing toolResult messages for Case 1 (resuming an active ACP turn).
   std::vector<const AgentMessage*> trailing_tool_results;
-  for (size_t i = req.messages.size(); i > 0; --i) {
+  for (std::size_t i = req.messages.size(); i > 0; --i) {
     const auto& m = req.messages[i - 1];
     if (m.role == "toolResult") trailing_tool_results.push_back(&m);
     else break;
@@ -1176,8 +1177,8 @@ AgentMessage stream_acp_completion(AcpState& st, const CompletionRequest& req, c
       acp_set_model(st, req.model.id);
     }
 
-    size_t last_user_idx = req.messages.size();
-    for (size_t i = req.messages.size(); i > 0; --i) {
+    std::size_t last_user_idx = req.messages.size();
+    for (std::size_t i = req.messages.size(); i > 0; --i) {
       if (req.messages[i - 1].role == "user") {
         last_user_idx = i - 1;
         break;

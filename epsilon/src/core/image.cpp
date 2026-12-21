@@ -11,24 +11,24 @@
 
 namespace {
 
-std::uint16_t u16_be(const std::string& b, size_t off) {
+std::uint16_t u16_be(const std::string& b, std::size_t off) {
   return (static_cast<std::uint16_t>(static_cast<unsigned char>(b[off])) << 8) |
          static_cast<std::uint16_t>(static_cast<unsigned char>(b[off + 1]));
 }
 
-std::uint16_t u16_le(const std::string& b, size_t off) {
+std::uint16_t u16_le(const std::string& b, std::size_t off) {
   return static_cast<std::uint16_t>(static_cast<unsigned char>(b[off])) |
          (static_cast<std::uint16_t>(static_cast<unsigned char>(b[off + 1])) << 8);
 }
 
-std::uint32_t u32_be(const std::string& b, size_t off) {
+std::uint32_t u32_be(const std::string& b, std::size_t off) {
   return (static_cast<std::uint32_t>(static_cast<unsigned char>(b[off])) << 24) |
          (static_cast<std::uint32_t>(static_cast<unsigned char>(b[off + 1])) << 16) |
          (static_cast<std::uint32_t>(static_cast<unsigned char>(b[off + 2])) << 8) |
          static_cast<std::uint32_t>(static_cast<unsigned char>(b[off + 3]));
 }
 
-std::uint32_t u32_le(const std::string& b, size_t off) {
+std::uint32_t u32_le(const std::string& b, std::size_t off) {
   return static_cast<std::uint32_t>(static_cast<unsigned char>(b[off])) |
          (static_cast<std::uint32_t>(static_cast<unsigned char>(b[off + 1])) << 8) |
          (static_cast<std::uint32_t>(static_cast<unsigned char>(b[off + 2])) << 16) |
@@ -40,7 +40,7 @@ std::string read_file_bytes(const std::filesystem::path& p) {
   if (!ifs) return "";
   const auto sz = ifs.tellg();
   if (sz <= 0) return "";
-  std::string buf(static_cast<size_t>(sz), '\0');
+  std::string buf(static_cast<std::size_t>(sz), '\0');
   ifs.seekg(0);
   ifs.read(buf.data(), sz);
   return buf;
@@ -61,7 +61,7 @@ ImageDimensions detect_image_dimensions(const std::string& raw, const std::strin
   }
   if (mime_type == "image/jpeg" && raw.size() >= 4 && static_cast<unsigned char>(raw[0]) == 0xFF &&
       static_cast<unsigned char>(raw[1]) == 0xD8) {
-    size_t i = 2;
+    std::size_t i = 2;
     while (i + 9 < raw.size()) {
       if (static_cast<unsigned char>(raw[i]) != 0xFF) {
         ++i;
@@ -75,7 +75,7 @@ ImageDimensions detect_image_dimensions(const std::string& raw, const std::strin
       }
       if (i + 3 >= raw.size()) break;
       const std::uint16_t seg_len = u16_be(raw, i + 2);
-      if (seg_len < 2 || i + 2 + seg_len > raw.size()) break;
+      if (seg_len < 2 || static_cast<std::size_t>(seg_len) > raw.size() - i - 2) break;
       if ((marker >= 0xC0 && marker <= 0xC3) || (marker >= 0xC5 && marker <= 0xC7) ||
           (marker >= 0xC9 && marker <= 0xCB) || (marker >= 0xCD && marker <= 0xCF)) {
         if (i + 8 < raw.size()) {
@@ -155,10 +155,10 @@ TerminalImageProtocol detect_terminal_image_protocol(const std::string& term_pro
 }
 
 std::string format_kitty_image_escape(const std::string& base64_data, int cols, int rows) {
-  constexpr size_t CHUNK = 4096;
+  constexpr std::size_t CHUNK = 4096;
   std::string out;
-  for (size_t off = 0; off < base64_data.size(); off += CHUNK) {
-    const size_t len = std::min(CHUNK, base64_data.size() - off);
+  for (std::size_t off = 0; off < base64_data.size(); off += CHUNK) {
+    const std::size_t len = std::min(CHUNK, base64_data.size() - off);
     const bool more = (off + len) < base64_data.size();
     if (off == 0) {
       out +=

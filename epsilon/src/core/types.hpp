@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -85,7 +87,11 @@ struct Usage {
           {"output", u.output},
           {"cacheRead", u.cache_read},
           {"cacheWrite", u.cache_write},
-          {"totalTokens", u.total_tokens > 0 ? u.total_tokens : (u.input + u.output + u.cache_read + u.cache_write)},
+          {"totalTokens", u.total_tokens > 0
+                              ? u.total_tokens
+                              : static_cast<std::int64_t>(std::min<long double>(
+                                    std::numeric_limits<std::int64_t>::max(),
+                                    static_cast<long double>(u.input) + u.output + u.cache_read + u.cache_write))},
           {"cost", {{"total", u.cost}}}};
 }
 

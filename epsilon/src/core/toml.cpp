@@ -3,6 +3,7 @@
 #include <cctype>
 #include <charconv>
 #include <cstdint>
+#include <cstdlib>
 #include <vector>
 
 namespace {
@@ -32,11 +33,11 @@ bool is_bare_key_char(char c) {
 
 struct TomlParser {
   std::string_view src;
-  size_t pos = 0;
+  std::size_t pos = 0;
   std::string err;
 
   bool eof() const { return pos >= src.size(); }
-  char peek(size_t offset = 0) const { return (pos + offset < src.size()) ? src[pos + offset] : '\0'; }
+  char peek(std::size_t offset = 0) const { return (pos + offset < src.size()) ? src[pos + offset] : '\0'; }
 
   void skip_ws() {
     while (!eof() && (src[pos] == ' ' || src[pos] == '\t')) ++pos;
@@ -72,7 +73,7 @@ struct TomlParser {
   }
 
   bool parse_hex_escape(int digits, uint32_t& out) {
-    if (pos + static_cast<size_t>(digits) > src.size()) {
+    if (pos + static_cast<std::size_t>(digits) > src.size()) {
       err = "Incomplete unicode escape";
       return false;
     }
@@ -233,7 +234,7 @@ struct TomlParser {
     }
     if (peek() == '"') return parse_basic_string(out, false);
     if (peek() == '\'') return parse_literal_string(out, false);
-    const size_t start = pos;
+    const std::size_t start = pos;
     while (!eof() && is_bare_key_char(src[pos])) ++pos;
     if (pos == start) {
       err = "Invalid key";
@@ -292,7 +293,7 @@ struct TomlParser {
     if (peek() == '[') return parse_array(out);
     if (peek() == '{') return parse_inline_table(out);
 
-    const size_t start = pos;
+    const std::size_t start = pos;
     while (!eof()) {
       const char c = src[pos];
       if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '#' || c == ',' || c == ']' || c == '}') break;
@@ -371,7 +372,7 @@ struct TomlParser {
 
   bool set_dotted_key(nlohmann::json& table, const std::vector<std::string>& parts, nlohmann::json val) {
     nlohmann::json* cur = &table;
-    for (size_t i = 0; i + 1 < parts.size(); ++i) {
+    for (std::size_t i = 0; i + 1 < parts.size(); ++i) {
       const std::string& k = parts[i];
       if (!cur->contains(k)) {
         (*cur)[k] = nlohmann::json::object();
@@ -472,7 +473,7 @@ struct TomlParser {
         if (!skip_line_end_or_comment()) return std::nullopt;
         if (is_array_table) {
           nlohmann::json* parent = &root;
-          for (size_t i = 0; i + 1 < parts.size(); ++i) {
+          for (std::size_t i = 0; i + 1 < parts.size(); ++i) {
             if (!parent->contains(parts[i])) (*parent)[parts[i]] = nlohmann::json::object();
             else if (!(*parent)[parts[i]].is_object()) {
               err = "Key conflict";

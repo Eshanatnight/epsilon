@@ -3,9 +3,15 @@
 #include "core/tools.hpp"
 
 #include <atomic>
+#include <cstdlib>
+#include <exception>
+#include <filesystem>
+#include <functional>
 #include <iostream>
 #include <mutex>
+#include <optional>
 #include <thread>
+#include <utility>
 
 int run_print_mode(AgentContext& agent, const std::string& initial_prompt,
                    const std::vector<ContentBlock>& initial_images) {
@@ -260,9 +266,12 @@ int run_rpc_mode(AgentContext& agent) {
       const bool excl = req.value("excludeFromContext", false);
       bash_thread = std::thread([&, id, bcmd, excl]() {
         ToolContext tctx;
-        tctx.cwd = agent.config.cwd;
-        tctx.session_id = agent.session.header.id;
-        tctx.session_file = agent.session.session_file.string();
+        {
+          std::lock_guard<std::mutex> lock(agent.state_mutex);
+          tctx.cwd = agent.config.cwd;
+          tctx.session_id = agent.session.header.id;
+          tctx.session_file = agent.session.session_file.string();
+        }
         tctx.cancel_flag = &bash_cancel;
         tctx.on_stream_output = [&](const std::string& delta) {
           nlohmann::json ev = {{"type", "bash_execution_update"}, {"delta", delta}};

@@ -2,9 +2,12 @@
 #include "core/json_util.hpp"
 
 #include <curl/curl.h>
+#include <chrono>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 namespace {
 
@@ -65,20 +68,24 @@ static void ensure_curl_init() {
   std::call_once(flag, []() { curl_global_init(CURL_GLOBAL_DEFAULT); });
 }
 
-static size_t write_body_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
-  const size_t total = size * nmemb;
+static size_t write_body_cb(char* ptr, size_t size, size_t nmemb, void* userdata) try {
+  const size_t total = size == 0 ? 0 : nmemb <= std::numeric_limits<size_t>::max() / size ? size * nmemb : 0;
   static_cast<std::string*>(userdata)->append(ptr, total);
   return total;
+} catch (...) {
+  return 0;
 }
 
-static size_t header_cb(char* buffer, size_t size, size_t nitems, void* userdata) {
-  const size_t total = size * nitems;
+static size_t header_cb(char* buffer, size_t size, size_t nitems, void* userdata) try {
+  const size_t total = size == 0 ? 0 : nitems <= std::numeric_limits<size_t>::max() / size ? size * nitems : 0;
   auto* hdrs = static_cast<std::map<std::string, std::string>*>(userdata);
   const std::string_view line(buffer, total);
   if (const auto colon = line.find(':'); colon != std::string_view::npos) {
     (*hdrs)[to_lower_str(trim_str(line.substr(0, colon)))] = trim_str(line.substr(colon + 1));
   }
   return total;
+} catch (...) {
+  return 0;
 }
 
 struct SseContext {
@@ -117,23 +124,27 @@ static void sse_dispatch_line(SseContext& ctx, std::string_view line) {
 static size_t sse_write_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
   auto* ctx = static_cast<SseContext*>(userdata);
   if (ctx->cancel_flag && ctx->cancel_flag->load()) return 0;
-  if (ctx->status_code == 0 && ctx->curl) {
-    curl_easy_getinfo(ctx->curl, CURLINFO_RESPONSE_CODE, &ctx->status_code);
+  const size_t total = size == 0 ? 0 : nmemb <= std::numeric_limits<size_t>::max() / size ? size * nmemb : 0;
+  try {
+    if (ctx->status_code == 0 && ctx->curl) {
+      curl_easy_getinfo(ctx->curl, CURLINFO_RESPONSE_CODE, &ctx->status_code);
+    }
+    if (ctx->status_code >= 400) {
+      ctx->error_body.append(ptr, total);
+      return total;
+    }
+    ctx->buffer.append(ptr, total);
+    size_t pos = 0;
+    while (true) {
+      const size_t nl = ctx->buffer.find('\n', pos);
+      if (nl == std::string::npos) break;
+      sse_dispatch_line(*ctx, std::string_view(ctx->buffer).substr(pos, nl - pos));
+      pos = nl + 1;
+    }
+    if (pos > 0) ctx->buffer.erase(0, pos);
+  } catch (...) {
+    return 0;
   }
-  const size_t total = size * nmemb;
-  if (ctx->status_code >= 400) {
-    ctx->error_body.append(ptr, total);
-    return total;
-  }
-  ctx->buffer.append(ptr, total);
-  size_t pos = 0;
-  while (true) {
-    const size_t nl = ctx->buffer.find('\n', pos);
-    if (nl == std::string::npos) break;
-    sse_dispatch_line(*ctx, std::string_view(ctx->buffer).substr(pos, nl - pos));
-    pos = nl + 1;
-  }
-  if (pos > 0) ctx->buffer.erase(0, pos);
   return total;
 }
 
@@ -154,6 +165,7 @@ HttpResponse http_request(const std::string& method, const std::string& url,
   }
 
   curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
+  curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
   apply_curl_proxy(curl.get());
   curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT, timeout_seconds);
   curl_easy_setopt(curl.get(), CURLOPT_FOLLOWLOCATION, 1L);
@@ -200,6 +212,7 @@ long http_stream_sse(const std::string& url, const std::map<std::string, std::st
   ctx.cancel_flag = cancel_flag;
 
   curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
+  curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L);
   apply_curl_proxy(curl.get());
   curl_easy_setopt(curl.get(), CURLOPT_POST, 1L);
   curl_easy_setopt(curl.get(), CURLOPT_POSTFIELDS, body.c_str());
@@ -222,9 +235,15 @@ long http_stream_sse(const std::string& url, const std::map<std::string, std::st
   curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status);
 
   if (code == CURLE_OK && status < 400) {
-    if (!ctx.buffer.empty()) sse_dispatch_line(ctx, ctx.buffer);
-    sse_dispatch_line(ctx, "");
-  } else if (code == CURLE_ABORTED_BY_CALLBACK || (cancel_flag && cancel_flag->load())) {
+    try {
+      if (!ctx.buffer.empty()) sse_dispatch_line(ctx, ctx.buffer);
+      sse_dispatch_line(ctx, "");
+    } catch (...) {
+      error_out = "Response processing failed";
+    }
+  } else if (code == CURLE_ABORTED_BY_CALLBACK) {
+    error_out = (cancel_flag && cancel_flag->load()) ? "Request aborted" : "Response processing failed";
+  } else if (cancel_flag && cancel_flag->load()) {
     error_out = "Request aborted";
   } else if (code != CURLE_OK) {
     error_out = curl_easy_strerror(code);
@@ -261,6 +280,7 @@ long http_stream_ws(const std::string& url, const std::map<std::string, std::str
       return nullptr;
     }
     curl_easy_setopt(h.get(), CURLOPT_URL, ws_url.c_str());
+    curl_easy_setopt(h.get(), CURLOPT_NOSIGNAL, 1L);
     apply_curl_proxy(h.get());
     curl_easy_setopt(h.get(), CURLOPT_CONNECT_ONLY, 2L);
     curl_easy_setopt(h.get(), CURLOPT_TIMEOUT, timeout_seconds);

@@ -5,7 +5,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <format>
+#include <iterator>
+#include <limits>
 #include <sstream>
 #include <thread>
 
@@ -205,7 +208,7 @@ std::pair<std::vector<std::string>, std::vector<std::string>> agent_clear_queue(
   return {st, fu};
 }
 
-size_t agent_pending_count(AgentContext& ctx) {
+std::size_t agent_pending_count(AgentContext& ctx) {
   std::lock_guard<std::mutex> lock(ctx.state_mutex);
   return ctx.steering_queue.size() + ctx.follow_up_queue.size();
 }
@@ -311,9 +314,9 @@ ContextUsageSnapshot agent_context_usage(AgentContext& ctx) {
   const std::int64_t base_tokens = estimate_session_context_tokens(ctx.session);
 
   const auto branch = session_branch_path(ctx.session);
-  std::optional<size_t> latest_compaction_idx;
-  std::optional<size_t> latest_assistant_idx;
-  for (size_t i = 0; i < branch.size(); ++i) {
+  std::optional<std::size_t> latest_compaction_idx;
+  std::optional<std::size_t> latest_assistant_idx;
+  for (std::size_t i = 0; i < branch.size(); ++i) {
     const auto& e = branch[i];
     if (e.type == "compaction") {
       latest_compaction_idx = i;
@@ -557,7 +560,10 @@ static std::vector<AgentMessage> drain_queue(std::deque<QueuedMsg>& q, QueueMode
 
 void agent_abort(AgentContext& ctx) {
   ctx.cancel_flag.store(true);
-  if (ctx.model.api == "acp") acp_cancel_current(ctx.acp);
+  {
+    std::lock_guard<std::mutex> lock(ctx.state_mutex);
+    if (ctx.model.api == "acp") acp_cancel_current(ctx.acp);
+  }
 }
 
 void agent_wait_idle(const AgentContext& ctx) {
@@ -787,7 +793,9 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
     cb.on_usage = [&](const Usage& u) {
       Usage computed = u;
       if (computed.total_tokens == 0) {
-        computed.total_tokens = computed.input + computed.output + computed.cache_read + computed.cache_write;
+        computed.total_tokens = static_cast<std::int64_t>(std::min<long double>(
+            std::numeric_limits<std::int64_t>::max(),
+            static_cast<long double>(computed.input) + computed.output + computed.cache_read + computed.cache_write));
       }
       computed.cost = (static_cast<double>(computed.input) * cur_model.cost.input +
                        static_cast<double>(computed.output) * cur_model.cost.output +
@@ -877,7 +885,8 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
       req.provider_max_retry_delay_ms = ctx.config.settings.retry.provider_max_delay_ms;
       req.cancel_flag = &ctx.cancel_flag;
 
-      for (int attempt = 0; attempt <= (ctx.config.auto_retry ? ctx.config.max_retries : 0); ++attempt) {
+      const int max_attempts = ctx.config.auto_retry ? std::max(0, ctx.config.max_retries) : 0;
+      for (int attempt = 0; attempt <= max_attempts; ++attempt) {
         {
           std::lock_guard<std::mutex> lock(ctx.state_mutex);
           ctx.has_streaming_usage = false;
@@ -886,14 +895,15 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
         }
         assistant_msg = stream_completion(req, cb);
         if (assistant_msg.stop_reason != "error" || ctx.cancel_flag.load() || !ctx.config.auto_retry ||
-            attempt >= ctx.config.max_retries)
+            attempt == std::numeric_limits<int>::max() || attempt >= max_attempts)
           break;
         const int base_ms = std::max(100, ctx.config.settings.retry.base_delay_ms);
         const int max_ms = std::max(base_ms, ctx.config.settings.retry.max_agent_delay_ms);
-        const int delay_ms = std::min(max_ms, base_ms * (1 << std::min(attempt, 10)));
+        const auto delay_ms = static_cast<int>(
+            std::min<std::int64_t>(max_ms, static_cast<std::int64_t>(base_ms) << std::min(attempt, 10)));
         agent_emit_event(ctx, {{"type", "auto_retry_start"},
                                {"attempt", attempt + 1},
-                               {"maxAttempts", ctx.config.max_retries},
+                               {"maxAttempts", max_attempts},
                                {"delayMs", delay_ms},
                                {"errorMessage", assistant_msg.error_message.value_or("Error")}});
         for (int elapsed = 0; elapsed < delay_ms && !ctx.cancel_flag.load(); elapsed += 50) {

@@ -4,8 +4,10 @@
 #include "core/types.hpp"
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct CompletionRequest;

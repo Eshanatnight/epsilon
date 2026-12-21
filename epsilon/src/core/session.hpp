@@ -2,10 +2,13 @@
 
 #include "core/types.hpp"
 
+#include <cstddef>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct SessionHeader {
@@ -59,17 +62,17 @@ struct SessionInfoSummary {
   std::string name;
   std::string timestamp;
   std::string first_message;
-  size_t message_count = 0;
+  std::size_t message_count = 0;
 };
 
 struct SessionStats {
   std::string session_file;
   std::string session_id;
-  size_t user_messages = 0;
-  size_t assistant_messages = 0;
-  size_t tool_calls = 0;
-  size_t tool_results = 0;
-  size_t total_messages = 0;
+  std::size_t user_messages = 0;
+  std::size_t assistant_messages = 0;
+  std::size_t tool_calls = 0;
+  std::size_t tool_results = 0;
+  std::size_t total_messages = 0;
   Usage tokens;
 };
 

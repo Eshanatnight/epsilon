@@ -3,6 +3,7 @@
 #include "core/toml.hpp"
 
 #include <fstream>
+#include <initializer_list>
 #include <sstream>
 
 namespace {
@@ -307,9 +308,9 @@ std::string toml_quote_str(std::string_view s) {
 }
 
 bool raw_toml_mentions_key(std::string_view raw, std::initializer_list<const char*> keys) {
-  size_t pos = 0;
+  std::size_t pos = 0;
   while (pos < raw.size()) {
-    size_t nl = raw.find('\n', pos);
+    std::size_t nl = raw.find('\n', pos);
     if (nl == std::string_view::npos) nl = raw.size();
     std::string_view line = raw.substr(pos, nl - pos);
     pos = nl + 1;
@@ -413,7 +414,7 @@ bool settings_ensure_config_toml(const std::filesystem::path& agent_dir) {
     }
     if (legacy && legacy->default_tools) {
       ofs << "default_tools = [";
-      for (size_t i = 0; i < legacy->default_tools->size(); ++i) {
+      for (std::size_t i = 0; i < legacy->default_tools->size(); ++i) {
         if (i > 0) ofs << ", ";
         ofs << toml_quote_str((*legacy->default_tools)[i]);
       }

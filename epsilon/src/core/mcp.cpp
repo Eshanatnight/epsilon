@@ -9,6 +9,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <fstream>
+#include <limits>
 #include <stdexcept>
 
 static std::string resolve_mcp_env_expr(const std::string& val) {
@@ -57,7 +58,12 @@ static std::optional<std::string> mcp_resolve_auth_token(McpState& state, const 
             ot.access_token = j["access_token"].get<std::string>();
             if (j.contains("refresh_token") && j["refresh_token"].is_string())
               ot.refresh_token = j["refresh_token"].get<std::string>();
-            ot.expires_at = now_ms() + j.value("expires_in", std::int64_t{3600}) * 1000;
+            const auto expires_in = j.value("expires_in", std::int64_t{3600});
+            const auto now = now_ms();
+            ot.expires_at = expires_in > 0 && expires_in <= std::numeric_limits<std::int64_t>::max() / 1000 &&
+                                    now <= std::numeric_limits<std::int64_t>::max() - expires_in * 1000
+                                ? now + expires_in * 1000
+                                : 0;
             mcp_save_auth(state);
           }
         } catch (const nlohmann::json::exception&) {}
@@ -183,9 +189,9 @@ void mcp_save_user_config(const McpState& state) {
 }
 
 static std::pair<std::string, std::string> split_sse_url(const std::string& url) {
-  const size_t scheme_end = url.find("://");
-  const size_t host_start = (scheme_end == std::string::npos) ? 0 : scheme_end + 3;
-  const size_t path_start = url.find('/', host_start);
+  const std::size_t scheme_end = url.find("://");
+  const std::size_t host_start = (scheme_end == std::string::npos) ? 0 : scheme_end + 3;
+  const std::size_t path_start = url.find('/', host_start);
   if (path_start == std::string::npos) return {url, "/sse"};
   return {url.substr(0, path_start), url.substr(path_start)};
 }

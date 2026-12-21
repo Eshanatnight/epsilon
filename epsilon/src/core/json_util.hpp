@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <ctime>
@@ -100,9 +101,9 @@ struct Overloaded : Ts... {
 }
 
 [[nodiscard]] inline std::string trim_str(std::string_view sv) {
-  size_t b = 0;
+  std::size_t b = 0;
   while (b < sv.size() && (sv[b] == ' ' || sv[b] == '\t' || sv[b] == '\r' || sv[b] == '\n')) ++b;
-  size_t e = sv.size();
+  std::size_t e = sv.size();
   while (e > b && (sv[e - 1] == ' ' || sv[e - 1] == '\t' || sv[e - 1] == '\r' || sv[e - 1] == '\n')) --e;
   return std::string(sv.substr(b, e - b));
 }
@@ -114,19 +115,19 @@ struct Overloaded : Ts... {
          std::ranges::to<std::string>();
 }
 
-[[nodiscard]] inline std::string utf8_tail_slice(std::string_view sv, size_t max_bytes) {
+[[nodiscard]] inline std::string utf8_tail_slice(std::string_view sv, std::size_t max_bytes) {
   if (sv.size() <= max_bytes) return std::string(sv);
-  size_t start = sv.size() - max_bytes;
+  std::size_t start = sv.size() - max_bytes;
   while (start < sv.size() && (static_cast<unsigned char>(sv[start]) & 0xC0) == 0x80) ++start;
   return std::string(sv.substr(start));
 }
 
-inline std::string utf8_head_slice_chars(std::string_view sv, size_t max_chars) {
-  size_t i = 0;
-  size_t chars = 0;
+inline std::string utf8_head_slice_chars(std::string_view sv, std::size_t max_chars) {
+  std::size_t i = 0;
+  std::size_t chars = 0;
   while (i < sv.size() && chars < max_chars) {
     unsigned char c = static_cast<unsigned char>(sv[i]);
-    size_t len = 1;
+    std::size_t len = 1;
     if ((c & 0x80) == 0) len = 1;
     else if ((c & 0xE0) == 0xC0) len = 2;
     else if ((c & 0xF0) == 0xE0) len = 3;
@@ -138,11 +139,11 @@ inline std::string utf8_head_slice_chars(std::string_view sv, size_t max_chars) 
   return std::string(sv.substr(0, i));
 }
 
-inline size_t utf8_char_count(std::string_view sv) {
-  size_t chars = 0;
-  for (size_t i = 0; i < sv.size();) {
+inline std::size_t utf8_char_count(std::string_view sv) {
+  std::size_t chars = 0;
+  for (std::size_t i = 0; i < sv.size();) {
     unsigned char c = static_cast<unsigned char>(sv[i]);
-    size_t len = 1;
+    std::size_t len = 1;
     if ((c & 0x80) == 0) len = 1;
     else if ((c & 0xE0) == 0xC0) len = 2;
     else if ((c & 0xF0) == 0xE0) len = 3;

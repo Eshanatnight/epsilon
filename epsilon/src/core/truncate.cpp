@@ -12,9 +12,9 @@ static std::vector<std::string_view> split_lines_sv(std::string_view s) {
     lines.emplace_back("");
     return lines;
   }
-  size_t start = 0;
+  std::size_t start = 0;
   while (start <= s.size()) {
-    size_t pos = s.find('\n', start);
+    std::size_t pos = s.find('\n', start);
     if (pos == std::string_view::npos) {
       lines.push_back(s.substr(start));
       break;
@@ -29,7 +29,7 @@ static std::vector<std::string_view> split_lines_sv(std::string_view s) {
   return lines;
 }
 
-std::string format_size(size_t bytes) {
+std::string format_size(std::size_t bytes) {
   if (bytes < 1024) return std::format("{}B", bytes);
   if (bytes < 1024 * 1024) return std::format("{:.1f}KB", static_cast<double>(bytes) / 1024.0);
   return std::format("{:.1f}MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
@@ -59,14 +59,14 @@ TruncationResult truncate_head(std::string_view content, TruncateOptions opts) {
   }
 
   std::string out;
-  size_t out_lines = 0;
-  for (size_t i = 0; i < lines.size(); ++i) {
+  std::size_t out_lines = 0;
+  for (std::size_t i = 0; i < lines.size(); ++i) {
     if (out_lines >= opts.max_lines) {
       res.truncated = true;
       res.truncated_by = "lines";
       break;
     }
-    size_t add_bytes = lines[i].size() + (i > 0 ? 1 : 0);
+    std::size_t add_bytes = lines[i].size() + (i > 0 ? 1 : 0);
     if (out.size() + add_bytes > opts.max_bytes) {
       res.truncated = true;
       res.truncated_by = "bytes";
@@ -100,17 +100,17 @@ TruncationResult truncate_tail(std::string_view content, TruncateOptions opts) {
   }
 
   std::vector<std::string> kept;
-  size_t bytes = 0;
+  std::size_t bytes = 0;
   bool hit_bytes = false;
   bool hit_lines = false;
 
-  for (size_t idx = lines.size(); idx > 0; --idx) {
-    size_t i = idx - 1;
+  for (std::size_t idx = lines.size(); idx > 0; --idx) {
+    std::size_t i = idx - 1;
     if (kept.size() >= opts.max_lines) {
       hit_lines = true;
       break;
     }
-    size_t add_bytes = lines[i].size() + (kept.empty() ? 0 : 1);
+    std::size_t add_bytes = lines[i].size() + (kept.empty() ? 0 : 1);
     if (bytes + add_bytes > opts.max_bytes) {
       if (kept.empty()) {
         res.content = utf8_tail_slice(lines[i], opts.max_bytes);
@@ -130,7 +130,7 @@ TruncationResult truncate_tail(std::string_view content, TruncateOptions opts) {
 
   std::ranges::reverse(kept);
   std::string out;
-  for (size_t i = 0; i < kept.size(); ++i) {
+  for (std::size_t i = 0; i < kept.size(); ++i) {
     if (i > 0) out.push_back('\n');
     out.append(kept[i]);
   }
@@ -143,7 +143,7 @@ TruncationResult truncate_tail(std::string_view content, TruncateOptions opts) {
   return res;
 }
 
-std::pair<std::string, bool> truncate_line(std::string_view line, size_t max_chars) {
+std::pair<std::string, bool> truncate_line(std::string_view line, std::size_t max_chars) {
   if (utf8_char_count(line) <= max_chars) {
     return {std::string(line), false};
   }

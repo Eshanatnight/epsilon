@@ -12,10 +12,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <fstream>
+#include <limits>
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <random>
+#include <utility>
 
 namespace {
 
@@ -36,11 +39,11 @@ struct AuthFileLock {
   }
 };
 
-std::string base64url_encode(const std::uint8_t* data, size_t len) {
+std::string base64url_encode(const std::uint8_t* data, std::size_t len) {
   static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
   std::string out;
-  out.reserve(((len + 2) / 3) * 4);
-  for (size_t i = 0; i < len; i += 3) {
+  out.reserve(len <= (std::numeric_limits<std::size_t>::max() - 2) ? ((len + 2) / 3) * 4 : len);
+  for (std::size_t i = 0; i < len; i += 3) {
     const std::uint32_t b0 = data[i];
     const std::uint32_t b1 = (i + 1 < len) ? data[i + 1] : 0;
     const std::uint32_t b2 = (i + 2 < len) ? data[i + 2] : 0;
@@ -75,10 +78,10 @@ std::array<std::uint8_t, 32> sha256_bytes(const std::string& input) {
   while ((msg.size() % 64) != 56) msg.push_back(0x00);
   for (int i = 7; i >= 0; --i) msg.push_back(static_cast<std::uint8_t>((bit_len >> (i * 8)) & 0xFF));
 
-  for (size_t off = 0; off < msg.size(); off += 64) {
+  for (std::size_t off = 0; off < msg.size(); off += 64) {
     std::uint32_t w[64];
     for (int i = 0; i < 16; ++i) {
-      const size_t j = off + static_cast<size_t>(i) * 4;
+      const std::size_t j = off + static_cast<std::size_t>(i) * 4;
       w[i] = (static_cast<std::uint32_t>(msg[j]) << 24) | (static_cast<std::uint32_t>(msg[j + 1]) << 16) |
              (static_cast<std::uint32_t>(msg[j + 2]) << 8) | static_cast<std::uint32_t>(msg[j + 3]);
     }
@@ -116,15 +119,15 @@ std::array<std::uint8_t, 32> sha256_bytes(const std::string& input) {
 
   std::array<std::uint8_t, 32> out{};
   for (int i = 0; i < 8; ++i) {
-    out[static_cast<size_t>(i) * 4 + 0] = static_cast<std::uint8_t>((h[i] >> 24) & 0xFF);
-    out[static_cast<size_t>(i) * 4 + 1] = static_cast<std::uint8_t>((h[i] >> 16) & 0xFF);
-    out[static_cast<size_t>(i) * 4 + 2] = static_cast<std::uint8_t>((h[i] >> 8) & 0xFF);
-    out[static_cast<size_t>(i) * 4 + 3] = static_cast<std::uint8_t>(h[i] & 0xFF);
+    out[static_cast<std::size_t>(i) * 4 + 0] = static_cast<std::uint8_t>((h[i] >> 24) & 0xFF);
+    out[static_cast<std::size_t>(i) * 4 + 1] = static_cast<std::uint8_t>((h[i] >> 16) & 0xFF);
+    out[static_cast<std::size_t>(i) * 4 + 2] = static_cast<std::uint8_t>((h[i] >> 8) & 0xFF);
+    out[static_cast<std::size_t>(i) * 4 + 3] = static_cast<std::uint8_t>(h[i] & 0xFF);
   }
   return out;
 }
 
-std::string random_urlsafe(size_t num_bytes) {
+std::string random_urlsafe(std::size_t num_bytes) {
   std::random_device rd;
   std::vector<std::uint8_t> buf(num_bytes);
   for (auto& b : buf) b = static_cast<std::uint8_t>(rd() & 0xFF);
@@ -147,15 +150,22 @@ std::string url_encode(const std::string& s) {
   return out;
 }
 
+std::int64_t oauth_expiration_ms(std::int64_t expires_in) {
+  if (expires_in <= 0 || expires_in > std::numeric_limits<std::int64_t>::max() / 1000) return 0;
+  const std::int64_t expires_ms = expires_in * 1000;
+  const std::int64_t now = now_ms();
+  return now <= std::numeric_limits<std::int64_t>::max() - expires_ms ? now + expires_ms : 0;
+}
+
 std::string extract_oauth_code(const std::string& code_or_url) {
   std::string trimmed = trim_str(code_or_url);
-  if (const size_t q = trimmed.find("code="); q != std::string::npos) {
+  if (const std::size_t q = trimmed.find("code="); q != std::string::npos) {
     std::string rest = trimmed.substr(q + 5);
-    const size_t amp = rest.find_first_of("&#");
+    const std::size_t amp = rest.find_first_of("&#");
     if (amp != std::string::npos) rest = rest.substr(0, amp);
     return rest;
   }
-  if (const size_t hash = trimmed.find('#'); hash != std::string::npos) {
+  if (const std::size_t hash = trimmed.find('#'); hash != std::string::npos) {
     return trimmed.substr(0, hash);
   }
   return trimmed;
@@ -270,7 +280,9 @@ std::string auth_pkce_challenge_s256(const std::string& verifier) {
 
 bool auth_is_credential_expired(const Credential& c, std::int64_t skew_ms) {
   if (c.type != "oauth" || c.expires <= 0) return false;
-  return now_ms() + skew_ms >= c.expires;
+  return skew_ms >= 0 && now_ms() <= std::numeric_limits<std::int64_t>::max() - skew_ms
+             ? now_ms() + skew_ms >= c.expires
+             : now_ms() >= c.expires;
 }
 
 std::optional<OAuthProviderConfig> auth_get_oauth_provider(const std::string& provider) {
@@ -352,7 +364,11 @@ std::optional<Credential> auth_exchange_oauth_code(const OAuthProviderConfig& cf
     c.access = access;
     c.refresh = j.value("refresh_token", "");
     const std::int64_t expires_in = j.value("expires_in", std::int64_t{3600});
-    c.expires = now_ms() + expires_in * 1000;
+    c.expires = oauth_expiration_ms(expires_in);
+    if (c.expires == 0) {
+      error_out = "Invalid expires_in in OAuth response";
+      return std::nullopt;
+    }
     return c;
   } catch (const std::exception& e) {
     error_out = e.what();
@@ -391,7 +407,11 @@ std::optional<Credential> auth_refresh_oauth_credential(const OAuthProviderConfi
       c.refresh = j["refresh_token"].get<std::string>();
     }
     const std::int64_t expires_in = j.value("expires_in", std::int64_t{3600});
-    c.expires = now_ms() + expires_in * 1000;
+    c.expires = oauth_expiration_ms(expires_in);
+    if (c.expires == 0) {
+      error_out = "Invalid expires_in in OAuth response";
+      return std::nullopt;
+    }
     return c;
   } catch (const std::exception& e) {
     error_out = e.what();

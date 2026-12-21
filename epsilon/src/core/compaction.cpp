@@ -2,9 +2,11 @@
 #include "core/providers.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <numeric>
 #include <set>
 #include <sstream>
+#include <utility>
 
 static void collect_files(const std::vector<SessionEntry>& entries, std::set<std::string>& read_files,
                           std::set<std::string>& modified_files) {
@@ -33,7 +35,9 @@ static bool is_valid_cut_point(const SessionEntry& e) {
 
 std::int64_t calculate_context_tokens(const Usage& usage) {
   if (usage.total_tokens > 0) return usage.total_tokens;
-  return usage.input + usage.output + usage.cache_read + usage.cache_write;
+  return static_cast<std::int64_t>(std::min<long double>(
+      std::numeric_limits<std::int64_t>::max(),
+      static_cast<long double>(usage.input) + usage.output + usage.cache_read + usage.cache_write));
 }
 
 std::int64_t estimate_message_tokens(const AgentMessage& msg) {
@@ -49,13 +53,13 @@ std::int64_t estimate_message_tokens(const AgentMessage& msg) {
 }
 
 std::int64_t estimate_context_tokens(const std::vector<AgentMessage>& messages) {
-  for (size_t i = messages.size(); i > 0; --i) {
+  for (std::size_t i = messages.size(); i > 0; --i) {
     const auto& m = messages[i - 1];
     if (m.role == "assistant" && m.stop_reason != "aborted" && m.stop_reason != "error") {
       const std::int64_t usage_tokens = calculate_context_tokens(m.usage);
       if (usage_tokens > 0) {
         std::int64_t trailing = 0;
-        for (size_t j = i; j < messages.size(); ++j) {
+        for (std::size_t j = i; j < messages.size(); ++j) {
           trailing += estimate_message_tokens(messages[j]);
         }
         return usage_tokens + trailing;
@@ -68,9 +72,9 @@ std::int64_t estimate_context_tokens(const std::vector<AgentMessage>& messages) 
 
 std::int64_t estimate_session_context_tokens(const SessionState& session) {
   const auto path = session_branch_path(session);
-  std::optional<size_t> latest_invalidating_idx;
-  std::optional<size_t> last_valid_assistant_idx;
-  for (size_t i = 0; i < path.size(); ++i) {
+  std::optional<std::size_t> latest_invalidating_idx;
+  std::optional<std::size_t> last_valid_assistant_idx;
+  for (std::size_t i = 0; i < path.size(); ++i) {
     const auto& e = path[i];
     if (e.type == "compaction" || e.type == "context_edit") {
       latest_invalidating_idx = i;
@@ -107,7 +111,7 @@ std::string serialize_conversation(const std::vector<AgentMessage>& messages) {
         if (b.type == "toolCall") calls.push_back(b.name + "(" + b.arguments.dump() + ")");
       if (!calls.empty()) {
         oss << "[Assistant tool calls]: ";
-        for (size_t i = 0; i < calls.size(); ++i) {
+        for (std::size_t i = 0; i < calls.size(); ++i) {
           if (i > 0) oss << "; ";
           oss << calls[i];
         }
@@ -139,9 +143,9 @@ std::pair<SessionState, CompactionResult> compact_session(
   }
 
   std::int64_t kept_tokens = 0;
-  size_t cut_idx = 0;
-  for (size_t idx = path.size(); idx > 0; --idx) {
-    const size_t i = idx - 1;
+  std::size_t cut_idx = 0;
+  for (std::size_t idx = path.size(); idx > 0; --idx) {
+    const std::size_t i = idx - 1;
     const std::int64_t t = path[i].message ? estimate_message_tokens(*path[i].message) : 0;
     if (kept_tokens + t > settings.keep_recent_tokens && is_valid_cut_point(path[i])) {
       cut_idx = i;
@@ -151,7 +155,7 @@ std::pair<SessionState, CompactionResult> compact_session(
   }
 
   std::vector<AgentMessage> to_summarize;
-  for (size_t i = 0; i < cut_idx; ++i) {
+  for (std::size_t i = 0; i < cut_idx; ++i) {
     if (path[i].message) to_summarize.push_back(*path[i].message);
     else if (path[i].type == "compaction") {
       AgentMessage cm;
@@ -162,7 +166,7 @@ std::pair<SessionState, CompactionResult> compact_session(
   }
   if (to_summarize.empty()) {
     cut_idx = path.size() > 1 ? path.size() - 1 : 0;
-    for (size_t i = 0; i < cut_idx; ++i)
+    for (std::size_t i = 0; i < cut_idx; ++i)
       if (path[i].message) to_summarize.push_back(*path[i].message);
   }
 

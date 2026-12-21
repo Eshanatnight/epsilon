@@ -2,6 +2,7 @@
 #include "core/json_util.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
@@ -520,7 +521,7 @@ std::vector<std::string> split_shell_args(const std::string& raw_args) {
   std::vector<std::string> args;
   std::string cur;
   bool in_single = false, in_double = false, token_started = false;
-  for (size_t i = 0; i < raw_args.size(); ++i) {
+  for (std::size_t i = 0; i < raw_args.size(); ++i) {
     const char c = raw_args[i];
     if (!in_single && !in_double) {
       if (c == ' ' || c == '\t') {
@@ -555,19 +556,19 @@ std::vector<std::string> split_shell_args(const std::string& raw_args) {
 std::string expand_template_body(const std::string& body, const std::string& raw_args) {
   const auto args = split_shell_args(raw_args);
   std::string all_joined;
-  for (size_t i = 0; i < args.size(); ++i) {
+  for (std::size_t i = 0; i < args.size(); ++i) {
     if (i > 0) all_joined.push_back(' ');
     all_joined += args[i];
   }
   std::string out;
   out.reserve(body.size());
-  for (size_t i = 0; i < body.size(); ++i) {
+  for (std::size_t i = 0; i < body.size(); ++i) {
     if (body[i] != '$') {
       out.push_back(body[i]);
       continue;
     }
     if (i + 1 < body.size() && body[i + 1] == '{') {
-      if (const size_t close = body.find('}', i + 2); close != std::string::npos) {
+      if (const std::size_t close = body.find('}', i + 2); close != std::string::npos) {
         const std::string expr = body.substr(i + 2, close - (i + 2));
         i = close;
         if (expr.starts_with("@:-")) out += all_joined.empty() ? expr.substr(3) : all_joined;
@@ -583,7 +584,7 @@ std::string expand_template_body(const std::string& body, const std::string& raw
           const int count = (colon != std::string_view::npos) ? std::max(0, parse_int(spec.substr(colon + 1))) : -1;
           std::string slice;
           int taken = 0;
-          for (size_t ai = static_cast<size_t>(start_idx); ai < args.size(); ++ai) {
+          for (std::size_t ai = static_cast<std::size_t>(start_idx); ai < args.size(); ++ai) {
             if (count >= 0 && taken >= count) break;
             if (taken > 0) slice.push_back(' ');
             slice += args[ai];
@@ -594,8 +595,9 @@ std::string expand_template_body(const std::string& body, const std::string& raw
           int idx = 0;
           const std::string_view idx_sv(expr.data(), def);
           std::from_chars(idx_sv.data(), idx_sv.data() + idx_sv.size(), idx);
-          if (idx >= 1 && static_cast<size_t>(idx) <= args.size() && !args[static_cast<size_t>(idx - 1)].empty()) {
-            out += args[static_cast<size_t>(idx - 1)];
+          if (idx >= 1 && static_cast<std::size_t>(idx) <= args.size() &&
+              !args[static_cast<std::size_t>(idx - 1)].empty()) {
+            out += args[static_cast<std::size_t>(idx - 1)];
           } else {
             out += expr.substr(def + 2);
           }
@@ -614,11 +616,11 @@ std::string expand_template_body(const std::string& body, const std::string& raw
       continue;
     }
     if (i + 1 < body.size() && std::isdigit(static_cast<unsigned char>(body[i + 1]))) {
-      size_t j = i + 1;
+      std::size_t j = i + 1;
       while (j < body.size() && std::isdigit(static_cast<unsigned char>(body[j]))) ++j;
       int idx = 0;
       std::from_chars(body.data() + i + 1, body.data() + j, idx);
-      if (idx >= 1 && static_cast<size_t>(idx) <= args.size()) out += args[static_cast<size_t>(idx - 1)];
+      if (idx >= 1 && static_cast<std::size_t>(idx) <= args.size()) out += args[static_cast<std::size_t>(idx - 1)];
       i = j - 1;
       continue;
     }
@@ -629,7 +631,7 @@ std::string expand_template_body(const std::string& body, const std::string& raw
 
 std::optional<std::string> ext_try_expand_input(const ExtState& state, const std::string& input) {
   if (input.empty() || input[0] != '/') return std::nullopt;
-  const size_t sp = input.find_first_of(" \t\n");
+  const std::size_t sp = input.find_first_of(" \t\n");
   const std::string cmd = (sp == std::string::npos) ? input.substr(1) : input.substr(1, sp - 1);
   const std::string rest = (sp == std::string::npos) ? "" : trim_str(input.substr(sp + 1));
 

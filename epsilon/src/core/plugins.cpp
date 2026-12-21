@@ -22,7 +22,7 @@ std::filesystem::path home_dir_path() {
 
 std::string expand_plugin_vars(std::string s, const std::string& plugin_root) {
   auto replace_all = [&](const std::string& needle, const std::string& repl) {
-    size_t pos = 0;
+    std::size_t pos = 0;
     while ((pos = s.find(needle, pos)) != std::string::npos) {
       s.replace(pos, needle.size(), repl);
       pos += repl.size();
@@ -219,11 +219,11 @@ ExecOutput run_hook_process(const PluginHook& hk, const std::string& stdin_paylo
   ::close(err_pipe[1]);
 
   if (!stdin_payload.empty()) {
-    size_t off = 0;
+    std::size_t off = 0;
     while (off < stdin_payload.size()) {
       const ssize_t n = ::write(in_pipe[1], stdin_payload.data() + off, stdin_payload.size() - off);
       if (n <= 0) break;
-      off += static_cast<size_t>(n);
+      off += static_cast<std::size_t>(n);
     }
   }
   ::close(in_pipe[1]);
@@ -244,12 +244,12 @@ ExecOutput run_hook_process(const PluginHook& hk, const std::string& stdin_paylo
     if (::poll(pfds, nfds, 100) > 0) {
       if (out_open) {
         const ssize_t n = ::read(out_pipe[0], buf, sizeof(buf));
-        if (n > 0) res.stdout_text.append(buf, static_cast<size_t>(n));
+        if (n > 0) res.stdout_text.append(buf, static_cast<std::size_t>(n));
         else if (n == 0) out_open = false;
       }
       if (err_open) {
         const ssize_t n = ::read(err_pipe[0], buf, sizeof(buf));
-        if (n > 0) res.stderr_text.append(buf, static_cast<size_t>(n));
+        if (n > 0) res.stderr_text.append(buf, static_cast<std::size_t>(n));
         else if (n == 0) err_open = false;
       }
     }

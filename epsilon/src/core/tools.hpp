@@ -3,6 +3,7 @@
 #include "core/types.hpp"
 
 #include <atomic>
+#include <cstddef>
 #include <functional>
 #include <string>
 #include <vector>
@@ -38,7 +39,8 @@ std::vector<RegisteredTool> create_builtin_tools(const std::vector<std::string>&
 std::string build_unified_diff(const std::string& old_text, const std::string& new_text, int context_lines = 4,
                                int* first_changed_line = nullptr);
 
-std::vector<std::string> find_workspace_files(const std::string& cwd, const std::string& query, size_t max_items = 14);
+std::vector<std::string> find_workspace_files(const std::string& cwd, const std::string& query,
+                                              std::size_t max_items = 14);
 ToolResult tool_read(const nlohmann::json& args, ToolContext& ctx);
 ToolResult tool_write(const nlohmann::json& args, ToolContext& ctx);
 ToolResult tool_edit(const nlohmann::json& args, ToolContext& ctx);

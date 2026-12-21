@@ -2,13 +2,18 @@
 #include "core/http.hpp"
 #include "core/json_util.hpp"
 
+#include <algorithm>
 #include <cstdlib>
+#include <exception>
+#include <limits>
 #include <map>
 #include <mutex>
 
 static void compute_usage_cost(const Model& m, Usage& u) {
   if (u.total_tokens == 0) {
-    u.total_tokens = u.input + u.output + u.cache_read + u.cache_write;
+    u.total_tokens = static_cast<std::int64_t>(
+        std::min<long double>(std::numeric_limits<std::int64_t>::max(),
+                              static_cast<long double>(u.input) + u.output + u.cache_read + u.cache_write));
   }
   u.cost = (static_cast<double>(u.input) * m.cost.input + static_cast<double>(u.output) * m.cost.output +
             static_cast<double>(u.cache_read) * m.cost.cache_read +
@@ -1128,12 +1133,12 @@ CompletionRequest cache_warmer_build_request(const CompletionRequest& base) {
 }
 
 AgentMessage stream_completion(const CompletionRequest& req, const StreamCallbacks& cb) {
+  CustomStreamHandler custom;
   {
     std::lock_guard<std::mutex> lock(custom_providers_mutex());
-    if (auto it = custom_providers_map().find(req.model.api); it != custom_providers_map().end() && it->second) {
-      return it->second(req, cb);
-    }
+    if (auto it = custom_providers_map().find(req.model.api); it != custom_providers_map().end()) custom = it->second;
   }
+  if (custom) return custom(req, cb);
   if (req.model.api == "anthropic-messages") return stream_anthropic(req, cb);
   if (req.model.api == "openai-completions") return stream_openai_completions(req, cb);
   if (req.model.api == "openai-responses") return stream_openai_responses(req, cb);

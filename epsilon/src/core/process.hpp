@@ -4,6 +4,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <array>
+#include <cstddef>
 #include <cstdio>
 #include <expected>
 #include <memory>
@@ -12,12 +13,12 @@
 #include <vector>
 
 struct PipeDeleter {
-  void operator()(FILE* f) const noexcept {
+  void operator()(std::FILE* f) const noexcept {
     if (f) ::pclose(f);
   }
 };
 
-using UniquePipe = std::unique_ptr<FILE, PipeDeleter>;
+using UniquePipe = std::unique_ptr<std::FILE, PipeDeleter>;
 
 class UniqueFd {
  public:
@@ -101,7 +102,7 @@ class UniqueFd {
   for (;;) {
     const ssize_t n = ::read(read_fd.get(), buf.data(), buf.size());
     if (n <= 0) break;
-    out.append(buf.data(), static_cast<size_t>(n));
+    out.append(buf.data(), static_cast<std::size_t>(n));
   }
   int status = 0;
   ::waitpid(pid, &status, 0);

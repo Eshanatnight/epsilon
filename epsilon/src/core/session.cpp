@@ -571,7 +571,8 @@ bool session_export_jsonl(const SessionState& state, const std::filesystem::path
 bool session_export_html(const SessionState& state, const std::optional<std::filesystem::path>& output_path,
                          std::string& out_written_path) {
   const std::filesystem::path dest = output_path.value_or(
-      std::filesystem::path(state.cwd) / ("epsilon-session-" + state.header.id.substr(0, 8) + ".html"));
+      std::filesystem::path(state.cwd) /
+      ("epsilon-session-" + state.header.id.substr(0, std::min<std::size_t>(8, state.header.id.size())) + ".html"));
   std::error_code ec;
   if (dest.has_parent_path()) std::filesystem::create_directories(dest.parent_path(), ec);
   std::ofstream ofs(dest, std::ios::trunc);
@@ -607,7 +608,8 @@ std::string session_resolve_share_destination(const std::string& configured_dest
 std::pair<bool, std::string> session_share(const SessionState& state, const std::string& destination,
                                            const std::string& radius_token_arg) {
   const std::filesystem::path tmp_html =
-      std::filesystem::temp_directory_path() / ("epsilon-share-" + state.header.id.substr(0, 8) + ".html");
+      std::filesystem::temp_directory_path() /
+      ("epsilon-share-" + state.header.id.substr(0, std::min<std::size_t>(8, state.header.id.size())) + ".html");
   std::string written;
   if (!session_export_html(state, tmp_html, written)) return {false, "Failed to export session HTML for sharing"};
 
@@ -626,7 +628,9 @@ std::pair<bool, std::string> session_share(const SessionState& state, const std:
     const char* url_env = std::getenv("PI_RADIUS_URL");
     const std::string endpoint = (url_env && *url_env) ? std::string(url_env) : "https://radius.sh/api/artifacts";
     const nlohmann::json body = {
-        {"title", state.session_name.empty() ? ("epsilon-" + state.header.id.substr(0, 8)) : state.session_name},
+        {"title", state.session_name.empty()
+                      ? ("epsilon-" + state.header.id.substr(0, std::min<std::size_t>(8, state.header.id.size())))
+                      : state.session_name},
         {"contentType", "text/html"},
         {"content", oss.str()},
     };
@@ -648,7 +652,7 @@ std::pair<bool, std::string> session_share(const SessionState& state, const std:
     const std::string out = trim_str(*res);
     if (out.contains("https://")) {
       if (const char* viewer = std::getenv("PI_SHARE_VIEWER_URL"); viewer && *viewer) {
-        const size_t slash = out.rfind('/');
+        const std::size_t slash = out.rfind('/');
         if (slash != std::string::npos) return {true, std::string(viewer) + "?" + out.substr(slash + 1)};
       }
       return {true, out};
@@ -660,8 +664,8 @@ std::pair<bool, std::string> session_share(const SessionState& state, const std:
 SessionContext session_build_context(const SessionState& state) {
   SessionContext ctx;
   const auto path = session_branch_path(state);
-  std::optional<size_t> comp_idx;
-  for (size_t i = 0; i < path.size(); ++i) {
+  std::optional<std::size_t> comp_idx;
+  for (std::size_t i = 0; i < path.size(); ++i) {
     if (path[i].type == "compaction") comp_idx = i;
     if (path[i].type == "model_change") {
       ctx.provider = path[i].provider;
@@ -709,11 +713,11 @@ SessionContext session_build_context(const SessionState& state) {
     ctx.messages.push_back(std::move(cm));
 
     bool found_kept = (comp.first_kept_entry_id == comp.id);
-    for (size_t i = 0; i < *comp_idx; ++i) {
+    for (std::size_t i = 0; i < *comp_idx; ++i) {
       if (path[i].id == comp.first_kept_entry_id) found_kept = true;
       if (found_kept) emit_entry(path[i]);
     }
-    for (size_t i = *comp_idx + 1; i < path.size(); ++i) emit_entry(path[i]);
+    for (std::size_t i = *comp_idx + 1; i < path.size(); ++i) emit_entry(path[i]);
   } else {
     for (const auto& e : path) emit_entry(e);
   }

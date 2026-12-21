@@ -2,11 +2,13 @@
 
 #include "core/tools.hpp"
 
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <set>
+#include <utility>
 #include "mcp_client.h"
 
 #include <string>

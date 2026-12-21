@@ -2,7 +2,9 @@
 
 #include "core/json_util.hpp"
 
+#include <cstddef>
 #include <sstream>
+#include <utility>
 
 namespace {
 
@@ -24,7 +26,7 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
   opts.agent_dir = default_agent_dir_val;
 
   bool stop_opts = false;
-  for (size_t i = 0; i < args.size(); ++i) {
+  for (std::size_t i = 0; i < args.size(); ++i) {
     const std::string& raw = args[i];
     if (opts.subcommand != CliSubcommand::None) {
       if (raw == "--agent-dir" && i + 1 < args.size()) {
@@ -46,7 +48,7 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
       std::string flag = raw;
       std::optional<std::string> eq_val;
       if (raw.starts_with("--")) {
-        const size_t eq = raw.find('=');
+        const std::size_t eq = raw.find('=');
         if (eq != std::string::npos) {
           flag = raw.substr(0, eq);
           eq_val = raw.substr(eq + 1);
@@ -442,7 +444,7 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
 McpAddOptions parse_mcp_add_args(const std::vector<std::string>& args) {
   McpAddOptions out;
   bool stop_opts = false;
-  for (size_t i = 0; i < args.size(); ++i) {
+  for (std::size_t i = 0; i < args.size(); ++i) {
     const std::string& raw = args[i];
     if (!stop_opts && raw == "--") {
       stop_opts = true;
@@ -457,7 +459,7 @@ McpAddOptions parse_mcp_add_args(const std::vector<std::string>& args) {
       std::string flag = raw;
       std::optional<std::string> eq_val;
       if (raw.starts_with("--")) {
-        const size_t eq = raw.find('=');
+        const std::size_t eq = raw.find('=');
         if (eq != std::string::npos) {
           flag = raw.substr(0, eq);
           eq_val = raw.substr(eq + 1);
@@ -502,7 +504,7 @@ McpAddOptions parse_mcp_add_args(const std::vector<std::string>& args) {
       if (flag == "--env" || flag == "--header") {
         std::string v;
         if (!take_val(v)) return out;
-        const size_t eq = v.find('=');
+        const std::size_t eq = v.find('=');
         if (eq == std::string::npos || eq == 0) {
           out.error = flag + " expects KEY=VALUE";
           return out;

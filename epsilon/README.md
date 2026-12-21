@@ -5,7 +5,7 @@ Epsilon is a C++23 terminal coding agent ported from Pi for macOS and Linux, bui
 ## Requirements
 
 - CMake 3.24+
-- C++23 compiler (Clang or GCC)
+- C++23 compiler: GCC 14+ on Linux; Clang with C++23 `std::expected` support on macOS
 - `libcurl` (development headers/library)
 - Optional: `rg` (ripgrep) for faster `grep` (falls back to C++ `<regex>`), `fd` for faster `find` and `@file` search with `.gitignore` support, `pwsh` for `powershell` tool, `gh` for `/share` gist upload, `agy` for Antigravity ACP (`--agy-acp`), `claude-agent-acp` for Claude Code ACP (`--claude-acp`), `codex-acp` for Codex ACP (`--codex-acp`)
 

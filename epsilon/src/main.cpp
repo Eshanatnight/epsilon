@@ -15,11 +15,15 @@
 #include "tui/tui.hpp"
 
 #include <unistd.h>
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
+#include <string_view>
+#include <system_error>
+#include <utility>
 
 static void print_help() {
   std::cout << R"(Epsilon - C++23 Terminal Coding Agent
@@ -101,7 +105,7 @@ int main(int argc, char* argv[]) try {
   const std::string cwd = std::filesystem::current_path().string();
 
   std::vector<std::string> raw_args;
-  raw_args.reserve(static_cast<size_t>(argc > 1 ? argc - 1 : 0));
+  raw_args.reserve(static_cast<std::size_t>(argc > 1 ? argc - 1 : 0));
   for (int i = 1; i < argc; ++i) raw_args.emplace_back(argv[i]);
 
   const CliOptions opts = parse_cli_args(raw_args, default_agent_dir());
@@ -128,7 +132,7 @@ int main(int argc, char* argv[]) try {
     if (action == "login" && !prov.empty()) {
       std::string key;
       bool use_oauth = false;
-      for (size_t i = 2; i < sargs.size(); ++i) {
+      for (std::size_t i = 2; i < sargs.size(); ++i) {
         if (sargs[i] == "--api-key" && i + 1 < sargs.size()) key = sargs[++i];
         else if (sargs[i].starts_with("--api-key=")) key = sargs[i].substr(10);
         else if (sargs[i] == "--oauth") use_oauth = true;
@@ -247,9 +251,9 @@ int main(int argc, char* argv[]) try {
     const char* path_env = std::getenv("PATH");
     if (!path_env) return false;
     const std::string_view pv(path_env);
-    size_t pos = 0;
+    std::size_t pos = 0;
     while (pos <= pv.size()) {
-      size_t sep = pv.find(':', pos);
+      std::size_t sep = pv.find(':', pos);
       if (sep == std::string_view::npos) sep = pv.size();
       const std::string_view dir = pv.substr(pos, sep - pos);
       if (!dir.empty()) {
@@ -514,7 +518,7 @@ int main(int argc, char* argv[]) try {
           return 1;
         }
         const auto sz = ifs.tellg();
-        std::string buf(static_cast<size_t>(sz), '\0');
+        std::string buf(static_cast<std::size_t>(sz), '\0');
         ifs.seekg(0);
         ifs.read(buf.data(), sz);
         initial_images.push_back({.type = "image", .data = base64_encode(buf), .mime_type = *mime});

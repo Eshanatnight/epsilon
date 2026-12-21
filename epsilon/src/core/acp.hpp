@@ -4,6 +4,7 @@
 #include "core/types.hpp"
 
 #include <atomic>
+#include <cstddef>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -43,7 +44,7 @@ struct AcpState {
   std::mutex io_mutex;
   std::shared_ptr<AcpMcpBridge> mcp_bridge;
   std::shared_ptr<AcpActiveTurn> active_turn;
-  size_t synced_user_turns = 0;
+  std::size_t synced_user_turns = 0;
   std::string system_prompt_append;
 };
 
