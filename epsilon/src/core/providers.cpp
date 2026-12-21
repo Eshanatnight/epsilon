@@ -11,9 +11,7 @@
 
 static void compute_usage_cost(const Model& m, Usage& u) {
   if (u.total_tokens == 0) {
-    u.total_tokens = static_cast<std::int64_t>(
-        std::min<long double>(std::numeric_limits<std::int64_t>::max(),
-                              static_cast<long double>(u.input) + u.output + u.cache_read + u.cache_write));
+    u.total_tokens = usage_sum_tokens(u);
   }
   u.cost = (static_cast<double>(u.input) * m.cost.input + static_cast<double>(u.output) * m.cost.output +
             static_cast<double>(u.cache_read) * m.cost.cache_read +

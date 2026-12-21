@@ -35,9 +35,7 @@ static bool is_valid_cut_point(const SessionEntry& e) {
 
 std::int64_t calculate_context_tokens(const Usage& usage) {
   if (usage.total_tokens > 0) return usage.total_tokens;
-  return static_cast<std::int64_t>(std::min<long double>(
-      std::numeric_limits<std::int64_t>::max(),
-      static_cast<long double>(usage.input) + usage.output + usage.cache_read + usage.cache_write));
+  return usage_sum_tokens(usage);
 }
 
 std::int64_t estimate_message_tokens(const AgentMessage& msg) {

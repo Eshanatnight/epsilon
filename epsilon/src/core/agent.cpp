@@ -793,9 +793,7 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
     cb.on_usage = [&](const Usage& u) {
       Usage computed = u;
       if (computed.total_tokens == 0) {
-        computed.total_tokens = static_cast<std::int64_t>(std::min<long double>(
-            std::numeric_limits<std::int64_t>::max(),
-            static_cast<long double>(computed.input) + computed.output + computed.cache_read + computed.cache_write));
+        computed.total_tokens = usage_sum_tokens(computed);
       }
       computed.cost = (static_cast<double>(computed.input) * cur_model.cost.input +
                        static_cast<double>(computed.output) * cur_model.cost.output +

@@ -82,16 +82,23 @@ struct Usage {
   double cost = 0.0;
 };
 
+[[nodiscard]] constexpr std::int64_t usage_sum_tokens(const Usage& u) noexcept {
+  constexpr std::int64_t MAX_I64 = std::numeric_limits<std::int64_t>::max();
+  constexpr std::int64_t MIN_I64 = std::numeric_limits<std::int64_t>::min();
+  auto sat_add = [](std::int64_t a, std::int64_t b) noexcept {
+    if (b > 0 && a > MAX_I64 - b) return MAX_I64;
+    if (b < 0 && a < MIN_I64 - b) return MIN_I64;
+    return a + b;
+  };
+  return sat_add(sat_add(sat_add(u.input, u.output), u.cache_read), u.cache_write);
+}
+
 [[nodiscard]] inline nlohmann::json usage_to_json(const Usage& u) {
   return {{"input", u.input},
           {"output", u.output},
           {"cacheRead", u.cache_read},
           {"cacheWrite", u.cache_write},
-          {"totalTokens", u.total_tokens > 0
-                              ? u.total_tokens
-                              : static_cast<std::int64_t>(std::min<long double>(
-                                    std::numeric_limits<std::int64_t>::max(),
-                                    static_cast<long double>(u.input) + u.output + u.cache_read + u.cache_write))},
+          {"totalTokens", u.total_tokens > 0 ? u.total_tokens : usage_sum_tokens(u)},
           {"cost", {{"total", u.cost}}}};
 }
 

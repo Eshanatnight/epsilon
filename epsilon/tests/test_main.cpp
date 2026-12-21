@@ -1861,6 +1861,10 @@ TEST_CASE("Context tokens: calculate_context_tokens, estimate_context_tokens, an
   Usage u2{.input = 1000, .output = 200, .cache_read = 500, .total_tokens = 1200};
   CHECK(calculate_context_tokens(u2) == 1200);
 
+  constexpr Usage U_SAT{.input = std::numeric_limits<std::int64_t>::max(), .output = 10};
+  static_assert(usage_sum_tokens(U_SAT) == std::numeric_limits<std::int64_t>::max());
+  CHECK(calculate_context_tokens(U_SAT) == std::numeric_limits<std::int64_t>::max());
+
   AgentMessage user1;
   user1.role = "user";
   user1.content.push_back({.type = "text", .text = "hello"});
