@@ -3307,3 +3307,108 @@ TEST_CASE("http_request and http_stream_sse against a local server") {
   svr.stop();
   server.join();
 }
+
+TEST_CASE("Model effort splitting and grouping") {
+  SUBCASE("normalize_effort_name") {
+    CHECK(normalize_effort_name("off") == "off");
+    CHECK(normalize_effort_name("None") == "off");
+    CHECK(normalize_effort_name("minimal") == "minimal");
+    CHECK(normalize_effort_name("Low") == "low");
+    CHECK(normalize_effort_name("medium") == "medium");
+    CHECK(normalize_effort_name("High Effort") == "high");
+    CHECK(normalize_effort_name("XHigh") == "xhigh");
+    CHECK(normalize_effort_name("extra high") == "xhigh");
+    CHECK(normalize_effort_name("x-high") == "xhigh");
+    CHECK(normalize_effort_name("Max") == "max");
+
+    CHECK_FALSE(normalize_effort_name("mini").has_value());
+    CHECK_FALSE(normalize_effort_name("thinking").has_value());
+    CHECK_FALSE(normalize_effort_name("pro").has_value());
+    CHECK_FALSE(normalize_effort_name("flash").has_value());
+    CHECK_FALSE(normalize_effort_name("agy acp").has_value());
+    CHECK_FALSE(normalize_effort_name("20250929").has_value());
+  }
+
+  auto make_model = [](std::string prov, std::string id, std::string name) {
+    Model m;
+    m.provider = std::move(prov);
+    m.id = std::move(id);
+    m.name = std::move(name);
+    m.api = (m.provider == "acp") ? "acp" : "openai-responses";
+    return m;
+  };
+
+  SUBCASE("groups multi-variant and explicit-pair ACP models without touching unrelated models") {
+    const std::vector<Model> models = {
+        make_model("acp", "gemini-helium-xhigh", "Gemini Helium (XHigh)"),
+        make_model("acp", "gemini-helium-low", "Gemini Helium (Low)"),
+        make_model("acp", "gemini-helium-high", "Gemini Helium (High)"),
+        make_model("acp", "gemini-helium-medium", "Gemini Helium (Medium)"),
+        make_model("acp", "gemini-4-hydrogen-medium", "Gemini Hydrogen (Medium)"),
+        make_model("acp", "agy", "Antigravity ACP (agy acp)"),
+        make_model("acp", "my-custom-high", "My Custom High"),
+        make_model("acp", "foo-high", "Foo High"),
+        make_model("acp", "foo-low", "Foo Low"),
+        make_model("openai", "o4-mini", "o4-mini"),
+    };
+
+    const auto groups = models_group(models, models[2]); // gemini-helium-high
+    REQUIRE(groups.size() == 6);
+
+    CHECK(groups[0].base_id == "gemini-helium");
+    CHECK(groups[0].base_name == "Gemini Helium");
+    CHECK(groups[0].is_current);
+    CHECK(groups[0].current_effort == "high");
+    CHECK(groups[0].default_model.id == "gemini-helium-medium");
+    REQUIRE(groups[0].variants.size() == 4);
+    CHECK(groups[0].variants[0].effort == "low");
+    CHECK(groups[0].variants[1].effort == "medium");
+    CHECK(groups[0].variants[2].effort == "high");
+    CHECK(groups[0].variants[3].effort == "xhigh");
+
+    const auto found_xhigh = models_find_effort_variant(groups[0], "extra high");
+    REQUIRE(found_xhigh.has_value());
+    CHECK(found_xhigh->id == "gemini-helium-xhigh");
+    CHECK(models_resolve_group_effort(groups[0], "max").id == "gemini-helium-xhigh");
+    CHECK(models_resolve_group_effort(groups[0], "").id == "gemini-helium-medium");
+
+    CHECK(groups[1].base_id == "gemini-4-hydrogen");
+    CHECK(groups[1].base_name == "Gemini Hydrogen");
+    CHECK_FALSE(groups[1].is_current);
+    REQUIRE(groups[1].variants.size() == 1);
+    CHECK(groups[1].variants[0].effort == "medium");
+
+    CHECK(groups[2].base_id == "agy");
+    CHECK(groups[2].base_name == "Antigravity ACP (agy acp)");
+    CHECK(groups[2].variants.empty());
+
+    CHECK(groups[3].base_id == "my-custom-high");
+    CHECK(groups[3].base_name == "My Custom High");
+    CHECK(groups[3].variants.empty());
+
+    CHECK(groups[4].base_id == "foo");
+    CHECK(groups[4].base_name == "Foo");
+    REQUIRE(groups[4].variants.size() == 2);
+    CHECK(groups[4].variants[0].effort == "low");
+    CHECK(groups[4].variants[1].effort == "high");
+    CHECK(models_resolve_group_effort(groups[4], "xhigh").id == "foo-high");
+    CHECK(models_resolve_group_effort(groups[4], "minimal").id == "foo-low");
+
+    CHECK(groups[5].base_id == "o4-mini");
+    CHECK(groups[5].variants.empty());
+  }
+
+  SUBCASE("bare model ID prevents collapsing sibling effort suffix") {
+    const std::vector<Model> models = {
+        make_model("acp", "gemini-helium", "Gemini Helium"),
+        make_model("acp", "gemini-helium-high", "Gemini Helium (High)"),
+    };
+    const auto groups = models_group(models, models[1]);
+    REQUIRE(groups.size() == 2);
+    CHECK(groups[0].base_id == "gemini-helium");
+    CHECK(groups[0].variants.empty());
+    CHECK(groups[1].base_id == "gemini-helium-high");
+    CHECK(groups[1].variants.empty());
+    CHECK(groups[1].is_current);
+  }
+}

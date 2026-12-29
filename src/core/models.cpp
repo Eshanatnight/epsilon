@@ -2,8 +2,11 @@
 #include "core/json_util.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <fstream>
 #include <ranges>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 static bool glob_match_ci(std::string_view pat, std::string_view txt) {
@@ -373,4 +376,211 @@ std::optional<VirtualModelRoute> models_resolve_virtual_route(const ModelCatalog
   if (auto r = routes.find("user"); r != routes.end()) return r->second;
   if (!routes.empty()) return routes.begin()->second;
   return std::nullopt;
+}
+
+namespace {
+
+int effort_rank(std::string_view effort) {
+  if (effort == "off") return 0;
+  if (effort == "minimal") return 1;
+  if (effort == "low") return 2;
+  if (effort == "medium") return 3;
+  if (effort == "high") return 4;
+  if (effort == "xhigh") return 5;
+  if (effort == "max") return 6;
+  return 100;
+}
+
+struct SplitCandidate {
+  std::string base_id;
+  std::string base_name;
+  std::string effort;
+  bool explicit_pair = false;
+};
+
+std::optional<SplitCandidate> split_model_effort_candidate(const Model& m) {
+  const auto sep = m.id.find_last_of("-_");
+  if (sep == std::string::npos || sep == 0 || sep + 1 >= m.id.size()) return std::nullopt;
+
+  const std::string base_id = m.id.substr(0, sep);
+  const auto id_effort = normalize_effort_name(m.id.substr(sep + 1));
+  if (!id_effort) return std::nullopt;
+
+  const std::string trimmed_name = trim_str(m.name);
+  if (!trimmed_name.empty() && trimmed_name.back() == ')') {
+    if (const auto lp = trimmed_name.rfind('('); lp != std::string::npos && lp + 1 < trimmed_name.size() - 1) {
+      const auto inside = trimmed_name.substr(lp + 1, trimmed_name.size() - lp - 2);
+      if (const auto name_effort = normalize_effort_name(inside); name_effort && *name_effort == *id_effort) {
+        const std::string stripped = trim_str(trimmed_name.substr(0, lp));
+        return SplitCandidate{base_id, stripped.empty() ? base_id : stripped, *id_effort, true};
+      }
+    }
+  }
+
+  std::string base_name = trimmed_name.empty() ? base_id : trimmed_name;
+  if (base_name == m.id) {
+    base_name = base_id;
+  } else if (const auto sp = base_name.find_last_of(" -_"); sp != std::string::npos && sp > 0) {
+    if (const auto tail_effort = normalize_effort_name(base_name.substr(sp + 1));
+        tail_effort && *tail_effort == *id_effort) {
+      base_name = trim_str(base_name.substr(0, sp));
+      if (base_name.empty()) base_name = base_id;
+    }
+  }
+  return SplitCandidate{base_id, std::move(base_name), *id_effort, false};
+}
+
+} // namespace
+
+std::optional<std::string> normalize_effort_name(std::string_view raw) {
+  std::string s = to_lower_str(trim_str(raw));
+  if (s.ends_with(" effort")) {
+    s = trim_str(std::string_view(s).substr(0, s.size() - 7));
+  }
+  if (s == "off" || s == "none") return "off";
+  if (s == "minimal" || s == "min") return "minimal";
+  if (s == "low") return "low";
+  if (s == "medium" || s == "med") return "medium";
+  if (s == "high") return "high";
+  if (s == "xhigh" || s == "x-high" || s == "extra-high" || s == "extra high" || s == "extra_high") return "xhigh";
+  if (s == "max") return "max";
+  return std::nullopt;
+}
+
+std::vector<GroupedModel> models_group(const std::vector<Model>& models, const std::optional<Model>& current) {
+  struct GroupStats {
+    std::size_t count = 0;
+    bool any_explicit = false;
+  };
+
+  std::vector<std::optional<SplitCandidate>> cands;
+  cands.reserve(models.size());
+  std::unordered_map<std::string, GroupStats> stats;
+  std::unordered_set<std::string> bare_keys;
+
+  auto make_key = [](std::string_view provider, std::string_view id) {
+    std::string k;
+    k.reserve(provider.size() + 1 + id.size());
+    k.append(provider);
+    k.push_back('\0');
+    k.append(id);
+    return k;
+  };
+
+  for (const auto& m : models) {
+    auto cand = split_model_effort_candidate(m);
+    if (cand) {
+      auto& st = stats[make_key(m.provider, cand->base_id)];
+      ++st.count;
+      st.any_explicit = st.any_explicit || cand->explicit_pair;
+    } else {
+      bare_keys.insert(make_key(m.provider, m.id));
+    }
+    cands.push_back(std::move(cand));
+  }
+
+  std::vector<GroupedModel> out;
+  std::unordered_map<std::string, std::size_t> group_idx;
+
+  for (std::size_t i = 0; i < models.size(); ++i) {
+    const auto& m = models[i];
+    const auto& cand = cands[i];
+    const bool is_cur = current.has_value() && m.provider == current->provider && m.id == current->id;
+    bool grouped = false;
+
+    if (cand) {
+      const std::string key = make_key(m.provider, cand->base_id);
+      const auto& st = stats[key];
+      if ((st.any_explicit || st.count >= 2) && !bare_keys.contains(key)) {
+        auto it = group_idx.find(key);
+        if (it == group_idx.end()) {
+          const std::size_t idx = out.size();
+          group_idx.emplace(key, idx);
+          GroupedModel g;
+          g.provider = m.provider;
+          g.base_id = cand->base_id;
+          g.base_name = cand->base_name;
+          g.default_model = m;
+          g.variants.push_back(ModelEffortVariant{cand->effort, parse_thinking_level(cand->effort), m});
+          if (is_cur) {
+            g.is_current = true;
+            g.current_effort = cand->effort;
+          }
+          out.push_back(std::move(g));
+          grouped = true;
+        } else {
+          auto& g = out[it->second];
+          const bool dup_effort = std::ranges::any_of(
+              g.variants, [&](const ModelEffortVariant& v) { return v.effort == cand->effort; });
+          if (!dup_effort) {
+            g.variants.push_back(ModelEffortVariant{cand->effort, parse_thinking_level(cand->effort), m});
+            if (is_cur) {
+              g.is_current = true;
+              g.current_effort = cand->effort;
+            }
+            grouped = true;
+          }
+        }
+      }
+    }
+
+    if (!grouped) {
+      GroupedModel g;
+      g.provider = m.provider;
+      g.base_id = m.id;
+      g.base_name = m.name.empty() ? m.id : m.name;
+      g.default_model = m;
+      g.is_current = is_cur;
+      out.push_back(std::move(g));
+    }
+  }
+
+  for (auto& g : out) {
+    if (g.variants.empty()) continue;
+    std::ranges::stable_sort(g.variants, [](const ModelEffortVariant& a, const ModelEffortVariant& b) {
+      return effort_rank(a.effort) < effort_rank(b.effort);
+    });
+    const auto med = std::ranges::find_if(
+        g.variants, [](const ModelEffortVariant& v) { return v.effort == "medium"; });
+    g.default_model = (med != g.variants.end()) ? med->model : g.variants.front().model;
+  }
+  return out;
+}
+
+std::optional<GroupedModel> models_group_for_model(const std::vector<Model>& models, const Model& current) {
+  auto groups = models_group(models, current);
+  for (auto& g : groups) {
+    if (g.is_current) return std::move(g);
+  }
+  return std::nullopt;
+}
+
+std::optional<Model> models_find_effort_variant(const GroupedModel& group, std::string_view effort) {
+  const auto want = normalize_effort_name(effort);
+  if (!want) return std::nullopt;
+  for (const auto& v : group.variants) {
+    if (v.effort == *want) return v.model;
+  }
+  return std::nullopt;
+}
+
+Model models_resolve_group_effort(const GroupedModel& group, std::string_view preferred_effort) {
+  if (group.variants.empty()) return group.default_model;
+  if (!preferred_effort.empty()) {
+    if (const auto want = normalize_effort_name(preferred_effort)) {
+      if (const auto exact = models_find_effort_variant(group, *want)) return *exact;
+      const int target = effort_rank(*want);
+      const ModelEffortVariant* best = &group.variants.front();
+      int best_dist = std::abs(effort_rank(best->effort) - target);
+      for (std::size_t i = 1; i < group.variants.size(); ++i) {
+        const int dist = std::abs(effort_rank(group.variants[i].effort) - target);
+        if (dist < best_dist) {
+          best = &group.variants[i];
+          best_dist = dist;
+        }
+      }
+      return best->model;
+    }
+  }
+  return group.default_model;
 }

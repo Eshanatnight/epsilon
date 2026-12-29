@@ -13,6 +13,22 @@ struct ModelMatch {
   std::optional<ThinkingLevel> thinking;
 };
 
+struct ModelEffortVariant {
+  std::string effort;
+  std::optional<ThinkingLevel> level;
+  Model model;
+};
+
+struct GroupedModel {
+  std::string provider;
+  std::string base_id;
+  std::string base_name;
+  Model default_model;
+  std::vector<ModelEffortVariant> variants;
+  bool is_current = false;
+  std::string current_effort;
+};
+
 struct ProviderExtra {
   std::optional<std::string> api_key;
   std::map<std::string, std::string> headers;
@@ -57,3 +73,10 @@ std::optional<VirtualModelRoute> models_resolve_virtual_route(const ModelCatalog
 std::vector<ThinkingLevel> available_thinking_levels(const Model& m);
 ThinkingLevel clamp_thinking_level(const Model& m, ThinkingLevel lvl);
 ThinkingLevel next_thinking_level(const Model& m, ThinkingLevel current);
+
+std::optional<std::string> normalize_effort_name(std::string_view raw);
+std::vector<GroupedModel> models_group(const std::vector<Model>& models,
+                                       const std::optional<Model>& current = std::nullopt);
+std::optional<GroupedModel> models_group_for_model(const std::vector<Model>& models, const Model& current);
+Model models_resolve_group_effort(const GroupedModel& group, std::string_view preferred_effort = "");
+std::optional<Model> models_find_effort_variant(const GroupedModel& group, std::string_view effort);
