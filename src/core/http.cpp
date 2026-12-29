@@ -6,6 +6,7 @@
 #include <charconv>
 #include <chrono>
 #include <curl/curl.h>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -204,6 +205,7 @@ long http_stream_sse(const std::string& url, const std::map<std::string, std::st
     status = r.status;
     return true;
   };
+  std::string processing_error;
   req.content_receiver = [&](const char* data, size_t len, uint64_t, uint64_t) {
     if (cancelled()) return false;
     if (status >= 400) {
@@ -212,8 +214,9 @@ long http_stream_sse(const std::string& url, const std::map<std::string, std::st
     }
     try {
       sse_feed(ctx, std::string_view(data, len));
-    } catch (...) {
+    } catch (const std::exception& e) {
       processing_failed = true;
+      processing_error = e.what();
       return false;
     }
     return true;
@@ -237,7 +240,7 @@ long http_stream_sse(const std::string& url, const std::map<std::string, std::st
   if (cancelled()) {
     error_out = "Request aborted";
   } else if (processing_failed) {
-    error_out = "Response processing failed";
+    error_out = processing_error.empty() ? "Response processing failed" : processing_error;
   } else if (!result) {
     error_out = httplib::to_string(result.error());
   } else if (status >= 400) {
@@ -246,8 +249,8 @@ long http_stream_sse(const std::string& url, const std::map<std::string, std::st
     try {
       if (!ctx.buffer.empty()) sse_dispatch_line(ctx, ctx.buffer);
       sse_dispatch_line(ctx, "");
-    } catch (...) {
-      error_out = "Response processing failed";
+    } catch (const std::exception& e) {
+      error_out = e.what();
     }
   }
   return status;
