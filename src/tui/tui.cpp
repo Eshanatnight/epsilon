@@ -1102,6 +1102,48 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         } else {
           apply_effort_variant(arg);
         }
+      } else if (agent.config.use_acp && agent.model.api == "acp" && !agent.acp.available_efforts.empty()) {
+        auto apply_acp_effort = [&](const std::string& val) {
+          const auto norm = normalize_effort_name(val).value_or(to_lower_str(val));
+          auto it = std::ranges::find_if(agent.acp.available_efforts, [&](const AcpModelInfo& opt) {
+            return to_lower_str(opt.id) == norm || normalize_effort_name(opt.id).value_or("") == norm;
+          });
+          if (it == agent.acp.available_efforts.end()) {
+            std::string avail;
+            for (std::size_t i = 0; i < agent.acp.available_efforts.size(); ++i) {
+              if (i > 0) avail += ", ";
+              avail += agent.acp.available_efforts[i].id;
+            }
+            add_system_msg(std::format("Invalid effort \"{}\" for {}. Available: {}", val, agent.model.id, avail), true);
+            return;
+          }
+          if (agent.streaming.load()) {
+            add_system_msg("Cannot change ACP effort while a response is streaming.", true);
+            return;
+          }
+          if (acp_set_effort(agent.acp, it->id)) {
+            if (const auto lvl = parse_thinking_level(normalize_effort_name(it->id).value_or(it->id))) {
+              agent_save_model_thinking_level(agent, agent.model, *lvl);
+            }
+            add_system_msg(std::format("Effort set to {} ({})", it->name, agent.model.id));
+          } else {
+            const std::string err = agent.acp.last_error.empty() ? "Failed to set effort" : agent.acp.last_error;
+            add_system_msg("Failed to set effort: " + err, true);
+          }
+        };
+        if (arg.empty()) {
+          std::vector<PickerItem> items;
+          int cur_idx = 0;
+          for (std::size_t i = 0; i < agent.acp.available_efforts.size(); ++i) {
+            const auto& opt = agent.acp.available_efforts[i];
+            const bool is_cur = (opt.id == agent.acp.current_effort);
+            if (is_cur) cur_idx = static_cast<int>(i);
+            items.push_back(PickerItem{.value = opt.id, .primary = opt.name, .is_current = is_cur});
+          }
+          open_picker("Select Effort", "Model: " + agent.model.id, std::move(items), apply_acp_effort, false, cur_idx);
+        } else {
+          apply_acp_effort(arg);
+        }
       } else {
         if (arg.empty()) {
           std::vector<PickerItem> items;
@@ -1657,6 +1699,11 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       if (const auto grp = models_group_for_model(agent.models.models, agent.model); grp && !grp->variants.empty()) {
         fview.model_id = grp->base_id;
         if (const auto lvl = parse_thinking_level(grp->current_effort)) {
+          fview.model_reasoning = true;
+          fview.thinking_level = *lvl;
+        }
+      } else if (agent.model.api == "acp" && !agent.acp.current_effort.empty()) {
+        if (const auto lvl = parse_thinking_level(normalize_effort_name(agent.acp.current_effort).value_or(""))) {
           fview.model_reasoning = true;
           fview.thinking_level = *lvl;
         }
@@ -2263,6 +2310,21 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         if (agent.streaming.load() && next_model.api == "acp") {
           add_system_msg("Cannot change ACP effort while a response is streaming.", true);
         } else if (!agent_set_model(agent, next_model)) {
+          const std::string err = agent.acp.last_error.empty() ? "Failed to set effort" : agent.acp.last_error;
+          add_system_msg("Failed to set effort: " + err, true);
+        }
+      } else if (agent.config.use_acp && agent.model.api == "acp" && agent.acp.available_efforts.size() > 1) {
+        std::size_t idx = 0;
+        for (std::size_t i = 0; i < agent.acp.available_efforts.size(); ++i) {
+          if (agent.acp.available_efforts[i].id == agent.acp.current_effort) {
+            idx = (i + 1) % agent.acp.available_efforts.size();
+            break;
+          }
+        }
+        const std::string& next_eff = agent.acp.available_efforts[idx].id;
+        if (agent.streaming.load()) {
+          add_system_msg("Cannot change ACP effort while a response is streaming.", true);
+        } else if (!acp_set_effort(agent.acp, next_eff)) {
           const std::string err = agent.acp.last_error.empty() ? "Failed to set effort" : agent.acp.last_error;
           add_system_msg("Failed to set effort: " + err, true);
         }

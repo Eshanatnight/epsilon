@@ -37,6 +37,9 @@ struct AcpState {
   std::vector<AcpModelInfo> available_models;
   std::string model_config_id;
   bool use_config_option_for_model = false;
+  std::string current_effort;
+  std::vector<AcpModelInfo> available_efforts;
+  std::string effort_config_id;
   bool is_claude_acp = false;
   bool is_codex_acp = false;
   bool supports_std_system_prompt = false;
@@ -57,6 +60,7 @@ void acp_apply_session_models(AcpState& st, const nlohmann::json& session_result
 std::vector<Model> acp_catalog_models(const AcpState& st);
 bool acp_ensure_session(AcpState& st, const std::string& cwd);
 bool acp_set_model(AcpState& st, const std::string& model_id);
+bool acp_set_effort(AcpState& st, const std::string& effort);
 void acp_cancel_current(AcpState& st);
 AgentMessage acp_prompt(AcpState& st, const std::string& text, const std::vector<ContentBlock>& images,
                         const StreamCallbacks& cb, std::atomic<bool>* cancel_flag = nullptr);

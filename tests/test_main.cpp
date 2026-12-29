@@ -1630,6 +1630,41 @@ TEST_CASE("ACP model parsing from session/new models and configOptions") {
   CHECK(st2.current_model_id == "claude-b");
   CHECK(st2.use_config_option_for_model);
   CHECK(st2.model_config_id == "model_sel");
+
+  AcpState st3;
+  const nlohmann::json session_with_thought_level = {
+      {"sessionId", "s3"},
+      {"models",
+       {
+           {"currentModelId", "model-alpha"},
+           {"availableModels", nlohmann::json::array({
+                                   {{"modelId", "model-alpha"}, {"name", "Alpha"}},
+                               })},
+       }},
+      {"configOptions", nlohmann::json::array({
+                            {{"id", "model"},
+                             {"category", "model"},
+                             {"currentValue", "wrong-family"},
+                             {"options", nlohmann::json::array({
+                                             {{"value", "wrong-family"}, {"name", "Wrong"}},
+                                         })}},
+                            {{"id", "effort_lvl"},
+                             {"category", "thought_level"},
+                             {"currentValue", "medium"},
+                             {"options", nlohmann::json::array({
+                                             {{"value", "low"}, {"name", "Low"}},
+                                             {{"value", "medium"}, {"name", "Medium"}},
+                                             {{"value", "high"}, {"name", "High"}},
+                                         })}},
+                        })},
+  };
+  acp_apply_session_models(st3, session_with_thought_level);
+  CHECK(st3.current_model_id == "model-alpha");
+  CHECK_FALSE(st3.use_config_option_for_model);
+  REQUIRE(st3.available_efforts.size() == 3);
+  CHECK(st3.effort_config_id == "effort_lvl");
+  CHECK(st3.current_effort == "medium");
+  CHECK(st3.available_efforts[2].id == "high");
 }
 
 TEST_CASE("ACP model selection end-to-end with mock stdio server") {
