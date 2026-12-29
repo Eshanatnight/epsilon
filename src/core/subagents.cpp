@@ -335,6 +335,31 @@ std::vector<SubagentRunSummary> subagent_list_runs(const std::shared_ptr<Subagen
   return out;
 }
 
+int subagent_stop_runs(const std::shared_ptr<SubagentManager>& mgr, const std::string& id, bool stop_all) {
+  if (!mgr) return 0;
+  int stopped = 0;
+  std::vector<std::shared_ptr<SubagentRunEntry>> targets;
+  {
+    std::lock_guard<std::mutex> ml(mgr->mu);
+    if (stop_all || id.empty()) {
+      for (const auto& rid : mgr->run_order) {
+        if (auto it = mgr->runs.find(rid); it != mgr->runs.end()) targets.push_back(it->second);
+      }
+    } else if (auto it = mgr->runs.find(id); it != mgr->runs.end()) {
+      targets.push_back(it->second);
+    } else {
+      return -1;
+    }
+  }
+  for (const auto& e : targets) {
+    if (e->child && e->child->streaming.load()) {
+      e->child->cancel_flag.store(true);
+      ++stopped;
+    }
+  }
+  return stopped;
+}
+
 static void execute_child_turn(AgentContext& parent, const std::shared_ptr<SubagentRunEntry>& entry,
                                const std::string& prompt_text) {
   const auto agent_dir = parent.config.agent_dir;
@@ -960,27 +985,8 @@ std::vector<RegisteredTool> subagent_create_tools(AgentContext& parent) {
          if (!mgr) return make_tool_text("No subagent runs.");
          const std::string id = args.value("id", "");
          const bool stop_all = args.value("all", false);
-         int stopped = 0;
-         std::vector<std::shared_ptr<SubagentRunEntry>> targets;
-         {
-           std::lock_guard<std::mutex> ml(mgr->mu);
-           if (stop_all || id.empty()) {
-             for (const auto& rid : mgr->run_order) {
-               auto it = mgr->runs.find(rid);
-               if (it != mgr->runs.end()) targets.push_back(it->second);
-             }
-           } else {
-             auto it = mgr->runs.find(id);
-             if (it == mgr->runs.end()) return make_tool_error("Unknown subagent run id: " + id);
-             targets.push_back(it->second);
-           }
-         }
-         for (const auto& e : targets) {
-           if (e->child && e->child->streaming.load()) {
-             e->child->cancel_flag.store(true);
-             ++stopped;
-           }
-         }
+         const int stopped = subagent_stop_runs(mgr, id, stop_all);
+         if (stopped < 0) return make_tool_error("Unknown subagent run id: " + id);
          return make_tool_text("Requested stop for " + std::to_string(stopped) + " subagent run(s).");
        }});
 

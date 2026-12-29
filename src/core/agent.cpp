@@ -316,9 +316,30 @@ static std::int64_t estimate_tool_tokens(const ToolDefinition& def) {
   return chars == 0 ? 0 : static_cast<std::int64_t>((chars + 3) / 4);
 }
 
+static bool is_plan_mode_allowed_tool(std::string_view name) {
+  return name == "read" || name == "grep" || name == "find" || name == "ls" || name == "ask_question" ||
+         name == "tool_search" || name == "list_mcp_resources" || name == "list_mcp_resource_templates" ||
+         name == "read_mcp_resource" || name == "subagent_agents" || name == "subagent_status" ||
+         name == "subagent_wait";
+}
+
+void agent_set_plan_mode(AgentContext& ctx, bool enabled) {
+  ctx.plan_mode.store(enabled);
+  if (ctx.config.use_acp) {
+    std::vector<ToolDefinition> active_defs;
+    for (const auto& t : agent_active_tools(ctx)) active_defs.push_back(t.definition);
+    acp_prepare_tools(ctx.acp, active_defs);
+  }
+  agent_emit_event(ctx, {{"type", "plan_mode_changed"}, {"enabled", enabled}});
+}
+
 std::string agent_build_system_prompt(const AgentContext& ctx) {
   std::ostringstream oss;
   oss << build_base_system_prompt(ctx);
+  if (ctx.plan_mode.load()) {
+    oss << "\n\nPLAN MODE (READ-ONLY): Only inspect, search, analyze, and ask clarifying questions. "
+           "Do not attempt to edit files or run shell commands; present a concrete plan instead.";
+  }
   for (const auto& cf : ctx.ext.context_files) {
     oss << "\n\n" << cf;
   }
@@ -342,11 +363,15 @@ std::vector<RegisteredTool> agent_active_tools(AgentContext& ctx) {
   }
   auto mcp_tools = mcp_registered_tools(ctx.mcp_mutex, mcp_state_handle(ctx));
   all.insert(all.end(), mcp_tools.begin(), mcp_tools.end());
-  if (ctx.config.excluded_tools.empty()) return all;
+  const bool plan = ctx.plan_mode.load();
+  if (ctx.config.excluded_tools.empty() && !plan) return all;
 
   std::vector<RegisteredTool> filtered;
-  std::copy_if(all.begin(), all.end(), std::back_inserter(filtered),
-               [&](const RegisteredTool& t) { return !is_excluded_tool(ctx.config, t.definition.name); });
+  std::copy_if(all.begin(), all.end(), std::back_inserter(filtered), [&](const RegisteredTool& t) {
+    if (is_excluded_tool(ctx.config, t.definition.name)) return false;
+    if (plan && !is_plan_mode_allowed_tool(t.definition.name)) return false;
+    return true;
+  });
   return filtered;
 }
 

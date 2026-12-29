@@ -72,6 +72,7 @@ struct AgentContext : public std::enable_shared_from_this<AgentContext> {
   std::atomic<bool> streaming{false};
   std::atomic<bool> compacting{false};
   std::atomic<bool> cancel_flag{false};
+  std::atomic<bool> plan_mode{false};
   std::atomic<std::int64_t> last_activity_ms{0};
 
   ~AgentContext();
@@ -109,6 +110,7 @@ std::size_t agent_pending_count(AgentContext& ctx);
 
 std::string agent_build_system_prompt(const AgentContext& ctx);
 std::vector<RegisteredTool> agent_active_tools(AgentContext& ctx);
+void agent_set_plan_mode(AgentContext& ctx, bool enabled);
 
 struct ContextBreakdown {
   std::string model_provider;
