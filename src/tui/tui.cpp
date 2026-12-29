@@ -1030,34 +1030,57 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       return false;
     }
     if (cmd == "/resume") {
-      const auto list = session_list(agent.session, false);
-      std::vector<PickerItem> items;
-      for (const auto& s : list) {
-        if (s.message_count == 0) continue;
-        items.push_back(PickerItem{
-            .value = s.path,
-            .primary = s.name.empty() ? s.id.substr(0, 8) : s.name,
-            .secondary = s.first_message.substr(0, 48),
-        });
-      }
-      if (items.empty()) {
-        add_system_msg("No saved sessions for this directory.");
-      } else {
-        open_picker("Resume Session", "", std::move(items), [&](const std::string& path) {
-          if (auto loaded = session_load_file(agent.config.agent_dir, path, agent.session.persist)) {
-            agent_abort(agent);
-            if (agent_thread.joinable()) agent_thread.join();
-            if (agent.config.use_acp) acp_reset_session(agent.acp);
-            std::string resumed_id;
-            {
-              std::lock_guard<std::mutex> lock(agent.state_mutex);
-              agent.session = std::move(*loaded);
-              resumed_id = agent.session.header.id;
-            }
-            refresh_transcript_from_session();
-            add_system_msg("Resumed session: " + resumed_id);
+      const bool has_query = !arg.empty();
+      auto build_resume_items = [&, arg](bool all_dirs) {
+        std::vector<PickerItem> items;
+        for (const auto& hit : session_search(agent.session, arg, all_dirs)) {
+          const auto& s = hit.info;
+          std::string badge;
+          if (all_dirs && !s.cwd.empty()) {
+            const std::string bn = std::filesystem::path(s.cwd).filename().string();
+            badge = "[" + (bn.empty() ? s.cwd : bn) + "]";
           }
-        });
+          items.push_back(PickerItem{
+              .value = s.path,
+              .primary = s.name.empty() ? s.id.substr(0, 8) : s.name,
+              .secondary = hit.snippet.substr(0, 56),
+              .badge = std::move(badge),
+          });
+        }
+        return items;
+      };
+      auto all_dirs_flag = std::make_shared<bool>(has_query);
+      auto items = build_resume_items(*all_dirs_flag);
+      if (items.empty()) {
+        add_system_msg(has_query ? ("No sessions matching: " + arg) : "No saved sessions for this directory.");
+      } else {
+        const std::string hint = *all_dirs_flag ? "Scope: all projects (Tab to toggle current/all)"
+                                                : "Scope: current project (Tab to toggle current/all)";
+        open_picker(
+            "Resume Session", hint, std::move(items),
+            [&](const std::string& path) {
+              if (auto loaded = session_load_file(agent.config.agent_dir, path, agent.session.persist)) {
+                agent_abort(agent);
+                if (agent_thread.joinable()) agent_thread.join();
+                if (agent.config.use_acp) acp_reset_session(agent.acp);
+                std::string resumed_id;
+                {
+                  std::lock_guard<std::mutex> lock(agent.state_mutex);
+                  agent.session = std::move(*loaded);
+                  resumed_id = agent.session.header.id;
+                }
+                refresh_transcript_from_session();
+                add_system_msg("Resumed session: " + resumed_id);
+              }
+            },
+            true, 0, false, [&, all_dirs_flag, build_resume_items]() {
+              *all_dirs_flag = !*all_dirs_flag;
+              picker_all_items = build_resume_items(*all_dirs_flag);
+              picker_hint = *all_dirs_flag ? "Scope: all projects (Tab to toggle current/all)"
+                                           : "Scope: current project (Tab to toggle current/all)";
+              picker_selected = 0;
+              filter_picker_items();
+            });
       }
       return false;
     }

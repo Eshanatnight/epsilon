@@ -798,3 +798,45 @@ void prompt_history_append(const std::filesystem::path& path, const std::string&
   if (!ofs.is_open()) return;
   ofs << nlohmann::json({{"prompt", prompt}, {"timestamp", now_ms()}}).dump() << '\n';
 }
+
+std::vector<SessionSearchHit> session_search(const SessionState& state, const std::string& query, bool all_dirs) {
+  std::vector<SessionSearchHit> hits;
+  const std::string q = to_lower_str(trim_str(query));
+  for (const auto& info : session_list(state, all_dirs)) {
+    if (info.message_count == 0) continue;
+    if (q.empty()) {
+      hits.push_back(SessionSearchHit{info, info.first_message});
+      continue;
+    }
+    const std::string meta = to_lower_str(info.name + " " + info.id + " " + info.cwd + " " + info.first_message);
+    if (meta.contains(q)) {
+      hits.push_back(SessionSearchHit{info, info.first_message});
+      continue;
+    }
+    std::ifstream ifs(info.path);
+    if (!ifs.is_open()) continue;
+    std::string line;
+    std::string snippet;
+    while (std::getline(ifs, line)) {
+      if (line.empty()) continue;
+      try {
+        const auto j = nlohmann::json::parse(line);
+        if (j.value("type", "") != "message" || !j.contains("message")) continue;
+        const auto msg = agent_message_from_json(j["message"]);
+        const std::string txt = message_plain_text(msg);
+        const std::string low = to_lower_str(txt);
+        if (const auto pos = low.find(q); pos != std::string::npos) {
+          const std::size_t start = (pos > 24) ? (pos - 24) : 0;
+          const std::size_t len = std::min<std::size_t>(txt.size() - start, 80);
+          snippet = txt.substr(start, len);
+          std::ranges::replace(snippet, '\n', ' ');
+          break;
+        }
+      } catch (const nlohmann::json::exception&) {}
+    }
+    if (!snippet.empty()) {
+      hits.push_back(SessionSearchHit{info, std::move(snippet)});
+    }
+  }
+  return hits;
+}

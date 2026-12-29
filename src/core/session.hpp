@@ -65,6 +65,11 @@ struct SessionInfoSummary {
   std::size_t message_count = 0;
 };
 
+struct SessionSearchHit {
+  SessionInfoSummary info;
+  std::string snippet;
+};
+
 struct SessionStats {
   std::string session_file;
   std::string session_id;
@@ -109,6 +114,8 @@ std::optional<std::filesystem::path> session_find_latest_for_cwd(const std::file
                                                                  const std::string& cwd);
 
 std::vector<SessionInfoSummary> session_list(const SessionState& state, bool all_dirs = false);
+std::vector<SessionSearchHit> session_search(const SessionState& state, const std::string& query,
+                                             bool all_dirs = false);
 
 SessionState session_append_message(const SessionState& state, const AgentMessage& msg);
 SessionState session_append_model_change(const SessionState& state, const std::string& provider,

@@ -3604,3 +3604,36 @@ TEST_CASE("subagent_stop_runs handles empty, unknown, and all targets") {
   CHECK(subagent_stop_runs(mgr, "", true) == 0);
   CHECK(subagent_stop_runs(mgr, "does-not-exist", false) == -1);
 }
+
+TEST_CASE("session_search finds matches inside transcripts across directories") {
+  TempDir tmp;
+  const std::string cwd_a = (tmp.path / "proj-a").string();
+  const std::string cwd_b = (tmp.path / "proj-b").string();
+  std::filesystem::create_directories(cwd_a);
+  std::filesystem::create_directories(cwd_b);
+
+  auto s_a = session_create(tmp.path, cwd_a, std::nullopt, true);
+  AgentMessage u_a;
+  u_a.role = "user";
+  u_a.content.push_back({.type = "text", .text = "initial prompt alpha"});
+  s_a = session_append_message(std::move(s_a), u_a);
+  AgentMessage a_a;
+  a_a.role = "assistant";
+  a_a.content.push_back({.type = "text", .text = "fixed quantum-widget race condition"});
+  s_a = session_append_message(std::move(s_a), a_a);
+
+  auto s_b = session_create(tmp.path, cwd_b, std::nullopt, true);
+  AgentMessage u_b;
+  u_b.role = "user";
+  u_b.content.push_back({.type = "text", .text = "unrelated session beta"});
+  s_b = session_append_message(std::move(s_b), u_b);
+
+  // Searching from proj-b with all_dirs=false finds nothing.
+  CHECK(session_search(s_b, "quantum-widget", false).empty());
+
+  // Searching with all_dirs=true finds proj-a's session with a snippet.
+  const auto hits = session_search(s_b, "QUANTUM-WIDGET", true);
+  REQUIRE(hits.size() == 1);
+  CHECK(hits[0].info.id == s_a.header.id);
+  CHECK(hits[0].snippet.find("quantum-widget") != std::string::npos);
+}
