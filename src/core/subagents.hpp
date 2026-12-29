@@ -59,3 +59,4 @@ std::optional<SubagentDefinition> subagent_find_agent(const std::vector<Subagent
 
 std::vector<RegisteredTool> subagent_create_tools(AgentContext& parent);
 std::vector<SubagentRunSummary> subagent_list_runs(const std::shared_ptr<SubagentManager>& mgr);
+int subagent_stop_runs(const std::shared_ptr<SubagentManager>& mgr, const std::string& id = "", bool stop_all = false);

@@ -3597,3 +3597,10 @@ TEST_CASE("Read-only plan mode filters mutating tools and annotates system promp
   agent_set_plan_mode(*agent, false);
   CHECK(has_tool(agent_active_tools(*agent), "edit"));
 }
+
+TEST_CASE("subagent_stop_runs handles empty, unknown, and all targets") {
+  auto mgr = subagent_manager_create();
+  CHECK(subagent_stop_runs(nullptr, "missing", false) == 0);
+  CHECK(subagent_stop_runs(mgr, "", true) == 0);
+  CHECK(subagent_stop_runs(mgr, "does-not-exist", false) == -1);
+}

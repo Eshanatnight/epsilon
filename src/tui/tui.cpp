@@ -4,6 +4,7 @@
 #include "core/image.hpp"
 #include "core/json_util.hpp"
 #include "core/process.hpp"
+#include "core/subagents.hpp"
 #include "core/tools.hpp"
 #include "tui/render.hpp"
 
@@ -429,6 +430,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           {"/theme", "Select UI theme"},
           {"/mcp", "Manage MCP servers"},
           {"/skills", "Pick a skill"},
+          {"/subagents", "Inspect or stop subagent runs"},
           {"/settings", "Configure epsilon settings"},
           {"/copy", "Copy last assistant message to clipboard"},
           {"/session", "Show session info and stats"},
@@ -1373,9 +1375,59 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       add_system_msg(next ? "Plan mode enabled (read-only tools only)." : "Plan mode disabled (normal tool access).");
       return false;
     }
+    if (cmd == "/subagents") {
+      if (arg.starts_with("stop")) {
+        const std::string target = trim_str(arg.substr(4));
+        const bool stop_all = target.empty() || target == "all";
+        const int stopped = subagent_stop_runs(agent.subagents, stop_all ? "" : target, stop_all);
+        if (stopped < 0) add_system_msg("Unknown subagent run id: " + target, true);
+        else add_system_msg("Requested stop for " + std::to_string(stopped) + " subagent run(s).");
+        return false;
+      }
+      const auto runs = subagent_list_runs(agent.subagents);
+      if (runs.empty()) {
+        add_system_msg("No subagent runs in this session.");
+        return false;
+      }
+      std::vector<PickerItem> items;
+      for (const auto& r : runs) {
+        const std::string title = r.label.empty() ? r.id : (r.label + " (" + r.id + ")");
+        const std::string summary =
+            r.task.size() > 48 ? (r.task.substr(0, 48) + "...") : r.task;
+        items.push_back(PickerItem{
+            .value = r.id,
+            .primary = title,
+            .secondary = summary,
+            .badge = "[" + r.agent + " · " + r.status + "]",
+            .is_current = (r.status == "running"),
+        });
+      }
+      open_picker(
+          "Subagent Runs", "Enter to inspect (or stop if running) · /subagents stop all", std::move(items),
+          [&](const std::string& rid) {
+            for (const auto& r : subagent_list_runs(agent.subagents)) {
+              if (r.id != rid) continue;
+              if (r.status == "running") {
+                const int stopped = subagent_stop_runs(agent.subagents, rid, false);
+                add_system_msg(std::format("Requested stop for {} ({} stopped).", rid, stopped));
+              } else {
+                std::string details = std::format("Subagent {} [{}] — status: {}", r.id, r.agent, r.status);
+                if (!r.output_path.empty()) details += "\nOutput: " + r.output_path;
+                if (!r.error_message.empty()) details += "\nError: " + r.error_message;
+                if (!r.output_text.empty()) {
+                  details += "\n\n" + (r.output_text.size() > 600 ? r.output_text.substr(0, 600) + "..." : r.output_text);
+                }
+                add_system_msg(details, r.status == "error");
+              }
+              break;
+            }
+          },
+          true);
+      return false;
+    }
     if (cmd == "/help") {
       add_system_msg(
-          "Commands: /new /resume /name /fork /clone /import /export /share /tree /compact /context /plan /login /logout /model /scoped-models /effort /thinking /theme /mcp /skills /skill:name /settings /copy /session /changelog /bug /hotkeys /trust /reload /quit");
+          "Commands: /new /resume /name /fork /clone /import /export /share /tree /compact /context /plan /login /logout /model /scoped-models /effort /thinking /theme /mcp /skills /skill:name /subagents /settings /copy /session /changelog /bug /hotkeys /trust /reload /quit");
       return false;
     }
 
