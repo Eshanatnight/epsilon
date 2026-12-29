@@ -55,6 +55,16 @@ std::shared_ptr<AgentContext> agent_create(const AgentConfig& cfg, const AuthSta
     acp_prepare_tools(ctx->acp, active_defs);
     agent_refresh_acp_models(*ctx);
   }
+  if (const auto saved = agent_saved_thinking_level(*ctx, ctx->model)) {
+    if (const auto grp = models_group_for_model(ctx->models.models, ctx->model); grp && !grp->variants.empty()) {
+      const Model target = models_resolve_group_effort(*grp, thinking_to_string(*saved));
+      if (target.id != ctx->model.id && acp_set_model(ctx->acp, target.id)) {
+        ctx->model = target;
+      }
+    } else {
+      ctx->thinking_level = clamp_thinking_level(ctx->model, *saved);
+    }
+  }
   ctx->last_activity_ms.store(now_ms());
   ctx->subagents = subagent_manager_create();
 
@@ -147,13 +157,58 @@ bool agent_refresh_acp_models(AgentContext& ctx) {
   return true;
 }
 
+namespace {
+
+std::string model_thinking_key(const std::vector<Model>& catalog_models, const Model& m) {
+  if (const auto grp = models_group_for_model(catalog_models, m); grp && !grp->variants.empty()) {
+    return grp->provider + "/" + grp->base_id;
+  }
+  return m.provider + "/" + m.id;
+}
+
+std::optional<ThinkingLevel> find_saved_thinking_unlocked(const AgentContext& ctx, const Model& m) {
+  const auto& map = ctx.config.settings.model_thinking_levels;
+  if (map.empty()) return std::nullopt;
+  const std::string full = model_thinking_key(ctx.models.models, m);
+  if (auto it = map.find(full); it != map.end()) return it->second;
+  if (auto it = map.find(m.provider + "/" + m.id); it != map.end()) return it->second;
+  if (const auto grp = models_group_for_model(ctx.models.models, m); grp && !grp->variants.empty()) {
+    if (auto it = map.find(grp->base_id); it != map.end()) return it->second;
+  }
+  if (auto it = map.find(m.id); it != map.end()) return it->second;
+  return std::nullopt;
+}
+
+void persist_thinking_levels_unlocked(const AgentContext& ctx) {
+  if (ctx.config.agent_dir.empty()) return;
+  nlohmann::json obj = nlohmann::json::object();
+  for (const auto& [k, v] : ctx.config.settings.model_thinking_levels) {
+    obj[k] = thinking_to_string(v);
+  }
+  settings_patch_global(ctx.config.agent_dir, {{"modelThinkingLevels", std::move(obj)}});
+}
+
+} // namespace
+
+std::optional<ThinkingLevel> agent_saved_thinking_level(const AgentContext& ctx, const Model& m) {
+  return find_saved_thinking_unlocked(ctx, m);
+}
+
+void agent_save_model_thinking_level(AgentContext& ctx, const Model& m, ThinkingLevel lvl) {
+  std::lock_guard<std::mutex> lock(ctx.state_mutex);
+  const std::string key = model_thinking_key(ctx.models.models, m);
+  ctx.config.settings.model_thinking_levels[key] = lvl;
+  persist_thinking_levels_unlocked(ctx);
+}
+
 bool agent_set_model(AgentContext& ctx, const Model& m) {
   if (m.api == "acp" && (!ctx.acp.available_models.empty() || m.id != "agy")) {
     if (!acp_set_model(ctx.acp, m.id)) return false;
   }
   std::lock_guard<std::mutex> lock(ctx.state_mutex);
   ctx.model = m;
-  ctx.thinking_level = clamp_thinking_level(ctx.model, ctx.thinking_level);
+  const auto saved = find_saved_thinking_unlocked(ctx, ctx.model);
+  ctx.thinking_level = clamp_thinking_level(ctx.model, saved.value_or(ctx.thinking_level));
   ctx.session = session_append_model_change(std::move(ctx.session), ctx.model.provider, ctx.model.id);
   return true;
 }
@@ -164,6 +219,8 @@ void agent_set_thinking_level(AgentContext& ctx, ThinkingLevel lvl) {
     std::lock_guard<std::mutex> lock(ctx.state_mutex);
     clamped = clamp_thinking_level(ctx.model, lvl);
     ctx.thinking_level = clamped;
+    ctx.config.settings.model_thinking_levels[model_thinking_key(ctx.models.models, ctx.model)] = clamped;
+    persist_thinking_levels_unlocked(ctx);
     ctx.session = session_append_thinking_level_change(std::move(ctx.session), clamped);
   }
   agent_emit_event(ctx, {{"type", "thinking_level_changed"}, {"level", thinking_to_string(clamped)}});

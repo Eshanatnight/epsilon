@@ -3412,3 +3412,33 @@ TEST_CASE("Model effort splitting and grouping") {
     CHECK(groups[1].is_current);
   }
 }
+
+TEST_CASE("Per-model persisted effort/thinking levels") {
+  TempDir tmp;
+  const auto cat = models_load(tmp.path);
+  const auto sonnet = *models_get(cat, "anthropic", "claude-sonnet-4-5-20250929");
+  const auto gpt5 = *models_get(cat, "openai", "gpt-5");
+
+  AgentConfig cfg;
+  cfg.agent_dir = tmp.path;
+  cfg.cwd = tmp.path.string();
+  auto agent = agent_create(std::move(cfg), auth_load(tmp.path), cat,
+                            session_create(tmp.path, tmp.path.string(), std::nullopt, false),
+                            mcp_load(tmp.path, tmp.path.string(), false),
+                            ext_load(tmp.path, tmp.path.string(), {.trust_project = false}));
+
+  REQUIRE(agent_set_model(*agent, sonnet));
+  agent_set_thinking_level(*agent, ThinkingLevel::High);
+  CHECK(agent->thinking_level == ThinkingLevel::High);
+
+  REQUIRE(agent_set_model(*agent, gpt5));
+  agent_set_thinking_level(*agent, ThinkingLevel::Low);
+  CHECK(agent->thinking_level == ThinkingLevel::Low);
+
+  REQUIRE(agent_set_model(*agent, sonnet));
+  CHECK(agent->thinking_level == ThinkingLevel::High);
+
+  const auto reloaded = settings_load(tmp.path, tmp.path.string(), false);
+  CHECK(reloaded.model_thinking_levels.at("anthropic/claude-sonnet-4-5-20250929") == ThinkingLevel::High);
+  CHECK(reloaded.model_thinking_levels.at("openai/gpt-5") == ThinkingLevel::Low);
+}

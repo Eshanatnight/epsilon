@@ -883,10 +883,17 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
 
         if (!resolved_model) {
           const auto groups = models_group(agent.models.models, agent.model);
-          const std::string pref = suffix_effort.value_or(current_preferred_effort());
           for (const auto& g : groups) {
             if (!prov_filter.empty() && to_lower_str(g.provider) != to_lower_str(prov_filter)) continue;
             if (to_lower_str(g.base_id) == to_lower_str(id_filter)) {
+              std::string pref;
+              if (suffix_effort) {
+                pref = *suffix_effort;
+              } else if (const auto saved = agent_saved_thinking_level(agent, g.default_model)) {
+                pref = std::string(thinking_to_string(*saved));
+              } else {
+                pref = current_preferred_effort();
+              }
               resolved_model = models_resolve_group_effort(g, pref);
               display_id = g.base_id;
               matched_variant_group = !g.variants.empty();
@@ -973,7 +980,11 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
               const auto it = std::ranges::find_if(
                   groups, [&](const GroupedModel& g) { return (g.provider + "/" + g.base_id) == val; });
               if (it == groups.end()) return;
-              const Model target = models_resolve_group_effort(*it, current_preferred_effort());
+              std::string pref = current_preferred_effort();
+              if (const auto saved = agent_saved_thinking_level(agent, it->default_model)) {
+                pref = std::string(thinking_to_string(*saved));
+              }
+              const Model target = models_resolve_group_effort(*it, pref);
               if (agent.streaming.load() && target.api == "acp") {
                 add_system_msg("Cannot change ACP model while a response is streaming.", true);
                 return;
@@ -1068,6 +1079,9 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           }
           if (agent_set_model(agent, *target)) {
             const auto norm = normalize_effort_name(val).value_or(val);
+            if (const auto lvl = parse_thinking_level(norm)) {
+              agent_save_model_thinking_level(agent, *target, *lvl);
+            }
             add_system_msg(std::format("Effort set to {} ({})", norm, cur_grp->base_id));
           } else {
             const std::string err = agent.acp.last_error.empty() ? "Failed to set effort" : agent.acp.last_error;
