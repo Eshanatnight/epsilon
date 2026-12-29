@@ -78,33 +78,33 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           set -euo pipefail
-          cmake -S epsilon -B epsilon/build -G Ninja \
+          cmake -S . -B build -G Ninja \
             -DCMAKE_C_COMPILER=gcc-14 \
             -DCMAKE_CXX_COMPILER=g++-14 \
             -DCMAKE_BUILD_TYPE=Release
-          cmake --build epsilon/build --parallel
-          ctest --test-dir epsilon/build --output-on-failure
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure
 
       - name: Configure, build, and test (macOS)
         if: runner.os == 'macOS'
         run: |
           set -euo pipefail
-          cmake -S epsilon -B epsilon/build -G Ninja \
+          cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
-          cmake --build epsilon/build --parallel
-          ctest --test-dir epsilon/build --output-on-failure
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure
 
       - name: Configure, build, and test (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          cmake -S epsilon -B epsilon/build -A x64 `
+          cmake -S . -B build -A x64 `
             -DOPENSSL_ROOT_DIR="C:/Program Files/OpenSSL-Win64"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build epsilon/build --config Release --parallel
+          cmake --build build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ctest --test-dir epsilon/build -C Release --output-on-failure
+          ctest --test-dir build -C Release --output-on-failure
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package archive (Unix)
@@ -113,9 +113,9 @@ jobs:
           set -euo pipefail
           pkg="epsilon-${RELEASE_TAG}-${{ matrix.target }}"
           mkdir -p "dist/${pkg}"
-          cp epsilon/build/ep "dist/${pkg}/ep"
-          cp epsilon/LICENSE "dist/${pkg}/LICENSE"
-          cp epsilon/README.md "dist/${pkg}/README.md"
+          cp build/ep "dist/${pkg}/ep"
+          cp LICENSE "dist/${pkg}/LICENSE"
+          cp README.md "dist/${pkg}/README.md"
           tar -C dist -czf "dist/${pkg}.tar.gz" "${pkg}"
 
       - name: Package archive (Windows)
@@ -125,11 +125,11 @@ jobs:
           $pkg = "epsilon-$env:RELEASE_TAG-${{ matrix.target }}"
           $stage = "dist/$pkg"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "epsilon/build/Release/ep.exe" "$stage/ep.exe"
+          Copy-Item "build/Release/ep.exe" "$stage/ep.exe"
           Copy-Item "C:/Program Files/OpenSSL-Win64/bin/libcrypto-3-x64.dll" $stage -ErrorAction Stop
           Copy-Item "C:/Program Files/OpenSSL-Win64/bin/libssl-3-x64.dll" $stage -ErrorAction Stop
-          Copy-Item "epsilon/LICENSE" "$stage/LICENSE"
-          Copy-Item "epsilon/README.md" "$stage/README.md"
+          Copy-Item "LICENSE" "$stage/LICENSE"
+          Copy-Item "README.md" "$stage/README.md"
           Compress-Archive -Path $stage -DestinationPath "dist/$pkg.zip" -Force
 
       - name: Upload artifact

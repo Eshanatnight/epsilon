@@ -5,15 +5,15 @@ on:
     branches:
       - main
     paths:
-      - 'epsilon/src/**'
-      - 'epsilon/tests/**'
-      - 'epsilon/.clang-format'
+      - 'src/**'
+      - 'tests/**'
+      - '.clang-format'
       - '.github/workflows/clang-format.yml'
   pull_request:
     paths:
-      - 'epsilon/src/**'
-      - 'epsilon/tests/**'
-      - 'epsilon/.clang-format'
+      - 'src/**'
+      - 'tests/**'
+      - '.clang-format'
       - '.github/workflows/clang-format.yml'
   workflow_dispatch:
 
@@ -40,7 +40,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ca-certificates curl gnupg
-          # epsilon/.clang-format uses KeepEmptyLines (clang-format 19+); LLVM 23 matches local dev.
+          # .clang-format uses KeepEmptyLines (clang-format 19+); LLVM 23 matches local dev.
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
             | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/llvm.gpg
           echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" \
@@ -53,6 +53,6 @@ jobs:
         run: |
           set -euo pipefail
           mapfile -d '' files < <(
-            find epsilon/src epsilon/tests -type f \( -name '*.cpp' -o -name '*.hpp' \) -print0 | sort -z
+            find src tests -type f \( -name '*.cpp' -o -name '*.hpp' \) -print0 | sort -z
           )
-          clang-format-23 --dry-run --Werror --style=file:epsilon/.clang-format "${files[@]}"
+          clang-format-23 --dry-run --Werror --style=file:.clang-format "${files[@]}"

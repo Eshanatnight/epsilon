@@ -5,19 +5,19 @@ on:
     branches:
       - main
     paths:
-      - 'epsilon/src/**'
-      - 'epsilon/tests/**'
-      - 'epsilon/CMakeLists.txt'
-      - 'epsilon/.clang-tidy'
-      - 'epsilon/.clang-format'
+      - 'src/**'
+      - 'tests/**'
+      - 'CMakeLists.txt'
+      - '.clang-tidy'
+      - '.clang-format'
       - '.github/workflows/clang-tidy.yml'
   pull_request:
     paths:
-      - 'epsilon/src/**'
-      - 'epsilon/tests/**'
-      - 'epsilon/CMakeLists.txt'
-      - 'epsilon/.clang-tidy'
-      - 'epsilon/.clang-format'
+      - 'src/**'
+      - 'tests/**'
+      - 'CMakeLists.txt'
+      - '.clang-tidy'
+      - '.clang-format'
       - '.github/workflows/clang-tidy.yml'
   workflow_dispatch:
 
@@ -53,7 +53,7 @@ jobs:
             libssl-dev \
             ninja-build \
             pkg-config
-          # LLVM 23 matches local dev and supports FormatStyle/C++23 checks in epsilon/.clang-tidy.
+          # LLVM 23 matches local dev and supports FormatStyle/C++23 checks in .clang-tidy.
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
             | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/llvm.gpg
           echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" \
@@ -68,7 +68,7 @@ jobs:
           set -euo pipefail
           # Linux CMake requires GCC 14+ for C++23 libstdc++; this also generates compile_commands.json
           # and fetches/configures FetchContent headers needed by clang-tidy.
-          cmake -S epsilon -B epsilon/build -G Ninja \
+          cmake -S . -B build -G Ninja \
             -DCMAKE_C_COMPILER=gcc-14 \
             -DCMAKE_CXX_COMPILER=g++-14 \
             -DCMAKE_BUILD_TYPE=Debug \
@@ -80,9 +80,9 @@ jobs:
           set -euo pipefail
           run-clang-tidy-23 \
             -clang-tidy-binary clang-tidy-23 \
-            -p epsilon/build \
-            -config-file epsilon/.clang-tidy \
+            -p build \
+            -config-file .clang-tidy \
             -warnings-as-errors='*' \
             -j "$(nproc)" \
             -hide-progress \
-            "$(pwd)/epsilon/(src|tests)/.*\.cpp$"
+            "$(pwd)/(src|tests)/.*\.cpp$"
