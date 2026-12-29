@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <format>
+#include <fstream>
 #include <iterator>
 #include <limits>
 #include <sstream>
@@ -331,6 +332,127 @@ void agent_set_plan_mode(AgentContext& ctx, bool enabled) {
     acp_prepare_tools(ctx.acp, active_defs);
   }
   agent_emit_event(ctx, {{"type", "plan_mode_changed"}, {"enabled", enabled}});
+}
+
+void agent_begin_checkpoint(AgentContext& ctx, const std::string& label) {
+  std::lock_guard<std::mutex> lock(ctx.state_mutex);
+  const std::string id = "cp_" + std::to_string(ctx.next_checkpoint_seq++);
+  ctx.active_checkpoint_id = id;
+  std::string trimmed = trim_str(label);
+  if (trimmed.size() > 64) trimmed = trimmed.substr(0, 64) + "...";
+  ctx.checkpoints.push_back(WorkspaceCheckpoint{
+      .id = id,
+      .entry_id = ctx.session.leaf_id.value_or(""),
+      .label = std::move(trimmed),
+      .timestamp = now_ms(),
+      .files = {},
+  });
+}
+
+void agent_record_file_snapshot(AgentContext& ctx, const std::string& raw_path) {
+  if (raw_path.empty()) return;
+  std::filesystem::path target(raw_path);
+  if (target.is_relative() && !ctx.config.cwd.empty()) {
+    target = std::filesystem::path(ctx.config.cwd) / target;
+  }
+  std::error_code ec;
+  target = std::filesystem::weakly_canonical(target, ec);
+  if (ec) target = std::filesystem::path(raw_path);
+  const std::string abs_path = target.string();
+
+  constexpr std::uintmax_t MAX_SNAPSHOT_BYTES = 16ULL * 1024ULL * 1024ULL;
+  std::lock_guard<std::mutex> lock(ctx.state_mutex);
+  if (ctx.active_checkpoint_id.empty()) {
+    const std::string id = "cp_" + std::to_string(ctx.next_checkpoint_seq++);
+    ctx.active_checkpoint_id = id;
+    ctx.checkpoints.push_back(WorkspaceCheckpoint{
+        .id = id,
+        .entry_id = ctx.session.leaf_id.value_or(""),
+        .label = target.filename().string(),
+        .timestamp = now_ms(),
+        .files = {},
+    });
+  }
+  auto it = std::ranges::find_if(
+      ctx.checkpoints, [&](const WorkspaceCheckpoint& cp) { return cp.id == ctx.active_checkpoint_id; });
+  if (it == ctx.checkpoints.end()) return;
+  const bool already =
+      std::ranges::any_of(it->files, [&](const FileSnapshot& fs) { return fs.path == abs_path; });
+  if (already) return;
+
+  FileSnapshot snap;
+  snap.path = abs_path;
+  ec.clear();
+  if (std::filesystem::exists(target, ec) && std::filesystem::is_regular_file(target, ec)) {
+    const auto sz = std::filesystem::file_size(target, ec);
+    if (!ec && sz <= MAX_SNAPSHOT_BYTES) {
+      std::ifstream ifs(target, std::ios::binary);
+      if (ifs) {
+        snap.existed = true;
+        snap.content.assign(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+      } else {
+        return;
+      }
+    } else {
+      return;
+    }
+  }
+  it->files.push_back(std::move(snap));
+}
+
+std::vector<WorkspaceCheckpoint> agent_list_checkpoints(AgentContext& ctx) {
+  std::lock_guard<std::mutex> lock(ctx.state_mutex);
+  std::vector<WorkspaceCheckpoint> out;
+  for (const auto& cp : ctx.checkpoints) {
+    if (!cp.files.empty()) out.push_back(cp);
+  }
+  return out;
+}
+
+std::pair<bool, std::string> agent_rewind_checkpoint(AgentContext& ctx, const std::string& checkpoint_id) {
+  std::vector<WorkspaceCheckpoint> to_restore;
+  std::string target_entry;
+  std::string target_label;
+  {
+    std::lock_guard<std::mutex> lock(ctx.state_mutex);
+    const auto it = std::ranges::find_if(
+        ctx.checkpoints, [&](const WorkspaceCheckpoint& cp) { return cp.id == checkpoint_id; });
+    if (it == ctx.checkpoints.end()) {
+      return {false, "Unknown checkpoint: " + checkpoint_id};
+    }
+    target_entry = it->entry_id;
+    target_label = it->label;
+    to_restore.assign(it, ctx.checkpoints.end());
+    ctx.checkpoints.erase(it, ctx.checkpoints.end());
+    ctx.active_checkpoint_id.clear();
+  }
+
+  std::size_t restored = 0;
+  std::size_t removed = 0;
+  for (auto cp_it = to_restore.rbegin(); cp_it != to_restore.rend(); ++cp_it) {
+    for (auto f_it = cp_it->files.rbegin(); f_it != cp_it->files.rend(); ++f_it) {
+      const std::filesystem::path p(f_it->path);
+      std::error_code ec;
+      if (f_it->existed) {
+        if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
+        std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+        if (ofs) {
+          ofs.write(f_it->content.data(), static_cast<std::streamsize>(f_it->content.size()));
+          ++restored;
+        }
+      } else {
+        if (std::filesystem::remove(p, ec)) ++removed;
+      }
+    }
+  }
+
+  if (!target_entry.empty()) {
+    std::lock_guard<std::mutex> lock(ctx.state_mutex);
+    auto [next_sess, ok] = session_branch_to(ctx.session, target_entry);
+    if (ok) ctx.session = std::move(next_sess);
+  }
+  return {true, std::format("Rewound to {} ({}): {} file(s) restored, {} removed.", checkpoint_id, target_label,
+                            restored, removed)};
 }
 
 std::string agent_build_system_prompt(const AgentContext& ctx) {
@@ -728,6 +850,7 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
       !h.additional_context.empty()) {
     text += "\n\n<hook-context>\n" + h.additional_context + "\n</hook-context>";
   }
+  agent_begin_checkpoint(ctx, text);
   const AgentMessage initial_user = make_user_message(text, images);
   {
     std::lock_guard<std::mutex> lock(ctx.state_mutex);
@@ -1068,6 +1191,9 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
       if (pre_hook.blocked) {
         tr = {.content = {{.type = "text", .text = pre_hook.reason}}, .is_error = true};
       } else if (it != tools_list.end()) {
+        if ((tc.name == "edit" || tc.name == "write") && tc.arguments.is_object()) {
+          agent_record_file_snapshot(ctx, tc.arguments.value("path", ""));
+        }
         ToolContext tctx;
         tctx.cwd = ctx.config.cwd;
         tctx.session_id = ctx.session.header.id;

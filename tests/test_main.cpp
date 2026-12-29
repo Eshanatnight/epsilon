@@ -3604,3 +3604,94 @@ TEST_CASE("subagent_stop_runs handles empty, unknown, and all targets") {
   CHECK(subagent_stop_runs(mgr, "", true) == 0);
   CHECK(subagent_stop_runs(mgr, "does-not-exist", false) == -1);
 }
+
+TEST_CASE("session_search finds matches inside transcripts across directories") {
+  TempDir tmp;
+  const std::string cwd_a = (tmp.path / "proj-a").string();
+  const std::string cwd_b = (tmp.path / "proj-b").string();
+  std::filesystem::create_directories(cwd_a);
+  std::filesystem::create_directories(cwd_b);
+
+  auto s_a = session_create(tmp.path, cwd_a, std::nullopt, true);
+  AgentMessage u_a;
+  u_a.role = "user";
+  u_a.content.push_back({.type = "text", .text = "initial prompt alpha"});
+  s_a = session_append_message(std::move(s_a), u_a);
+  AgentMessage a_a;
+  a_a.role = "assistant";
+  a_a.content.push_back({.type = "text", .text = "fixed quantum-widget race condition"});
+  s_a = session_append_message(std::move(s_a), a_a);
+
+  auto s_b = session_create(tmp.path, cwd_b, std::nullopt, true);
+  AgentMessage u_b;
+  u_b.role = "user";
+  u_b.content.push_back({.type = "text", .text = "unrelated session beta"});
+  s_b = session_append_message(std::move(s_b), u_b);
+
+  // Searching from proj-b with all_dirs=false finds nothing.
+  CHECK(session_search(s_b, "quantum-widget", false).empty());
+
+  // Searching with all_dirs=true finds proj-a's session with a snippet.
+  const auto hits = session_search(s_b, "QUANTUM-WIDGET", true);
+  REQUIRE(hits.size() == 1);
+  CHECK(hits[0].info.id == s_a.header.id);
+  CHECK(hits[0].snippet.find("quantum-widget") != std::string::npos);
+}
+
+TEST_CASE("Workspace checkpoints record snapshots and /rewind restores files") {
+  TempDir tmp;
+  const auto existing = tmp.path / "existing.txt";
+  const auto created = tmp.path / "created.txt";
+  {
+    std::ofstream ofs(existing);
+    ofs << "original content";
+  }
+
+  AgentConfig cfg;
+  cfg.agent_dir = tmp.path;
+  cfg.cwd = tmp.path.string();
+  auto agent = agent_create(std::move(cfg), auth_load(tmp.path), models_load(tmp.path),
+                            session_create(tmp.path, tmp.path.string(), std::nullopt, false),
+                            mcp_load(tmp.path, tmp.path.string(), false),
+                            ext_load(tmp.path, tmp.path.string(), {.trust_project = false}));
+
+  AgentMessage u1;
+  u1.role = "user";
+  u1.content.push_back({.type = "text", .text = "turn 1"});
+  agent->session = session_append_message(std::move(agent->session), u1);
+  const std::string leaf_before = *agent->session.leaf_id;
+
+  agent_begin_checkpoint(*agent, "edit existing and create new");
+  agent_record_file_snapshot(*agent, "existing.txt");
+  agent_record_file_snapshot(*agent, "created.txt");
+  {
+    std::ofstream ofs(existing, std::ios::trunc);
+    ofs << "modified once";
+  }
+  // A second snapshot in the same checkpoint must keep the original contents.
+  agent_record_file_snapshot(*agent, "existing.txt");
+  {
+    std::ofstream ofs(existing, std::ios::trunc);
+    ofs << "modified twice";
+  }
+  {
+    std::ofstream ofs(created);
+    ofs << "brand new file";
+  }
+
+  const auto cps = agent_list_checkpoints(*agent);
+  REQUIRE(cps.size() == 1);
+  CHECK(cps[0].files.size() == 2);
+
+  const auto [ok, msg] = agent_rewind_checkpoint(*agent, cps[0].id);
+  CHECK(ok);
+  CHECK(msg.find("1 file(s) restored") != std::string::npos);
+  CHECK(msg.find("1 removed") != std::string::npos);
+
+  std::ifstream ifs(existing);
+  std::string restored((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+  CHECK(restored == "original content");
+  CHECK_FALSE(std::filesystem::exists(created));
+  CHECK(agent->session.leaf_id == leaf_before);
+  CHECK(agent_list_checkpoints(*agent).empty());
+}

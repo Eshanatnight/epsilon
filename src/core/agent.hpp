@@ -53,6 +53,20 @@ struct QueuedMsg {
   std::vector<ContentBlock> images;
 };
 
+struct FileSnapshot {
+  std::string path;
+  bool existed = false;
+  std::string content;
+};
+
+struct WorkspaceCheckpoint {
+  std::string id;
+  std::string entry_id;
+  std::string label;
+  std::int64_t timestamp = 0;
+  std::vector<FileSnapshot> files;
+};
+
 struct AgentContext : public std::enable_shared_from_this<AgentContext> {
   AgentConfig config;
   AuthState auth;
@@ -85,6 +99,9 @@ struct AgentContext : public std::enable_shared_from_this<AgentContext> {
   std::int64_t streaming_output_chars = 0;
   std::deque<QueuedMsg> steering_queue;
   std::deque<QueuedMsg> follow_up_queue;
+  std::vector<WorkspaceCheckpoint> checkpoints;
+  int next_checkpoint_seq = 1;
+  std::string active_checkpoint_id;
 
   std::mutex listeners_mutex;
   std::vector<EventListener> listeners;
@@ -111,6 +128,10 @@ std::size_t agent_pending_count(AgentContext& ctx);
 std::string agent_build_system_prompt(const AgentContext& ctx);
 std::vector<RegisteredTool> agent_active_tools(AgentContext& ctx);
 void agent_set_plan_mode(AgentContext& ctx, bool enabled);
+void agent_begin_checkpoint(AgentContext& ctx, const std::string& label);
+void agent_record_file_snapshot(AgentContext& ctx, const std::string& raw_path);
+std::vector<WorkspaceCheckpoint> agent_list_checkpoints(AgentContext& ctx);
+std::pair<bool, std::string> agent_rewind_checkpoint(AgentContext& ctx, const std::string& checkpoint_id);
 
 struct ContextBreakdown {
   std::string model_provider;
