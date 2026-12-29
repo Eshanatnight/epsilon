@@ -222,6 +222,69 @@ int run_rpc_mode(AgentContext& agent) {
       nlohmann::json arr = nlohmann::json::array();
       for (const auto& m : agent.models.models) arr.push_back(model_to_json(m));
       send_resp(id, cmd, true, {{"models", arr}});
+    } else if (cmd == "get_grouped_models") {
+      nlohmann::json arr = nlohmann::json::array();
+      for (const auto& g : models_group(agent.models.models, agent.model)) {
+        nlohmann::json effs = nlohmann::json::array();
+        for (const auto& v : g.variants) {
+          effs.push_back({{"effort", v.effort}, {"modelId", v.model.id}, {"name", v.model.name}});
+        }
+        arr.push_back({{"provider", g.provider},
+                       {"baseId", g.base_id},
+                       {"baseName", g.base_name},
+                       {"defaultModelId", g.default_model.id},
+                       {"isCurrent", g.is_current},
+                       {"currentEffort", g.current_effort},
+                       {"efforts", std::move(effs)}});
+      }
+      send_resp(id, cmd, true, {{"models", arr}});
+    } else if (cmd == "get_available_efforts") {
+      nlohmann::json arr = nlohmann::json::array();
+      std::string current_effort;
+      if (const auto grp = models_group_for_model(agent.models.models, agent.model); grp && !grp->variants.empty()) {
+        for (const auto& v : grp->variants) arr.push_back(v.effort);
+        current_effort = grp->current_effort;
+      } else if (agent.config.use_acp && agent.model.api == "acp" && !agent.acp.available_efforts.empty()) {
+        for (const auto& e : agent.acp.available_efforts) arr.push_back(e.id);
+        current_effort = agent.acp.current_effort;
+      } else {
+        for (auto l : available_thinking_levels(agent.model)) arr.push_back(thinking_to_string(l));
+        current_effort = std::string(thinking_to_string(agent.thinking_level));
+      }
+      send_resp(id, cmd, true, {{"efforts", arr}, {"current", current_effort}});
+    } else if (cmd == "set_effort") {
+      const std::string want = req.contains("effort") ? req.value("effort", "") : req.value("level", "");
+      if (const auto grp = models_group_for_model(agent.models.models, agent.model); grp && !grp->variants.empty()) {
+        if (const auto target = models_find_effort_variant(*grp, want)) {
+          if (agent_set_model(agent, *target)) {
+            const auto norm = normalize_effort_name(want).value_or(want);
+            if (const auto lvl = parse_thinking_level(norm)) {
+              agent_save_model_thinking_level(agent, *target, *lvl);
+            }
+            send_resp(id, cmd, true, {{"effort", norm}, {"modelId", target->id}});
+          } else {
+            send_resp(id, cmd, false, nullptr,
+                      agent.acp.last_error.empty() ? "Failed to set effort" : agent.acp.last_error);
+          }
+        } else {
+          send_resp(id, cmd, false, nullptr, "Invalid effort for model");
+        }
+      } else if (agent.config.use_acp && agent.model.api == "acp" && !agent.acp.available_efforts.empty()) {
+        if (acp_set_effort(agent.acp, want)) {
+          if (const auto lvl = parse_thinking_level(normalize_effort_name(want).value_or(want))) {
+            agent_save_model_thinking_level(agent, agent.model, *lvl);
+          }
+          send_resp(id, cmd, true, {{"effort", want}});
+        } else {
+          send_resp(id, cmd, false, nullptr,
+                    agent.acp.last_error.empty() ? "Failed to set effort" : agent.acp.last_error);
+        }
+      } else if (auto norm = normalize_effort_name(want)) {
+        if (auto lvl = parse_thinking_level(*norm)) {
+          agent_set_thinking_level(agent, *lvl);
+          send_resp(id, cmd, true, {{"effort", thinking_to_string(agent.thinking_level)}});
+        } else send_resp(id, cmd, false, nullptr, "Invalid effort");
+      } else send_resp(id, cmd, false, nullptr, "Invalid effort");
     } else if (cmd == "set_thinking_level") {
       if (auto lvl = parse_thinking_level(req.value("level", ""))) {
         agent_set_thinking_level(agent, *lvl);
