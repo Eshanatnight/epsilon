@@ -2,7 +2,10 @@
 
 #include "core/json_util.hpp"
 
+#include <charconv>
+#include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <sstream>
 #include <utility>
 
@@ -257,6 +260,32 @@ CliOptions parse_cli_args(const std::vector<std::string>& args, const std::files
       if (flag == "--no-mcp") {
         if (!no_value_allowed()) return opts;
         opts.no_mcp = true;
+        continue;
+      }
+      if (flag == "--max-turns") {
+        std::string v;
+        if (!take_value(v)) return opts;
+        int parsed = 0;
+        const char* end = v.data() + v.size();
+        const auto [ptr, ec] = std::from_chars(v.data(), end, parsed);
+        if (ec != std::errc{} || ptr != end || parsed <= 0) {
+          opts.error = "Invalid --max-turns value \"" + v + "\". Expected a positive integer.";
+          return opts;
+        }
+        opts.max_turns = parsed;
+        continue;
+      }
+      if (flag == "--max-cost") {
+        std::string v;
+        if (!take_value(v)) return opts;
+        double parsed = 0.0;
+        char* end = nullptr;
+        parsed = std::strtod(v.c_str(), &end);
+        if (v.empty() || end != v.c_str() + v.size() || !std::isfinite(parsed) || parsed < 0.0) {
+          opts.error = "Invalid --max-cost value \"" + v + "\". Expected a non-negative number.";
+          return opts;
+        }
+        opts.max_cost = parsed;
         continue;
       }
       if (flag == "--offline") {

@@ -66,6 +66,8 @@ Options:
   -nbt, --no-builtin-tools    Disable built-in tools
   -nt, --no-tools             Disable all tools
   --no-mcp                    Disable MCP servers
+  --max-turns <n>             Stop after at most <n> model turns per prompt
+  --max-cost <usd>            Stop once session cost reaches <usd>
 
   --skill <path>              Additional skill path (repeatable)
   -ns, --no-skills            Disable skill discovery
@@ -492,6 +494,8 @@ int main(int argc, char* argv[]) try {
   acfg.custom_system_prompt = custom_sys_prompt;
   acfg.append_system_prompts = append_sys_prompts;
   acfg.project_trusted = project_trusted;
+  acfg.max_turns = opts.max_turns;
+  acfg.max_cost = opts.max_cost;
   acfg.settings = settings;
   acfg.use_acp = effective_use_acp;
   acfg.acp_command = acp_command;
