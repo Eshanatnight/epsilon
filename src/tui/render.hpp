@@ -57,7 +57,6 @@ struct FooterView {
 // Theme & formatting helpers
 ftxui::Color to_ftxui_color(const Theme& theme, std::string_view token);
 std::string thinking_border_token(ThinkingLevel lvl);
-std::string format_tokens_compact(std::int64_t count);
 std::string format_cwd_tilde(std::string_view cwd);
 std::string shorten_path_for_tool(std::string_view raw_path, std::string_view cwd);
 std::string spinner_glyph(int frame);
