@@ -3637,3 +3637,61 @@ TEST_CASE("session_search finds matches inside transcripts across directories") 
   CHECK(hits[0].info.id == s_a.header.id);
   CHECK(hits[0].snippet.find("quantum-widget") != std::string::npos);
 }
+
+TEST_CASE("Workspace checkpoints record snapshots and /rewind restores files") {
+  TempDir tmp;
+  const auto existing = tmp.path / "existing.txt";
+  const auto created = tmp.path / "created.txt";
+  {
+    std::ofstream ofs(existing);
+    ofs << "original content";
+  }
+
+  AgentConfig cfg;
+  cfg.agent_dir = tmp.path;
+  cfg.cwd = tmp.path.string();
+  auto agent = agent_create(std::move(cfg), auth_load(tmp.path), models_load(tmp.path),
+                            session_create(tmp.path, tmp.path.string(), std::nullopt, false),
+                            mcp_load(tmp.path, tmp.path.string(), false),
+                            ext_load(tmp.path, tmp.path.string(), {.trust_project = false}));
+
+  AgentMessage u1;
+  u1.role = "user";
+  u1.content.push_back({.type = "text", .text = "turn 1"});
+  agent->session = session_append_message(std::move(agent->session), u1);
+  const std::string leaf_before = *agent->session.leaf_id;
+
+  agent_begin_checkpoint(*agent, "edit existing and create new");
+  agent_record_file_snapshot(*agent, "existing.txt");
+  agent_record_file_snapshot(*agent, "created.txt");
+  {
+    std::ofstream ofs(existing, std::ios::trunc);
+    ofs << "modified once";
+  }
+  // A second snapshot in the same checkpoint must keep the original contents.
+  agent_record_file_snapshot(*agent, "existing.txt");
+  {
+    std::ofstream ofs(existing, std::ios::trunc);
+    ofs << "modified twice";
+  }
+  {
+    std::ofstream ofs(created);
+    ofs << "brand new file";
+  }
+
+  const auto cps = agent_list_checkpoints(*agent);
+  REQUIRE(cps.size() == 1);
+  CHECK(cps[0].files.size() == 2);
+
+  const auto [ok, msg] = agent_rewind_checkpoint(*agent, cps[0].id);
+  CHECK(ok);
+  CHECK(msg.find("1 file(s) restored") != std::string::npos);
+  CHECK(msg.find("1 removed") != std::string::npos);
+
+  std::ifstream ifs(existing);
+  std::string restored((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+  CHECK(restored == "original content");
+  CHECK_FALSE(std::filesystem::exists(created));
+  CHECK(agent->session.leaf_id == leaf_before);
+  CHECK(agent_list_checkpoints(*agent).empty());
+}

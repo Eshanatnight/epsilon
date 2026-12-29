@@ -413,6 +413,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           {"/resume", "Resume a saved session"},
           {"/name", "Set session display name"},
           {"/fork", "Fork from a previous message"},
+          {"/rewind", "Restore files and branch to a checkpoint"},
           {"/clone", "Clone current branch"},
           {"/import", "Import session file"},
           {"/export", "Export session to HTML or JSONL"},
@@ -1448,9 +1449,40 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           true);
       return false;
     }
+    if (cmd == "/rewind") {
+      if (!arg.empty()) {
+        const auto [ok, msg] = agent_rewind_checkpoint(agent, arg);
+        if (ok) refresh_transcript_from_session();
+        add_system_msg(msg, !ok);
+        return false;
+      }
+      const auto cps = agent_list_checkpoints(agent);
+      if (cps.empty()) {
+        add_system_msg("No workspace checkpoints recorded in this session.");
+        return false;
+      }
+      std::vector<PickerItem> items;
+      for (auto it = cps.rbegin(); it != cps.rend(); ++it) {
+        items.push_back(PickerItem{
+            .value = it->id,
+            .primary = it->id,
+            .secondary = it->label,
+            .badge = "[" + std::to_string(it->files.size()) + " file(s)]",
+        });
+      }
+      open_picker(
+          "Rewind Checkpoint", "Restores modified/created files and rewinds session branch", std::move(items),
+          [&](const std::string& cp_id) {
+            const auto [ok, msg] = agent_rewind_checkpoint(agent, cp_id);
+            if (ok) refresh_transcript_from_session();
+            add_system_msg(msg, !ok);
+          },
+          false);
+      return false;
+    }
     if (cmd == "/help") {
       add_system_msg(
-          "Commands: /new /resume /name /fork /clone /import /export /share /tree /compact /context /plan /login /logout /model /scoped-models /effort /thinking /theme /mcp /skills /skill:name /subagents /settings /copy /session /changelog /bug /hotkeys /trust /reload /quit");
+          "Commands: /new /resume /name /fork /rewind /clone /import /export /share /tree /compact /context /plan /login /logout /model /scoped-models /effort /thinking /theme /mcp /skills /skill:name /subagents /settings /copy /session /changelog /bug /hotkeys /trust /reload /quit");
       return false;
     }
 
