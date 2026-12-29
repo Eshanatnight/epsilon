@@ -438,13 +438,6 @@ ContextBreakdown agent_context_breakdown(AgentContext& ctx) {
   return b;
 }
 
-static std::string format_ctx_tokens(std::int64_t count) {
-  if (count < 1000) return std::format("{}", count);
-  if (count < 10000) return std::format("{:.1f}k", static_cast<double>(count) / 1000.0);
-  if (count < 1000000) return std::format("{}k", count / 1000);
-  return std::format("{:.1f}M", static_cast<double>(count) / 1000000.0);
-}
-
 static std::string shorten_ctx_path(const std::string& p, const std::string& cwd) {
   if (!cwd.empty() && p.size() > cwd.size() + 1 && p.starts_with(cwd) && p[cwd.size()] == '/') {
     return p.substr(cwd.size() + 1);
@@ -473,19 +466,19 @@ std::string format_context_breakdown(const ContextBreakdown& b, const std::strin
     oss << " · " << b.model_provider << (b.model_provider.empty() ? "" : "/") << b.model_id;
   }
   oss << "\n"
-      << bar << " " << std::format("{:.1f}%", pct) << " (" << format_ctx_tokens(total) << " / "
-      << format_ctx_tokens(b.context_window) << " tokens)\n";
+      << bar << " " << std::format("{:.1f}%", pct) << " (" << format_tokens_compact(total) << " / "
+      << format_tokens_compact(b.context_window) << " tokens)\n";
 
   if (b.auto_compaction && b.context_window > 0) {
     const std::int64_t threshold =
         std::max<std::int64_t>(0, static_cast<std::int64_t>(b.context_window) - b.reserve_tokens);
     const std::int64_t until_compact = threshold - total;
-    oss << "Auto-compaction: on (reserve: " << format_ctx_tokens(b.reserve_tokens) << ", triggers at "
-        << format_ctx_tokens(threshold);
+    oss << "Auto-compaction: on (reserve: " << format_tokens_compact(b.reserve_tokens) << ", triggers at "
+        << format_tokens_compact(threshold);
     if (until_compact >= 0) {
-      oss << ", " << format_ctx_tokens(until_compact) << " remaining";
+      oss << ", " << format_tokens_compact(until_compact) << " remaining";
     } else {
-      oss << ", exceeded by " << format_ctx_tokens(-until_compact);
+      oss << ", exceeded by " << format_tokens_compact(-until_compact);
     }
     oss << ")\n";
   } else {
@@ -493,32 +486,32 @@ std::string format_context_breakdown(const ContextBreakdown& b, const std::strin
   }
 
   oss << "\nBreakdown:\n"
-      << "  System prompt:   " << format_ctx_tokens(b.system_prompt_tokens) << " tokens\n"
-      << "  Context files:   " << format_ctx_tokens(b.context_files_tokens) << " tokens"
+      << "  System prompt:   " << format_tokens_compact(b.system_prompt_tokens) << " tokens\n"
+      << "  Context files:   " << format_tokens_compact(b.context_files_tokens) << " tokens"
       << " (" << b.context_files.size() << (b.context_files.size() == 1 ? " file" : " files") << ")\n";
   for (const auto& [path, tok] : b.context_files) {
-    oss << "    - " << shorten_ctx_path(path, cwd) << " (" << format_ctx_tokens(tok) << ")\n";
+    oss << "    - " << shorten_ctx_path(path, cwd) << " (" << format_tokens_compact(tok) << ")\n";
   }
 
-  oss << "  Skills:          " << format_ctx_tokens(b.skills_tokens) << " tokens"
+  oss << "  Skills:          " << format_tokens_compact(b.skills_tokens) << " tokens"
       << " (" << b.active_skills_count << " active / " << b.total_skills_count << " loaded)\n";
 
-  oss << "  Tools:           " << format_ctx_tokens(b.tools_tokens) << " tokens"
+  oss << "  Tools:           " << format_tokens_compact(b.tools_tokens) << " tokens"
       << " (" << b.builtin_tools.size() << " built-in, " << b.mcp_tools.size() << " MCP)\n";
 
-  oss << "  Messages:        " << format_ctx_tokens(b.messages_tokens) << " tokens"
+  oss << "  Messages:        " << format_tokens_compact(b.messages_tokens) << " tokens"
       << " (" << b.total_messages << (b.total_messages == 1 ? " message" : " messages") << ")\n";
   if (b.user_messages > 0) {
-    oss << "    - User:        " << format_ctx_tokens(b.user_tokens) << " (" << b.user_messages << ")\n";
+    oss << "    - User:        " << format_tokens_compact(b.user_tokens) << " (" << b.user_messages << ")\n";
   }
   if (b.assistant_messages > 0) {
-    oss << "    - Assistant:   " << format_ctx_tokens(b.assistant_tokens) << " (" << b.assistant_messages << ")\n";
+    oss << "    - Assistant:   " << format_tokens_compact(b.assistant_tokens) << " (" << b.assistant_messages << ")\n";
   }
   if (b.tool_result_messages > 0) {
-    oss << "    - Tool result: " << format_ctx_tokens(b.tool_result_tokens) << " (" << b.tool_result_messages << ")\n";
+    oss << "    - Tool result: " << format_tokens_compact(b.tool_result_tokens) << " (" << b.tool_result_messages << ")\n";
   }
   if (b.summary_messages > 0) {
-    oss << "    - Summaries:   " << format_ctx_tokens(b.summary_tokens) << " (" << b.summary_messages << ")\n";
+    oss << "    - Summaries:   " << format_tokens_compact(b.summary_tokens) << " (" << b.summary_messages << ")\n";
   }
 
   if (b.context_window > 0) {
@@ -526,9 +519,9 @@ std::string format_context_breakdown(const ContextBreakdown& b, const std::strin
     const double free_pct = 100.0 * static_cast<double>(free_tok) / static_cast<double>(b.context_window);
     char free_buf[32];
     std::snprintf(free_buf, sizeof(free_buf), "%.1f%%", free_pct);
-    oss << "  Free space:      " << format_ctx_tokens(free_tok) << " tokens (" << free_buf << ")";
+    oss << "  Free space:      " << format_tokens_compact(free_tok) << " tokens (" << free_buf << ")";
     if (total > b.context_window) {
-      oss << " [over limit by " << format_ctx_tokens(total - b.context_window) << "]";
+      oss << " [over limit by " << format_tokens_compact(total - b.context_window) << "]";
     }
   }
   return oss.str();

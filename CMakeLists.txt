@@ -120,6 +120,8 @@ add_library(epsilon_core STATIC
 
 target_include_directories(epsilon_core PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_include_directories(epsilon_core SYSTEM PUBLIC
   ${cpp_mcp_SOURCE_DIR}/include
   ${cpp_mcp_SOURCE_DIR}/common
 )

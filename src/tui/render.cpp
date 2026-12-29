@@ -310,17 +310,6 @@ std::string thinking_border_token(ThinkingLevel lvl) {
   return "border";
 }
 
-std::string format_tokens_compact(std::int64_t count) {
-  const double kilos = static_cast<double>(count) / 1000.0;
-  const double millions = static_cast<double>(count) / 1000000.0;
-  if (count >= 0 && count < 1000) return std::format("{}", count);
-  if (millions >= 10.0 || millions <= -10.0) return std::format("{}M", std::round(millions));
-  if (kilos >= -10.0 && kilos < 10.0) return std::format("{:.1f}k", kilos);
-  if (kilos < 1000.0) return std::format("{}k", std::round(kilos));
-  if (millions >= -10.0 && millions < 10.0) return std::format("{:.1f}M", millions);
-  return std::format("{}M", std::round(millions));
-}
-
 std::string format_cwd_tilde(std::string_view cwd) {
   const std::string home = home_dir().string();
   if (cwd == home) return "~";
