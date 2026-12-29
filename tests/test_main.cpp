@@ -3527,3 +3527,40 @@ TEST_CASE("Headless model and effort command helpers") {
   CHECK(ok.ok);
   CHECK(agent->thinking_level == ThinkingLevel::High);
 }
+
+TEST_CASE("CLI and agent budget limits (--max-turns, --max-cost)") {
+  TempDir tmp;
+  const auto opts = parse_cli_args({"--max-turns", "3", "--max-cost", "1.25"}, tmp.path);
+  CHECK_FALSE(opts.error.has_value());
+  REQUIRE(opts.max_turns.has_value());
+  CHECK(*opts.max_turns == 3);
+  REQUIRE(opts.max_cost.has_value());
+  CHECK(*opts.max_cost == doctest::Approx(1.25));
+
+  CHECK(parse_cli_args({"--max-turns", "0"}, tmp.path).error.has_value());
+  CHECK(parse_cli_args({"--max-turns", "abc"}, tmp.path).error.has_value());
+  CHECK(parse_cli_args({"--max-cost", "-0.5"}, tmp.path).error.has_value());
+  CHECK(parse_cli_args({"--max-cost", "nan"}, tmp.path).error.has_value());
+
+  AgentConfig cfg;
+  cfg.agent_dir = tmp.path;
+  cfg.cwd = tmp.path.string();
+  cfg.max_turns = 2;
+  cfg.max_cost = 0.50;
+  auto agent = agent_create(std::move(cfg), auth_load(tmp.path), models_load(tmp.path),
+                            session_create(tmp.path, tmp.path.string(), std::nullopt, false),
+                            mcp_load(tmp.path, tmp.path.string(), false),
+                            ext_load(tmp.path, tmp.path.string(), {.trust_project = false}));
+
+  CHECK_FALSE(agent_check_budget(*agent, 0).has_value());
+  CHECK_FALSE(agent_check_budget(*agent, 1).has_value());
+  CHECK(agent_check_budget(*agent, 2).has_value());
+
+  AgentMessage expensive;
+  expensive.role = "assistant";
+  expensive.usage.cost = 0.75;
+  agent->session = session_append_message(std::move(agent->session), expensive);
+  const auto cost_err = agent_check_budget(*agent, 0);
+  REQUIRE(cost_err.has_value());
+  CHECK(cost_err->find("max cost budget") != std::string::npos);
+}

@@ -33,6 +33,8 @@ struct AgentConfig {
   bool auto_compaction = true;
   bool auto_retry = true;
   int max_retries = 3;
+  std::optional<int> max_turns;
+  std::optional<double> max_cost;
   bool project_trusted = true;
   EpsilonSettings settings;
   bool use_acp = false;
@@ -153,6 +155,7 @@ struct ContextUsageSnapshot {
 };
 
 ContextUsageSnapshot agent_context_usage(AgentContext& ctx);
+std::optional<std::string> agent_check_budget(AgentContext& ctx, int turn_index);
 ContextBreakdown agent_context_breakdown(AgentContext& ctx);
 std::string format_context_breakdown(const ContextBreakdown& b, const std::string& cwd = "");
 

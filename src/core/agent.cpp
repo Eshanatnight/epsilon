@@ -674,6 +674,20 @@ CompactionResult agent_compact(AgentContext& ctx, const std::string& custom_inst
   return res;
 }
 
+std::optional<std::string> agent_check_budget(AgentContext& ctx, int turn_index) {
+  if (ctx.config.max_turns && turn_index >= *ctx.config.max_turns) {
+    return std::format("Stopped: reached max turns limit ({}).", *ctx.config.max_turns);
+  }
+  if (ctx.config.max_cost) {
+    const auto usage = agent_context_usage(ctx);
+    if (usage.session_tokens.cost >= *ctx.config.max_cost) {
+      return std::format("Stopped: reached max cost budget (${:.4f} / ${:.4f}).", usage.session_tokens.cost,
+                         *ctx.config.max_cost);
+    }
+  }
+  return std::nullopt;
+}
+
 void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vector<ContentBlock>& images) {
   if (ctx.streaming.exchange(true)) return;
   ctx.cancel_flag.store(false);
@@ -704,6 +718,26 @@ void agent_prompt(AgentContext& ctx, const std::string& raw_text, const std::vec
   int turn_index = 0;
 
   while (!ctx.cancel_flag.load()) {
+    if (const auto limit_msg = agent_check_budget(ctx, turn_index)) {
+      aborted = true;
+      AgentMessage stop_msg;
+      stop_msg.role = "assistant";
+      stop_msg.api = ctx.model.api;
+      stop_msg.provider = ctx.model.provider;
+      stop_msg.model = ctx.model.id;
+      stop_msg.timestamp = now_ms();
+      stop_msg.stop_reason = "error";
+      stop_msg.error_message = *limit_msg;
+      stop_msg.content.push_back({.type = "text", .text = *limit_msg});
+      {
+        std::lock_guard<std::mutex> lock(ctx.state_mutex);
+        ctx.session = session_append_message(std::move(ctx.session), stop_msg);
+      }
+      run_messages.push_back(stop_msg);
+      agent_emit_event(ctx, {{"type", "message_start"}, {"message", agent_message_to_json(stop_msg)}});
+      agent_emit_event(ctx, {{"type", "message_end"}, {"message", agent_message_to_json(stop_msg)}});
+      break;
+    }
     Model cur_model;
     ThinkingLevel cur_thinking;
     SessionContext sctx;

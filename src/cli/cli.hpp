@@ -60,6 +60,8 @@ struct CliOptions {
   bool no_builtin_tools = false;
   bool no_tools = false;
   bool no_mcp = false;
+  std::optional<int> max_turns;
+  std::optional<double> max_cost;
   bool offline = false;
   bool verbose = false;
   std::optional<bool> project_trust_override;
