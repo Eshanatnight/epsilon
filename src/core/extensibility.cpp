@@ -93,11 +93,17 @@ static std::optional<RgbColor> parse_color_val(const nlohmann::json& val,
       std::string hex = s.substr(1);
       if (hex.size() == 3) hex = std::string{hex[0], hex[0], hex[1], hex[1], hex[2], hex[2]};
       if (hex.size() == 6) {
-        try {
-          return RgbColor{static_cast<std::uint8_t>(std::stoi(hex.substr(0, 2), nullptr, 16)),
-                          static_cast<std::uint8_t>(std::stoi(hex.substr(2, 2), nullptr, 16)),
-                          static_cast<std::uint8_t>(std::stoi(hex.substr(4, 2), nullptr, 16)), false};
-        } catch (const std::exception&) {}
+        auto parse_byte = [](std::string_view sv) -> std::optional<std::uint8_t> {
+          unsigned int value = 0;
+          const char* end = sv.data() + sv.size();
+          const auto [ptr, ec] = std::from_chars(sv.data(), end, value, 16);
+          if (ec != std::errc{} || ptr != end || value > 255) return std::nullopt;
+          return static_cast<std::uint8_t>(value);
+        };
+        const auto r = parse_byte(std::string_view(hex).substr(0, 2));
+        const auto g = parse_byte(std::string_view(hex).substr(2, 2));
+        const auto b = parse_byte(std::string_view(hex).substr(4, 2));
+        if (r && g && b) return RgbColor{*r, *g, *b, false};
       }
     }
     if (s.starts_with("okhsl(") && s.back() == ')') {
