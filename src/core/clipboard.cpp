@@ -7,6 +7,8 @@
 #define NOMINMAX
 #include <windows.h>
 #else
+#include <cerrno>
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -14,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <vector>
 
 namespace {
 
@@ -41,11 +44,110 @@ bool cmd_exists(const std::string& bin) {
 #endif
 
 #if !defined(_WIN32)
-std::string replace_path_placeholder(std::string tmpl, const std::filesystem::path& p) {
-  const std::string needle = "{PATH}";
-  const std::size_t pos = tmpl.find(needle);
-  if (pos != std::string::npos) tmpl.replace(pos, needle.size(), p.string());
-  return tmpl;
+struct ClipboardArgv {
+  std::vector<std::string> copy_text;
+  std::vector<std::string> read_text;
+  std::vector<std::string> read_image_png;
+  bool image_via_stdout = false;
+  bool image_path_as_arg = false;
+  bool image_path_in_env = false;
+};
+
+ClipboardArgv active_clipboard_argv() {
+#ifdef EPSILON_MACOS
+  constexpr bool IS_MAC = true;
+#else
+  constexpr bool IS_MAC = false;
+#endif
+  if (IS_MAC) {
+    return {
+        .copy_text = {"pbcopy"},
+        .read_text = {"pbpaste"},
+        .read_image_png = {"osascript", "-e", "on run argv", "-e", "try", "-e",
+                           "set d to the clipboard as «class PNGf»", "-e",
+                           "set f to open for access POSIX file (item 1 of argv) with write permission", "-e",
+                           "write d to f", "-e", "close access f", "-e", "end try", "-e", "end run", "--"},
+        .image_path_as_arg = true,
+    };
+  }
+  if (!env_str("WSL_DISTRO_NAME").empty()) {
+    return {
+        .copy_text = {"clip.exe"},
+        .read_text = {"powershell.exe", "-NoProfile", "-Command", "Get-Clipboard"},
+        .read_image_png = {"powershell.exe", "-NoProfile", "-Command",
+                           "Add-Type -AssemblyName System.Windows.Forms; "
+                           "$img = [System.Windows.Forms.Clipboard]::GetImage(); "
+                           "if ($img) { $img.Save($env:EPSILON_CLIP_OUT, "
+                           "[System.Drawing.Imaging.ImageFormat]::Png) }"},
+        .image_path_in_env = true,
+    };
+  }
+  if (!env_str("WAYLAND_DISPLAY").empty()) {
+    return {
+        .copy_text = {"wl-copy"},
+        .read_text = {"wl-paste", "--no-newline"},
+        .read_image_png = {"wl-paste", "--type", "image/png"},
+        .image_via_stdout = true,
+    };
+  }
+  if (!env_str("DISPLAY").empty()) {
+    if (!cmd_exists("xclip") && cmd_exists("xsel")) {
+      return {
+          .copy_text = {"xsel", "--clipboard", "--input"},
+          .read_text = {"xsel", "--clipboard", "--output"},
+      };
+    }
+    return {
+        .copy_text = {"xclip", "-selection", "clipboard"},
+        .read_text = {"xclip", "-selection", "clipboard", "-o"},
+        .read_image_png = {"xclip", "-selection", "clipboard", "-t", "image/png", "-o"},
+        .image_via_stdout = true,
+    };
+  }
+  return {};
+}
+
+bool run_argv_write_stdin(const std::vector<std::string>& args, std::string_view input) {
+  if (args.empty()) return false;
+  int pipefd[2];
+  if (::pipe(pipefd) != 0) return false;
+  UniqueFd read_fd(pipefd[0]);
+  UniqueFd write_fd(pipefd[1]);
+
+  std::vector<char*> argv;
+  argv.reserve(args.size() + 1);
+  for (const auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
+  argv.push_back(nullptr);
+
+  const pid_t pid = ::fork();
+  if (pid < 0) return false;
+  if (pid == 0) {
+    ::close(write_fd.get());
+    ::dup2(read_fd.get(), STDIN_FILENO);
+    const int devnull = ::open("/dev/null", O_WRONLY);
+    if (devnull >= 0) {
+      ::dup2(devnull, STDOUT_FILENO);
+      ::dup2(devnull, STDERR_FILENO);
+      ::close(devnull);
+    }
+    ::close(read_fd.get());
+    ::execvp(argv[0], argv.data());
+    ::_exit(127);
+  }
+
+  read_fd.reset();
+  std::size_t off = 0;
+  while (off < input.size()) {
+    const ssize_t n = ::write(write_fd.get(), input.data() + off, input.size() - off);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) break;
+    off += static_cast<std::size_t>(n);
+  }
+  write_fd.reset();
+
+  int status = 0;
+  if (::waitpid(pid, &status, 0) < 0) return false;
+  return WIFEXITED(status) && WEXITSTATUS(status) == 0 && off == input.size();
 }
 #endif
 
@@ -90,24 +192,6 @@ ClipboardCommands clipboard_commands_for_env(bool is_macos, const std::string& w
   return {};
 }
 
-#if !defined(_WIN32)
-static ClipboardCommands active_clipboard_commands() {
-#ifdef EPSILON_MACOS
-  constexpr bool IS_MAC = true;
-#else
-  constexpr bool IS_MAC = false;
-#endif
-  auto cmds =
-      clipboard_commands_for_env(IS_MAC, env_str("WAYLAND_DISPLAY"), env_str("DISPLAY"), env_str("WSL_DISTRO_NAME"));
-  if (!IS_MAC && env_str("WAYLAND_DISPLAY").empty() && !env_str("DISPLAY").empty() && !cmd_exists("xclip") &&
-      cmd_exists("xsel")) {
-    cmds.copy_text_cmd = "xsel --clipboard --input 2>/dev/null";
-    cmds.read_text_cmd = "xsel --clipboard --output 2>/dev/null";
-  }
-  return cmds;
-}
-#endif
-
 #if defined(_WIN32)
 namespace {
 
@@ -150,17 +234,8 @@ bool clipboard_copy_text(const std::string& text) {
 #if defined(_WIN32)
   return win_clipboard_set_text(utf8_to_wide(text));
 #else
-  const auto cmds = active_clipboard_commands();
-  if (cmds.copy_text_cmd.empty()) return false;
-  UniquePipe pipe(::popen(cmds.copy_text_cmd.c_str(), "w"));
-  if (!pipe) return false;
-  std::size_t off = 0;
-  while (off < text.size()) {
-    const std::size_t n = std::fwrite(text.data() + off, 1, text.size() - off, pipe.get());
-    if (n == 0) break;
-    off += n;
-  }
-  return ::pclose(pipe.release()) == 0 && off == text.size();
+  const auto cmds = active_clipboard_argv();
+  return run_argv_write_stdin(cmds.copy_text, text);
 #endif
 }
 
@@ -169,16 +244,11 @@ std::optional<std::string> clipboard_read_text() {
   if (const auto wtext = win_clipboard_get_text()) return wide_to_utf8(*wtext);
   return std::nullopt;
 #else
-  const auto cmds = active_clipboard_commands();
-  if (cmds.read_text_cmd.empty()) return std::nullopt;
-  UniquePipe pipe(::popen(cmds.read_text_cmd.c_str(), "r"));
-  if (!pipe) return std::nullopt;
-  std::string out;
-  char buf[512];
-  while (std::fgets(buf, sizeof(buf), pipe.get()) != nullptr) out.append(buf);
-  const int rc = ::pclose(pipe.release());
-  if (rc != 0 && out.empty()) return std::nullopt;
-  return out;
+  const auto cmds = active_clipboard_argv();
+  if (cmds.read_text.empty()) return std::nullopt;
+  auto res = run_argv_capture(cmds.read_text);
+  if (!res) return std::nullopt;
+  return std::move(*res);
 #endif
 }
 
@@ -187,13 +257,32 @@ bool clipboard_read_image_png(const std::filesystem::path& out_png_path) {
   (void)out_png_path;
   return false;
 #else
-  const auto cmds = active_clipboard_commands();
-  if (cmds.read_image_png_cmd_template.empty()) return false;
-  const std::string cmd = replace_path_placeholder(cmds.read_image_png_cmd_template, out_png_path);
+  auto cmds = active_clipboard_argv();
+  if (cmds.read_image_png.empty()) return false;
+  if (cmds.image_path_as_arg) cmds.read_image_png.push_back(out_png_path.string());
+
+  std::vector<char*> argv;
+  argv.reserve(cmds.read_image_png.size() + 1);
+  for (const auto& a : cmds.read_image_png) argv.push_back(const_cast<char*>(a.c_str()));
+  argv.push_back(nullptr);
+
+  const std::string out_path_str = out_png_path.string();
   const pid_t pid = ::fork();
   if (pid == 0) {
-    const char* argv[] = {"/bin/sh", "-c", cmd.c_str(), nullptr};
-    ::execv("/bin/sh", const_cast<char* const*>(argv));
+    if (cmds.image_path_in_env) ::setenv("EPSILON_CLIP_OUT", out_path_str.c_str(), 1);
+    const int devnull = ::open("/dev/null", O_WRONLY);
+    if (devnull >= 0) {
+      ::dup2(devnull, STDERR_FILENO);
+      if (!cmds.image_via_stdout) ::dup2(devnull, STDOUT_FILENO);
+      ::close(devnull);
+    }
+    if (cmds.image_via_stdout) {
+      const int out_fd = ::open(out_path_str.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+      if (out_fd < 0) ::_exit(127);
+      ::dup2(out_fd, STDOUT_FILENO);
+      ::close(out_fd);
+    }
+    ::execvp(argv[0], argv.data());
     ::_exit(127);
   }
   if (pid > 0) {
