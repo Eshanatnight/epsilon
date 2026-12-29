@@ -5,6 +5,7 @@
 #include "core/acp.hpp"
 #include "core/auth.hpp"
 #include "core/clipboard.hpp"
+#include "core/commands.hpp"
 #include "core/compaction.hpp"
 #include "core/extensibility.hpp"
 #include "core/http.hpp"
@@ -3476,4 +3477,53 @@ TEST_CASE("Per-model persisted effort/thinking levels") {
   const auto reloaded = settings_load(tmp.path, tmp.path.string(), false);
   CHECK(reloaded.model_thinking_levels.at("anthropic/claude-sonnet-4-5-20250929") == ThinkingLevel::High);
   CHECK(reloaded.model_thinking_levels.at("openai/gpt-5") == ThinkingLevel::Low);
+}
+
+TEST_CASE("Headless model and effort command helpers") {
+  TempDir tmp;
+  auto cat = models_load(tmp.path);
+  Model m_low = *models_get(cat, "anthropic", "claude-sonnet-4-5-20250929");
+  m_low.id = "gemini-helium-low";
+  m_low.name = "Gemini Helium (Low)";
+  m_low.provider = "acp";
+  m_low.api = "acp";
+  m_low.reasoning = false;
+  Model m_high = m_low;
+  m_high.id = "gemini-helium-high";
+  m_high.name = "Gemini Helium (High)";
+  cat = models_set_acp_models(std::move(cat), {m_low, m_high});
+
+  AgentConfig cfg;
+  cfg.agent_dir = tmp.path;
+  cfg.cwd = tmp.path.string();
+  auto agent = agent_create(std::move(cfg), auth_load(tmp.path), cat,
+                            session_create(tmp.path, tmp.path.string(), std::nullopt, false),
+                            mcp_load(tmp.path, tmp.path.string(), false),
+                            ext_load(tmp.path, tmp.path.string(), {.trust_project = false}));
+
+  std::string disp;
+  bool grouped = false;
+  const auto sel = resolve_model_selection(*agent, "acp/gemini-helium:high", &disp, &grouped);
+  REQUIRE(sel.has_value());
+  CHECK(sel->id == "gemini-helium-high");
+  CHECK(disp == "gemini-helium");
+  CHECK(grouped);
+
+  agent->model = m_low;
+  std::string cur;
+  const auto opts = list_effort_options(*agent, &cur);
+  REQUIRE(opts.size() == 2);
+  CHECK(opts[0].value == "low");
+  CHECK(opts[1].value == "high");
+  CHECK(cur == "low");
+
+  const auto bad = apply_effort_command(*agent, "max");
+  CHECK_FALSE(bad.ok);
+  CHECK(bad.message.find("Available: low, high") != std::string::npos);
+
+  const auto sonnet = *models_get(cat, "anthropic", "claude-sonnet-4-5-20250929");
+  REQUIRE(agent_set_model(*agent, sonnet));
+  const auto ok = apply_effort_command(*agent, "high");
+  CHECK(ok.ok);
+  CHECK(agent->thinking_level == ThinkingLevel::High);
 }
