@@ -113,6 +113,7 @@ add_library(epsilon_core STATIC
   src/core/trust.cpp
   src/core/subagents.cpp
   src/core/agent.cpp
+  src/core/commands.cpp
   src/modes/modes.cpp
   src/tui/render.cpp
   src/tui/tui.cpp

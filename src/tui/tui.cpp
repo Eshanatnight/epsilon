@@ -1,5 +1,6 @@
 #include "tui/tui.hpp"
 #include "core/clipboard.hpp"
+#include "core/commands.hpp"
 #include "core/image.hpp"
 #include "core/json_util.hpp"
 #include "core/process.hpp"
@@ -836,82 +837,12 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       if (agent.config.use_acp && agent.acp.available_models.empty() && !agent.streaming.load()) {
         agent_refresh_acp_models(agent);
       }
-      auto current_preferred_effort = [&]() -> std::string {
-        if (const auto grp = models_group_for_model(agent.models.models, agent.model); grp && !grp->variants.empty()) {
-          return grp->current_effort;
-        }
-        if (agent.thinking_level != ThinkingLevel::Off) {
-          return std::string(thinking_to_string(agent.thinking_level));
-        }
-        return "";
-      };
       if (!arg.empty()) {
-        std::string pattern = arg;
-        std::optional<std::string> suffix_effort;
-        if (const auto colon = pattern.rfind(':'); colon != std::string::npos) {
-          if (auto norm = normalize_effort_name(pattern.substr(colon + 1))) {
-            suffix_effort = *norm;
-            pattern = pattern.substr(0, colon);
-          }
-        }
-        std::string prov_filter;
-        std::string id_filter = pattern;
-        if (const auto slash = pattern.find('/'); slash != std::string::npos) {
-          prov_filter = pattern.substr(0, slash);
-          id_filter = pattern.substr(slash + 1);
-        }
-
-        std::optional<Model> resolved_model;
         std::string display_id;
         bool matched_variant_group = false;
-
-        for (const auto& m : agent.models.models) {
-          if (!prov_filter.empty() && to_lower_str(m.provider) != to_lower_str(prov_filter)) continue;
-          if (to_lower_str(m.id) == to_lower_str(id_filter)) {
-            resolved_model = m;
-            display_id = m.id;
-            if (const auto g = models_group_for_model(agent.models.models, m); g && !g->variants.empty()) {
-              display_id = g->base_id;
-              matched_variant_group = true;
-              if (suffix_effort) {
-                resolved_model = models_resolve_group_effort(*g, *suffix_effort);
-              }
-            }
-            break;
-          }
-        }
-
-        if (!resolved_model) {
-          const auto groups = models_group(agent.models.models, agent.model);
-          const std::string pref = suffix_effort.value_or(current_preferred_effort());
-          for (const auto& g : groups) {
-            if (!prov_filter.empty() && to_lower_str(g.provider) != to_lower_str(prov_filter)) continue;
-            if (to_lower_str(g.base_id) == to_lower_str(id_filter)) {
-              resolved_model = models_resolve_group_effort(g, pref);
-              display_id = g.base_id;
-              matched_variant_group = !g.variants.empty();
-              break;
-            }
-          }
-        }
-
         std::optional<ThinkingLevel> fallback_thinking;
-        if (!resolved_model) {
-          if (auto m = models_resolve_pattern(agent.models, arg)) {
-            resolved_model = m->model;
-            display_id = m->model.id;
-            fallback_thinking = m->thinking;
-            if (const auto g = models_group_for_model(agent.models.models, m->model); g && !g->variants.empty()) {
-              display_id = g->base_id;
-              matched_variant_group = true;
-              if (m->thinking) {
-                resolved_model = models_resolve_group_effort(*g, thinking_to_string(*m->thinking));
-              }
-            }
-          }
-        }
-
-        if (resolved_model) {
+        if (const auto resolved_model =
+                resolve_model_selection(agent, arg, &display_id, &matched_variant_group, &fallback_thinking)) {
           if (agent.streaming.load() && resolved_model->api == "acp") {
             add_system_msg("Cannot change ACP model while a response is streaming.", true);
             return false;
@@ -973,7 +904,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
               const auto it = std::ranges::find_if(
                   groups, [&](const GroupedModel& g) { return (g.provider + "/" + g.base_id) == val; });
               if (it == groups.end()) return;
-              const Model target = models_resolve_group_effort(*it, current_preferred_effort());
+              const Model target = models_resolve_group_effort(*it, preferred_effort_for_model(agent, it->default_model));
               if (agent.streaming.load() && target.api == "acp") {
                 add_system_msg("Cannot change ACP model while a response is streaming.", true);
                 return;
@@ -1046,81 +977,27 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       if (agent.config.use_acp && agent.acp.available_models.empty() && !agent.streaming.load()) {
         agent_refresh_acp_models(agent);
       }
-      const auto grp = models_group_for_model(agent.models.models, agent.model);
-      if (grp && !grp->variants.empty()) {
-        auto apply_effort_variant = [&](const std::string& val) {
-          const auto cur_grp = models_group_for_model(agent.models.models, agent.model);
-          if (!cur_grp || cur_grp->variants.empty()) return;
-          const auto target = models_find_effort_variant(*cur_grp, val);
-          if (!target) {
-            std::string avail;
-            for (std::size_t i = 0; i < cur_grp->variants.size(); ++i) {
-              if (i > 0) avail += ", ";
-              avail += cur_grp->variants[i].effort;
-            }
-            add_system_msg(std::format("Invalid effort \"{}\" for {}. Available: {}", val, cur_grp->base_id, avail),
-                           true);
-            return;
-          }
-          if (agent.streaming.load() && target->api == "acp") {
-            add_system_msg("Cannot change ACP effort while a response is streaming.", true);
-            return;
-          }
-          if (agent_set_model(agent, *target)) {
-            const auto norm = normalize_effort_name(val).value_or(val);
-            add_system_msg(std::format("Effort set to {} ({})", norm, cur_grp->base_id));
-          } else {
-            const std::string err = agent.acp.last_error.empty() ? "Failed to set effort" : agent.acp.last_error;
-            add_system_msg("Failed to set effort: " + err, true);
-          }
-        };
-        if (arg.empty()) {
-          std::vector<PickerItem> items;
-          int cur_idx = 0;
-          for (std::size_t i = 0; i < grp->variants.size(); ++i) {
-            const auto& v = grp->variants[i];
-            const bool is_cur = (v.model.provider == agent.model.provider && v.model.id == agent.model.id);
-            if (is_cur) cur_idx = static_cast<int>(i);
-            items.push_back(PickerItem{.value = v.effort, .primary = v.effort, .is_current = is_cur});
-          }
-          open_picker(
-              "Select Effort", "Model: " + grp->base_id, std::move(items), apply_effort_variant, false, cur_idx);
-        } else {
-          apply_effort_variant(arg);
-        }
-      } else {
-        if (arg.empty()) {
-          std::vector<PickerItem> items;
-          int cur_idx = 0;
-          const auto levels = available_thinking_levels(agent.model);
-          for (std::size_t i = 0; i < levels.size(); ++i) {
-            const bool is_cur = (levels[i] == agent.thinking_level);
-            if (is_cur) cur_idx = static_cast<int>(i);
-            const std::string s(thinking_to_string(levels[i]));
-            items.push_back(PickerItem{.value = s, .primary = s, .is_current = is_cur});
-          }
-          open_picker(
-              "Select Effort", "Model: " + agent.model.id, std::move(items),
-              [&](const std::string& val) {
-                if (auto lvl = parse_thinking_level(val)) {
-                  agent_set_thinking_level(agent, *lvl);
-                  add_system_msg(std::format("Effort set to {} ({})", thinking_to_string(agent.thinking_level),
-                                             agent.model.id));
-                }
-              },
-              false, cur_idx);
-        } else if (auto norm = normalize_effort_name(arg)) {
-          if (auto lvl = parse_thinking_level(*norm)) {
-            agent_set_thinking_level(agent, *lvl);
-            add_system_msg(
-                std::format("Effort set to {} ({})", thinking_to_string(agent.thinking_level), agent.model.id));
-          } else {
-            add_system_msg("Invalid effort: " + arg, true);
-          }
-        } else {
-          add_system_msg("Invalid effort: " + arg, true);
-        }
+      if (!arg.empty()) {
+        const auto res = apply_effort_command(agent, arg);
+        add_system_msg(res.message, !res.ok);
+        return false;
       }
+      const auto grp = models_group_for_model(agent.models.models, agent.model);
+      const std::string hint = "Model: " + ((grp && !grp->variants.empty()) ? grp->base_id : agent.model.id);
+      const auto opts = list_effort_options(agent);
+      std::vector<PickerItem> items;
+      int cur_idx = 0;
+      for (std::size_t i = 0; i < opts.size(); ++i) {
+        if (opts[i].is_current) cur_idx = static_cast<int>(i);
+        items.push_back(PickerItem{.value = opts[i].value, .primary = opts[i].label, .is_current = opts[i].is_current});
+      }
+      open_picker(
+          "Select Effort", hint, std::move(items),
+          [&](const std::string& val) {
+            const auto res = apply_effort_command(agent, val);
+            add_system_msg(res.message, !res.ok);
+          },
+          false, cur_idx);
       return false;
     }
     if (cmd == "/thinking") {
@@ -1643,6 +1520,11 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       if (const auto grp = models_group_for_model(agent.models.models, agent.model); grp && !grp->variants.empty()) {
         fview.model_id = grp->base_id;
         if (const auto lvl = parse_thinking_level(grp->current_effort)) {
+          fview.model_reasoning = true;
+          fview.thinking_level = *lvl;
+        }
+      } else if (agent.model.api == "acp" && !agent.acp.current_effort.empty()) {
+        if (const auto lvl = parse_thinking_level(normalize_effort_name(agent.acp.current_effort).value_or(""))) {
           fview.model_reasoning = true;
           fview.thinking_level = *lvl;
         }
@@ -2249,6 +2131,21 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
         if (agent.streaming.load() && next_model.api == "acp") {
           add_system_msg("Cannot change ACP effort while a response is streaming.", true);
         } else if (!agent_set_model(agent, next_model)) {
+          const std::string err = agent.acp.last_error.empty() ? "Failed to set effort" : agent.acp.last_error;
+          add_system_msg("Failed to set effort: " + err, true);
+        }
+      } else if (agent.config.use_acp && agent.model.api == "acp" && agent.acp.available_efforts.size() > 1) {
+        std::size_t idx = 0;
+        for (std::size_t i = 0; i < agent.acp.available_efforts.size(); ++i) {
+          if (agent.acp.available_efforts[i].id == agent.acp.current_effort) {
+            idx = (i + 1) % agent.acp.available_efforts.size();
+            break;
+          }
+        }
+        const std::string& next_eff = agent.acp.available_efforts[idx].id;
+        if (agent.streaming.load()) {
+          add_system_msg("Cannot change ACP effort while a response is streaming.", true);
+        } else if (!acp_set_effort(agent.acp, next_eff)) {
           const std::string err = agent.acp.last_error.empty() ? "Failed to set effort" : agent.acp.last_error;
           add_system_msg("Failed to set effort: " + err, true);
         }

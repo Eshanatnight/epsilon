@@ -1,4 +1,5 @@
 #include "modes/modes.hpp"
+#include "core/commands.hpp"
 #include "core/json_util.hpp"
 #include "core/tools.hpp"
 
@@ -222,6 +223,37 @@ int run_rpc_mode(AgentContext& agent) {
       nlohmann::json arr = nlohmann::json::array();
       for (const auto& m : agent.models.models) arr.push_back(model_to_json(m));
       send_resp(id, cmd, true, {{"models", arr}});
+    } else if (cmd == "get_grouped_models") {
+      nlohmann::json arr = nlohmann::json::array();
+      for (const auto& g : models_group(agent.models.models, agent.model)) {
+        nlohmann::json effs = nlohmann::json::array();
+        for (const auto& v : g.variants) {
+          effs.push_back({{"effort", v.effort}, {"modelId", v.model.id}, {"name", v.model.name}});
+        }
+        arr.push_back({{"provider", g.provider},
+                       {"baseId", g.base_id},
+                       {"baseName", g.base_name},
+                       {"defaultModelId", g.default_model.id},
+                       {"isCurrent", g.is_current},
+                       {"currentEffort", g.current_effort},
+                       {"efforts", std::move(effs)}});
+      }
+      send_resp(id, cmd, true, {{"models", arr}});
+    } else if (cmd == "get_available_efforts") {
+      nlohmann::json arr = nlohmann::json::array();
+      std::string current_effort;
+      for (const auto& opt : list_effort_options(agent, &current_effort)) arr.push_back(opt.value);
+      send_resp(id, cmd, true, {{"efforts", arr}, {"current", current_effort}});
+    } else if (cmd == "set_effort") {
+      const std::string want = req.contains("effort") ? req.value("effort", "") : req.value("level", "");
+      const auto res = apply_effort_command(agent, want);
+      if (res.ok) {
+        std::string current_effort;
+        (void)list_effort_options(agent, &current_effort);
+        send_resp(id, cmd, true, {{"effort", current_effort}, {"modelId", agent.model.id}});
+      } else {
+        send_resp(id, cmd, false, nullptr, res.message);
+      }
     } else if (cmd == "set_thinking_level") {
       if (auto lvl = parse_thinking_level(req.value("level", ""))) {
         agent_set_thinking_level(agent, *lvl);

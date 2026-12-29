@@ -98,6 +98,8 @@ void agent_emit_event(AgentContext& ctx, const nlohmann::json& ev);
 bool agent_refresh_acp_models(AgentContext& ctx);
 bool agent_set_model(AgentContext& ctx, const Model& m);
 void agent_set_thinking_level(AgentContext& ctx, ThinkingLevel lvl);
+std::optional<ThinkingLevel> agent_saved_thinking_level(const AgentContext& ctx, const Model& m);
+void agent_save_model_thinking_level(AgentContext& ctx, const Model& m, ThinkingLevel lvl);
 void agent_steer(AgentContext& ctx, const std::string& text, const std::vector<ContentBlock>& images = {});
 void agent_follow_up(AgentContext& ctx, const std::string& text, const std::vector<ContentBlock>& images = {});
 std::pair<std::vector<std::string>, std::vector<std::string>> agent_clear_queue(AgentContext& ctx);

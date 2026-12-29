@@ -608,6 +608,9 @@ void acp_stop(AcpState& st) {
   st.available_models.clear();
   st.model_config_id.clear();
   st.use_config_option_for_model = false;
+  st.current_effort.clear();
+  st.available_efforts.clear();
+  st.effort_config_id.clear();
   st.is_claude_acp = false;
   st.is_codex_acp = false;
   st.supports_std_system_prompt = false;
@@ -640,30 +643,46 @@ static void append_config_select_options(const nlohmann::json& options, std::vec
   }
 }
 
-void acp_apply_config_options(AcpState& st, const nlohmann::json& config_options) {
+static void acp_apply_config_options_filtered(AcpState& st, const nlohmann::json& config_options, bool allow_model) {
   if (!config_options.is_array()) return;
   for (const auto& opt : config_options) {
     if (!opt.is_object()) continue;
     const std::string category = opt.value("category", "");
     const std::string id = opt.value("id", "");
-    if (category != "model" && id != "model") continue;
     if (!opt.contains("options") || !opt["options"].is_array()) continue;
-    std::vector<AcpModelInfo> parsed;
-    append_config_select_options(opt["options"], parsed);
-    if (!parsed.empty()) {
-      st.available_models = std::move(parsed);
-      st.model_config_id = id.empty() ? "model" : id;
-      st.use_config_option_for_model = true;
-      const std::string cur = opt.value("currentValue", "");
-      if (!cur.empty()) st.current_model_id = cur;
-      else if (st.current_model_id.empty()) st.current_model_id = st.available_models.front().id;
+
+    if (allow_model && (category == "model" || id == "model")) {
+      std::vector<AcpModelInfo> parsed;
+      append_config_select_options(opt["options"], parsed);
+      if (!parsed.empty()) {
+        st.available_models = std::move(parsed);
+        st.model_config_id = id.empty() ? "model" : id;
+        st.use_config_option_for_model = true;
+        const std::string cur = opt.value("currentValue", "");
+        if (!cur.empty()) st.current_model_id = cur;
+        else if (st.current_model_id.empty()) st.current_model_id = st.available_models.front().id;
+      }
+    } else if (category == "thought_level" || id == "thought_level" || id == "reasoning_effort" || id == "effort") {
+      std::vector<AcpModelInfo> parsed;
+      append_config_select_options(opt["options"], parsed);
+      if (!parsed.empty()) {
+        st.available_efforts = std::move(parsed);
+        st.effort_config_id = id.empty() ? "thought_level" : id;
+        const std::string cur = opt.value("currentValue", "");
+        if (!cur.empty()) st.current_effort = cur;
+        else if (st.current_effort.empty()) st.current_effort = st.available_efforts.front().id;
+      }
     }
-    break;
   }
+}
+
+void acp_apply_config_options(AcpState& st, const nlohmann::json& config_options) {
+  acp_apply_config_options_filtered(st, config_options, true);
 }
 
 void acp_apply_session_models(AcpState& st, const nlohmann::json& session_result) {
   if (!session_result.is_object()) return;
+  bool got_models = false;
   if (session_result.contains("models") && session_result["models"].is_object()) {
     const auto& models = session_result["models"];
     if (models.contains("availableModels") && models["availableModels"].is_array()) {
@@ -681,12 +700,12 @@ void acp_apply_session_models(AcpState& st, const nlohmann::json& session_result
         st.use_config_option_for_model = false;
         const std::string cur = models.value("currentModelId", "");
         st.current_model_id = cur.empty() ? st.available_models.front().id : cur;
-        return;
+        got_models = true;
       }
     }
   }
   if (session_result.contains("configOptions")) {
-    acp_apply_config_options(st, session_result["configOptions"]);
+    acp_apply_config_options_filtered(st, session_result["configOptions"], !got_models);
   }
 }
 
@@ -717,8 +736,8 @@ static void acp_handle_model_notification(AcpState& st, const nlohmann::json& no
   if (kind == "current_model_update") {
     const std::string cur = upd.value("currentModelId", "");
     if (!cur.empty()) st.current_model_id = cur;
-  } else if (kind == "config_option_update" && st.use_config_option_for_model && upd.contains("configOptions")) {
-    acp_apply_config_options(st, upd["configOptions"]);
+  } else if (kind == "config_option_update" && upd.contains("configOptions")) {
+    acp_apply_config_options_filtered(st, upd["configOptions"], st.use_config_option_for_model);
   }
 }
 
@@ -777,6 +796,28 @@ bool acp_set_model(AcpState& st, const std::string& model_id) {
       [&](const nlohmann::json& notif) { acp_handle_model_notification(st, notif); }, nullptr, 30);
   if (!res) return false;
   st.current_model_id = model_id;
+  return true;
+}
+
+bool acp_set_effort(AcpState& st, const std::string& effort) {
+  if (effort.empty()) {
+    st.last_error = "Effort value cannot be empty";
+    return false;
+  }
+  if (st.effort_config_id.empty()) {
+    st.last_error = "ACP server does not expose a thought_level config option";
+    return false;
+  }
+  if (!acp_ensure_session(st, st.config.cwd)) return false;
+  const auto res = acp_call_sync(
+      st, "session/set_config_option",
+      {{"sessionId", st.session_id}, {"configId", st.effort_config_id}, {"value", effort}},
+      [&](const nlohmann::json& notif) { acp_handle_model_notification(st, notif); }, nullptr, 30);
+  if (!res) return false;
+  st.current_effort = effort;
+  if (res->contains("configOptions")) {
+    acp_apply_config_options_filtered(st, (*res)["configOptions"], st.use_config_option_for_model);
+  }
   return true;
 }
 
