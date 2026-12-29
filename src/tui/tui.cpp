@@ -419,6 +419,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           {"/tree", "Navigate session tree"},
           {"/compact", "Compact conversation context"},
           {"/context", "Show context window usage breakdown"},
+          {"/plan", "Toggle read-only plan mode"},
           {"/login", "Save provider API key"},
           {"/logout", "Remove provider credentials"},
           {"/model", "Select model"},
@@ -1359,9 +1360,22 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       trust_active = true;
       return false;
     }
+    if (cmd == "/plan") {
+      const std::string a = to_lower_str(arg);
+      bool next = !agent.plan_mode.load();
+      if (a == "on" || a == "enable" || a == "true") next = true;
+      else if (a == "off" || a == "disable" || a == "false") next = false;
+      else if (!a.empty() && a != "toggle") {
+        add_system_msg("Usage: /plan [on|off|toggle]", true);
+        return false;
+      }
+      agent_set_plan_mode(agent, next);
+      add_system_msg(next ? "Plan mode enabled (read-only tools only)." : "Plan mode disabled (normal tool access).");
+      return false;
+    }
     if (cmd == "/help") {
       add_system_msg(
-          "Commands: /new /resume /name /fork /clone /import /export /share /tree /compact /context /login /logout /model /scoped-models /effort /thinking /theme /mcp /skills /skill:name /settings /copy /session /changelog /bug /hotkeys /trust /reload /quit");
+          "Commands: /new /resume /name /fork /clone /import /export /share /tree /compact /context /plan /login /logout /model /scoped-models /effort /thinking /theme /mcp /skills /skill:name /settings /copy /session /changelog /bug /hotkeys /trust /reload /quit");
       return false;
     }
 
@@ -1512,7 +1526,9 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     {
       std::lock_guard<std::mutex> lock(agent.state_mutex);
       fview.cwd = agent.config.cwd;
-      fview.session_name = agent.session.session_name;
+      fview.session_name = agent.plan_mode.load()
+                               ? (agent.session.session_name.empty() ? "[PLAN]" : agent.session.session_name + " [PLAN]")
+                               : agent.session.session_name;
       fview.provider = agent.model.provider;
       fview.model_id = agent.model.id;
       fview.model_reasoning = agent.model.reasoning;

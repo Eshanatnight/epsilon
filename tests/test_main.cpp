@@ -3564,3 +3564,36 @@ TEST_CASE("CLI and agent budget limits (--max-turns, --max-cost)") {
   REQUIRE(cost_err.has_value());
   CHECK(cost_err->find("max cost budget") != std::string::npos);
 }
+
+TEST_CASE("Read-only plan mode filters mutating tools and annotates system prompt") {
+  TempDir tmp;
+  AgentConfig cfg;
+  cfg.agent_dir = tmp.path;
+  cfg.cwd = tmp.path.string();
+  cfg.enabled_tools = {"read", "bash", "edit", "write", "grep", "find", "ls", "ask_question"};
+  auto agent = agent_create(std::move(cfg), auth_load(tmp.path), models_load(tmp.path),
+                            session_create(tmp.path, tmp.path.string(), std::nullopt, false),
+                            mcp_load(tmp.path, tmp.path.string(), false),
+                            ext_load(tmp.path, tmp.path.string(), {.trust_project = false}));
+
+  auto has_tool = [](const std::vector<RegisteredTool>& tools, std::string_view name) {
+    return std::ranges::any_of(tools, [&](const RegisteredTool& t) { return t.definition.name == name; });
+  };
+
+  CHECK(has_tool(agent_active_tools(*agent), "edit"));
+  CHECK(has_tool(agent_active_tools(*agent), "write"));
+  CHECK(has_tool(agent_active_tools(*agent), "bash"));
+
+  agent_set_plan_mode(*agent, true);
+  const auto plan_tools = agent_active_tools(*agent);
+  CHECK(has_tool(plan_tools, "read"));
+  CHECK(has_tool(plan_tools, "grep"));
+  CHECK(has_tool(plan_tools, "ask_question"));
+  CHECK_FALSE(has_tool(plan_tools, "edit"));
+  CHECK_FALSE(has_tool(plan_tools, "write"));
+  CHECK_FALSE(has_tool(plan_tools, "bash"));
+  CHECK(agent_build_system_prompt(*agent).find("PLAN MODE") != std::string::npos);
+
+  agent_set_plan_mode(*agent, false);
+  CHECK(has_tool(agent_active_tools(*agent), "edit"));
+}
