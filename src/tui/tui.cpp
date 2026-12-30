@@ -430,6 +430,7 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           {"/thinking", "Select thinking level"},
           {"/theme", "Select UI theme"},
           {"/mcp", "Manage MCP servers"},
+          {"/plugins", "List loaded plugins"},
           {"/skills", "Pick a skill"},
           {"/subagents", "Inspect or stop subagent runs"},
           {"/settings", "Configure epsilon settings"},
@@ -439,12 +440,18 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
           {"/bug", "Show bug report template"},
           {"/hotkeys", "Show keybindings"},
           {"/trust", "Manage project trust for this directory"},
-          {"/reload", "Reload config, skills, themes, MCP"},
+          {"/reload", "Reload plugins, config, skills, themes, MCP"},
           {"/help", "Show available commands"},
           {"/quit", "Exit epsilon"},
       };
       for (const auto& s : agent.ext.skills) cmds.push_back({"/skill:" + s.name, s.description});
       for (const auto& t : agent.ext.templates) cmds.push_back({"/" + t.name, t.description});
+      PluginState plugins_snap;
+      {
+        std::lock_guard<std::mutex> lock(agent.state_mutex);
+        plugins_snap = agent.plugins;
+      }
+      for (const auto& pc : plugins_list_commands(plugins_snap)) cmds.push_back({pc.name, pc.description});
 
       const std::string q = to_lower_str(editor_text);
       const std::string q_body = (q.size() > 1) ? q.substr(1) : "";
@@ -1299,16 +1306,38 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
       add_system_msg(oss.str());
       return false;
     }
+    if (cmd == "/plugins") {
+      PluginState plugins_snap;
+      {
+        std::lock_guard<std::mutex> lock(agent.state_mutex);
+        plugins_snap = agent.plugins;
+      }
+      add_system_msg(plugins_format_summary(plugins_snap));
+      return false;
+    }
     if (cmd == "/reload") {
-      std::lock_guard<std::mutex> lock(agent.state_mutex);
-      agent.ext = ext_load(agent.config.agent_dir, agent.config.cwd);
-      agent.models = models_load(agent.config.agent_dir);
+      PluginState next_plugins;
+      if (agent.config.load_plugins) {
+        next_plugins = plugins_discover(agent.config.agent_dir, agent.config.cwd, agent.config.extra_plugins,
+                                        agent.config.project_trusted);
+      }
+      ExtState next_ext = ext_load(agent.config.agent_dir, agent.config.cwd,
+                                   {.trust_project = agent.config.project_trusted});
+      if (agent.config.load_plugins) next_ext = plugins_merge_ext(std::move(next_ext), next_plugins, true);
+      McpState next_mcp = mcp_load(agent.config.agent_dir, agent.config.cwd, agent.config.project_trusted);
+      if (agent.config.load_plugins) next_mcp = plugins_merge_mcp(std::move(next_mcp), next_plugins);
+      {
+        std::lock_guard<std::mutex> lock(agent.state_mutex);
+        agent.plugins = std::move(next_plugins);
+        agent.ext = std::move(next_ext);
+        agent.models = models_load(agent.config.agent_dir);
+      }
       {
         std::lock_guard<std::mutex> mlock(*agent.mcp_mutex);
         agent.mcp = mcp_disconnect_all(std::move(agent.mcp));
-        agent.mcp = mcp_connect_all(mcp_load(agent.config.agent_dir, agent.config.cwd));
+        agent.mcp = mcp_connect_all(std::move(next_mcp));
       }
-      add_system_msg("Reloaded keybindings, skills, templates, themes, models, and MCP.");
+      add_system_msg("Reloaded plugins, keybindings, skills, templates, themes, models, and MCP.");
       return false;
     }
     if (cmd == "/theme") {
@@ -1482,7 +1511,31 @@ int run_interactive_tui(AgentContext& agent, const TuiOptions& opts) {
     }
     if (cmd == "/help") {
       add_system_msg(
-          "Commands: /new /resume /name /fork /rewind /clone /import /export /share /tree /compact /context /plan /login /logout /model /scoped-models /effort /thinking /theme /mcp /skills /skill:name /subagents /settings /copy /session /changelog /bug /hotkeys /trust /reload /quit");
+          "Commands: /new /resume /name /fork /rewind /clone /import /export /share /tree /compact /context /plan /login /logout /model /scoped-models /effort /thinking /theme /mcp /plugins /skills /skill:name /subagents /settings /copy /session /changelog /bug /hotkeys /trust /reload /quit");
+      return false;
+    }
+
+    PluginState plugins_snap;
+    nlohmann::json cmd_ctx;
+    {
+      std::lock_guard<std::mutex> lock(agent.state_mutex);
+      plugins_snap = agent.plugins;
+      cmd_ctx = {
+          {"cwd", agent.config.cwd},
+          {"session_id", agent.session.header.id},
+          {"provider", agent.model.provider},
+          {"model_id", agent.model.id},
+          {"thinking_level", thinking_to_string(agent.thinking_level)},
+      };
+    }
+    if (const auto res = plugins_run_command(plugins_snap, cmd, arg, cmd_ctx)) {
+      if (res->prompt) {
+        if (!res->message.empty()) add_system_msg(res->message, !res->ok);
+        launch_prompt(*res->prompt, attached_images);
+        attached_images.clear();
+      } else if (!res->message.empty()) {
+        add_system_msg(res->message, !res->ok);
+      }
       return false;
     }
 

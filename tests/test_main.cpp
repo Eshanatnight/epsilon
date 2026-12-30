@@ -3695,3 +3695,237 @@ TEST_CASE("Workspace checkpoints record snapshots and /rewind restores files") {
   CHECK(agent->session.leaf_id == leaf_before);
   CHECK(agent_list_checkpoints(*agent).empty());
 }
+
+TEST_CASE("Lua Plugins: single-file discovery, tools, hooks, commands, json, and error isolation") {
+  TempDir tmp;
+  const ScopedHome scoped_home(tmp.path);
+  const std::filesystem::path agent_dir = tmp.path / "agent";
+  const std::filesystem::path cwd = tmp.path / "project";
+  const std::filesystem::path plugins_dir = cwd / ".epsilon" / "plugins";
+  std::filesystem::create_directories(plugins_dir);
+
+  // Single-file Lua plugin
+  {
+    std::ofstream ofs(plugins_dir / "greeter.lua");
+    ofs << R"lua(
+SHARED = "from-greeter"
+
+epsilon.register_tool({
+  name = "greet",
+  description = "Greet a user",
+  parameters = {
+    type = "object",
+    properties = {
+      name = { type = "string" },
+      excited = { type = "boolean" },
+    },
+    required = { "name" },
+  },
+  execute = function(args, ctx)
+    local suffix = args.excited and "!" or "."
+    return {
+      text = "Hello, " .. args.name .. suffix .. " (" .. ctx.plugin_name .. ")",
+      details = { cwd = ctx.cwd, encoded = epsilon.json.encode({ ok = true, items = { 1, 2 } }) },
+    }
+  end,
+})
+
+epsilon.register_tool({
+  name = "fail_tool",
+  description = "Always errors",
+  execute = function()
+    error("boom from lua")
+  end,
+})
+
+epsilon.on("UserPromptSubmit", function(payload)
+  return "lua context for: " .. (payload.prompt or "")
+end)
+
+epsilon.on("PreToolUse", function(payload)
+  if payload.toolInput and payload.toolInput.command == "rm -rf /" then
+    return { block = true, reason = "dangerous command blocked" }
+  end
+  return nil
+end, { matcher = "bash" })
+
+epsilon.register_command("hello", {
+  description = "Say hello",
+  execute = function(args, ctx)
+    return "hi " .. args .. " from " .. ctx.cwd
+  end,
+})
+
+epsilon.register_command("ask", function(args)
+  return { ok = true, message = "dispatching", prompt = "Explain " .. args }
+end)
+
+return {
+  name = "greeter",
+  version = "0.2.0",
+  description = "Lua greeting plugin",
+}
+)lua";
+  }
+
+  // Directory Lua plugin with init.lua + require("helper") + isolated globals
+  const std::filesystem::path dir_pl = plugins_dir / "math-plugin";
+  std::filesystem::create_directories(dir_pl);
+  {
+    std::ofstream ofs(dir_pl / "helper.lua");
+    ofs << "return { double = function(x) return x * 2 end }\n";
+  }
+  {
+    std::ofstream ofs(dir_pl / "init.lua");
+    ofs << R"lua(
+local helper = require("helper")
+local M = {
+  name = "math-plugin",
+  version = "1.0.0",
+  description = "Directory Lua plugin",
+}
+function M.setup(ep)
+  ep.register_tool({
+    name = "double_num",
+    description = "Double a number and check global isolation",
+    execute = function(args)
+      local decoded, err = ep.json.decode('{"k":42}')
+      if err then return { text = err, is_error = true } end
+      return {
+        text = tostring(helper.double(args.n)),
+        details = { shared = SHARED, decoded_k = decoded.k },
+      }
+    end,
+  })
+end
+return M
+)lua";
+  }
+
+  // Broken Lua plugin should record load_error without crashing or hiding others
+  {
+    std::ofstream ofs(plugins_dir / "broken.lua");
+    ofs << "function invalid syntax !!!\n";
+  }
+
+  // Trust gating: untrusted project loads no Lua plugins
+  CHECK(plugins_discover(agent_dir, cwd.string(), {}, false).plugins.empty());
+
+  const PluginState plugins = plugins_discover(agent_dir, cwd.string(), {}, true);
+  REQUIRE(plugins.plugins.size() == 3);
+
+  const std::string summary = plugins_format_summary(plugins);
+  CHECK(summary.find("greeter v0.2.0 [project, lua]") != std::string::npos);
+  CHECK(summary.find("math-plugin v1.0.0 [project, lua]") != std::string::npos);
+  CHECK(summary.find("broken [project, lua]") != std::string::npos);
+  CHECK(summary.find("error:") != std::string::npos);
+
+  // Tools
+  const auto tools = plugins_create_tools(plugins);
+  REQUIRE(tools.size() == 3);
+
+  auto find_tool = [&](const std::string& name) -> const RegisteredTool* {
+    auto it = std::ranges::find_if(tools, [&](const RegisteredTool& t) { return t.definition.name == name; });
+    return it == tools.end() ? nullptr : &*it;
+  };
+
+  ToolContext tctx;
+  tctx.cwd = cwd.string();
+  tctx.session_id = "sess-1";
+
+  const RegisteredTool* greet = find_tool("greet");
+  REQUIRE(greet != nullptr);
+  CHECK(greet->definition.parameters["required"] == nlohmann::json::array({"name"}));
+  const ToolResult greet_res = greet->execute({{"name", "Ada"}, {"excited", true}}, tctx);
+  CHECK_FALSE(greet_res.is_error);
+  REQUIRE(greet_res.content.size() == 1);
+  CHECK(greet_res.content[0].text == "Hello, Ada! (greeter)");
+  CHECK(greet_res.details["cwd"] == cwd.string());
+  CHECK(nlohmann::json::parse(greet_res.details["encoded"].get<std::string>()) ==
+        nlohmann::json{{"ok", true}, {"items", {1, 2}}});
+
+  const RegisteredTool* fail_tool = find_tool("fail_tool");
+  REQUIRE(fail_tool != nullptr);
+  const ToolResult fail_res = fail_tool->execute(nlohmann::json::object(), tctx);
+  CHECK(fail_res.is_error);
+  REQUIRE(fail_res.content.size() == 1);
+  CHECK(fail_res.content[0].text.find("boom from lua") != std::string::npos);
+
+  const RegisteredTool* double_tool = find_tool("double_num");
+  REQUIRE(double_tool != nullptr);
+  const ToolResult dbl_res = double_tool->execute({{"n", 21}}, tctx);
+  CHECK_FALSE(dbl_res.is_error);
+  REQUIRE(dbl_res.content.size() == 1);
+  CHECK(dbl_res.content[0].text == "42");
+  CHECK_FALSE(dbl_res.details.contains("shared"));  // isolated lua_State
+  CHECK(dbl_res.details["decoded_k"] == 42);
+
+  // Hooks
+  const auto prompt_hook =
+      plugins_run_hooks(plugins, "UserPromptSubmit", {{"event", "UserPromptSubmit"}, {"prompt", "hi"}}, cwd.string());
+  CHECK_FALSE(prompt_hook.blocked);
+  CHECK(prompt_hook.additional_context == "lua context for: hi");
+
+  const auto blocked_hook = plugins_run_hooks(
+      plugins, "PreToolUse", {{"event", "PreToolUse"}, {"toolName", "bash"}, {"toolInput", {{"command", "rm -rf /"}}}},
+      cwd.string());
+  CHECK(blocked_hook.blocked);
+  CHECK(blocked_hook.reason == "dangerous command blocked");
+
+  const auto allowed_bash = plugins_run_hooks(
+      plugins, "PreToolUse", {{"event", "PreToolUse"}, {"toolName", "bash"}, {"toolInput", {{"command", "ls"}}}},
+      cwd.string());
+  CHECK_FALSE(allowed_bash.blocked);
+
+  const auto non_matching = plugins_run_hooks(
+      plugins, "PreToolUse", {{"event", "PreToolUse"}, {"toolName", "read"}, {"toolInput", {{"command", "rm -rf /"}}}},
+      cwd.string());
+  CHECK_FALSE(non_matching.blocked);
+
+  // Commands
+  const auto cmds = plugins_list_commands(plugins);
+  REQUIRE(cmds.size() == 2);
+  CHECK(cmds[0].name == "/hello");
+  CHECK(cmds[0].description == "Say hello");
+  CHECK(cmds[1].name == "/ask");
+
+  const auto hello_res = plugins_run_command(plugins, "/hello", "world", {{"cwd", cwd.string()}});
+  REQUIRE(hello_res.has_value());
+  CHECK(hello_res->ok);
+  CHECK(hello_res->message == "hi world from " + cwd.string());
+  CHECK_FALSE(hello_res->prompt.has_value());
+
+  const auto ask_res = plugins_run_command(plugins, "ask", "Lua", {{"cwd", cwd.string()}});
+  REQUIRE(ask_res.has_value());
+  CHECK(ask_res->ok);
+  CHECK(ask_res->prompt == "Explain Lua");
+
+  CHECK_FALSE(plugins_run_command(plugins, "/missing", "", {}).has_value());
+
+  // --plugin <file.lua> CLI discovery
+  const std::filesystem::path extra_lua = tmp.path / "extra.lua";
+  {
+    std::ofstream ofs(extra_lua);
+    ofs << "epsilon.tool({ name = 'ping', execute = function() return 'pong' end })\n";
+  }
+  const PluginState cli_plugins = plugins_discover(agent_dir, cwd.string(), {extra_lua.string()}, false);
+  REQUIRE(cli_plugins.plugins.size() == 1);
+  CHECK(cli_plugins.plugins[0].name == "extra");
+  CHECK(cli_plugins.plugins[0].source == "cli");
+
+  // agent_active_tools includes Lua plugin tools and respects excluded_tools / plan_mode
+  AgentConfig acfg;
+  acfg.agent_dir = agent_dir;
+  acfg.cwd = cwd.string();
+  acfg.enabled_tools = {"read"};
+  acfg.excluded_tools = {"fail_tool"};
+  auto agent = agent_create(acfg, AuthState{}, ModelCatalog{}, SessionState{}, McpState{}, ExtState{});
+  agent->plugins = plugins;
+  const auto active = agent_active_tools(*agent);
+  CHECK(std::ranges::any_of(active, [](const RegisteredTool& t) { return t.definition.name == "greet"; }));
+  CHECK_FALSE(std::ranges::any_of(active, [](const RegisteredTool& t) { return t.definition.name == "fail_tool"; }));
+
+  agent_set_plan_mode(*agent, true);
+  const auto plan_active = agent_active_tools(*agent);
+  CHECK_FALSE(std::ranges::any_of(plan_active, [](const RegisteredTool& t) { return t.definition.name == "greet"; }));
+}
