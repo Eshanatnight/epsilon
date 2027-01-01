@@ -494,6 +494,8 @@ int main(int argc, char* argv[]) try {
   acfg.custom_system_prompt = custom_sys_prompt;
   acfg.append_system_prompts = append_sys_prompts;
   acfg.project_trusted = project_trusted;
+  acfg.load_plugins = !opts.no_plugins;
+  acfg.extra_plugins = opts.extra_plugins;
   acfg.max_turns = opts.max_turns;
   acfg.max_cost = opts.max_cost;
   acfg.settings = settings;

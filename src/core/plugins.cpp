@@ -1,5 +1,6 @@
 #include "core/plugins.hpp"
 #include "core/json_util.hpp"
+#include "core/lua_plugin.hpp"
 #include "core/process.hpp"
 
 #if defined(_WIN32)
@@ -201,9 +202,8 @@ ExecOutput run_hook_process(const PluginHook& hk, const std::string& stdin_paylo
   PROCESS_INFORMATION pi{};
   const std::wstring wcwd = cwd.empty() ? std::wstring() : utf8_to_wide(cwd);
   const BOOL ok =
-      ::CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
-                       CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, env_block.data(),
-                       cwd.empty() ? nullptr : wcwd.c_str(), &si, &pi);
+      ::CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                       env_block.data(), cwd.empty() ? nullptr : wcwd.c_str(), &si, &pi);
   ::CloseHandle(child_in);
   ::CloseHandle(child_out);
   ::CloseHandle(child_err);
@@ -373,29 +373,89 @@ ExecOutput run_hook_process(const PluginHook& hk, const std::string& stdin_paylo
 
 } // namespace
 
+std::optional<AgentPlugin> plugin_load_file(const std::filesystem::path& lua_file, const std::string& source) {
+  std::error_code ec;
+  if (!std::filesystem::exists(lua_file, ec) || !std::filesystem::is_regular_file(lua_file, ec)) return std::nullopt;
+  const std::filesystem::path abs_file = std::filesystem::weakly_canonical(lua_file, ec);
+  const std::filesystem::path entry = ec ? lua_file : abs_file;
+  const std::filesystem::path root = entry.parent_path();
+  const std::string default_name = entry.stem().string();
+  if (default_name.empty()) return std::nullopt;
+
+  auto loaded = lua_plugin_load(entry, root, default_name);
+  AgentPlugin pl;
+  pl.name = loaded.name;
+  pl.display_name = loaded.display_name.empty() ? loaded.name : loaded.display_name;
+  pl.version = std::move(loaded.version);
+  pl.description = std::move(loaded.description);
+  pl.root_dir = root;
+  pl.source = source;
+  pl.lua = std::move(loaded.runtime);
+  pl.load_error = std::move(loaded.load_error);
+  return pl;
+}
+
 std::optional<AgentPlugin> plugin_load_dir(const std::filesystem::path& plugin_dir, const std::string& source) {
   std::error_code ec;
   const std::filesystem::path abs_dir = std::filesystem::weakly_canonical(plugin_dir, ec);
   const std::filesystem::path root = ec ? plugin_dir : abs_dir;
 
   const auto manifest_p = find_manifest_path(root);
-  if (!manifest_p) return std::nullopt;
-  const auto manifest = read_json_file(*manifest_p);
-  if (!manifest || !manifest->is_object()) return std::nullopt;
+  std::optional<nlohmann::json> manifest;
+  if (manifest_p) {
+    manifest = read_json_file(*manifest_p);
+    if (!manifest || !manifest->is_object()) return std::nullopt;
+  }
 
-  const std::string name = manifest->value("name", "");
-  if (name.empty()) return std::nullopt;
+  std::optional<std::filesystem::path> lua_entry;
+  if (manifest) {
+    const std::string main_field = trim_str(manifest->value("main", ""));
+    if (!main_field.empty()) {
+      const std::filesystem::path candidate = root / main_field;
+      if (std::filesystem::exists(candidate, ec) && std::filesystem::is_regular_file(candidate, ec)) {
+        lua_entry = candidate;
+      }
+    }
+  }
+  if (!lua_entry) {
+    const std::filesystem::path init_lua = root / "init.lua";
+    if (std::filesystem::exists(init_lua, ec) && std::filesystem::is_regular_file(init_lua, ec)) {
+      lua_entry = init_lua;
+    }
+  }
+
+  if (!manifest && !lua_entry) return std::nullopt;
 
   AgentPlugin pl;
-  pl.name = name;
-  pl.display_name = manifest->value("displayName", name);
-  pl.version = manifest->value("version", "");
-  pl.description = manifest->value("description", "");
+  if (manifest) {
+    pl.name = manifest->value("name", "");
+    if (pl.name.empty()) return std::nullopt;
+    pl.display_name = manifest->value("displayName", pl.name);
+    pl.version = manifest->value("version", "");
+    pl.description = manifest->value("description", "");
+  } else {
+    pl.name = root.filename().string();
+    pl.display_name = pl.name;
+  }
   pl.root_dir = root;
   pl.source = source;
 
+  if (lua_entry) {
+    auto loaded = lua_plugin_load(*lua_entry, root, pl.name);
+    if (!manifest && !loaded.name.empty()) pl.name = loaded.name;
+    if (pl.display_name.empty() || (!manifest && !loaded.display_name.empty())) {
+      pl.display_name = loaded.display_name.empty() ? pl.name : loaded.display_name;
+    }
+    if (pl.version.empty()) pl.version = std::move(loaded.version);
+    if (pl.description.empty()) pl.description = std::move(loaded.description);
+    pl.lua = std::move(loaded.runtime);
+    pl.load_error = std::move(loaded.load_error);
+  }
+
+  if (pl.name.empty()) return std::nullopt;
+
   const std::string root_str = root.string();
-  pl.skills = load_skills_from_dir(root / "skills", "plugin:" + name);
+  pl.skills = load_skills_from_dir(root / "skills", "plugin:" + pl.name);
   parse_plugin_mcp(root, root_str, pl);
   parse_plugin_hooks(root, root_str, pl);
   return pl;
@@ -415,9 +475,17 @@ PluginState plugins_discover(const std::filesystem::path& agent_dir, const std::
   auto scan_parent = [&](const std::filesystem::path& dir, const std::string& source) {
     std::error_code ec;
     if (!std::filesystem::exists(dir, ec) || !std::filesystem::is_directory(dir, ec)) return;
+    std::vector<std::filesystem::directory_entry> entries;
     for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-      if (!entry.is_directory(ec)) continue;
-      add_plugin(plugin_load_dir(entry.path(), source));
+      entries.push_back(entry);
+    }
+    std::ranges::sort(entries, [](const auto& a, const auto& b) { return a.path() < b.path(); });
+    for (const auto& entry : entries) {
+      if (entry.is_directory(ec)) {
+        add_plugin(plugin_load_dir(entry.path(), source));
+      } else if (entry.is_regular_file(ec) && entry.path().extension() == ".lua") {
+        add_plugin(plugin_load_file(entry.path(), source));
+      }
     }
   };
 
@@ -430,7 +498,10 @@ PluginState plugins_discover(const std::filesystem::path& agent_dir, const std::
 
   for (const auto& raw_p : extra_plugins) {
     const std::filesystem::path p(expand_tilde(raw_p));
-    if (auto pl = plugin_load_dir(p, "cli")) {
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(p, ec) && p.extension() == ".lua") {
+      add_plugin(plugin_load_file(p, "cli"));
+    } else if (auto pl = plugin_load_dir(p, "cli")) {
       add_plugin(std::move(pl));
     } else {
       scan_parent(p, "cli");
@@ -466,12 +537,66 @@ McpState plugins_merge_mcp(McpState mcp, const PluginState& plugins) {
   return mcp;
 }
 
+std::vector<RegisteredTool> plugins_create_tools(const PluginState& plugins) {
+  std::vector<RegisteredTool> out;
+  std::set<std::string> seen;
+  for (const auto& pl : plugins.plugins) {
+    if (!pl.lua) continue;
+    auto tools = lua_plugin_create_tools(pl.lua);
+    for (auto& t : tools) {
+      if (!seen.contains(t.definition.name)) {
+        seen.insert(t.definition.name);
+        out.push_back(std::move(t));
+      }
+    }
+  }
+  return out;
+}
+
+std::vector<PluginCommandInfo> plugins_list_commands(const PluginState& plugins) {
+  std::vector<PluginCommandInfo> out;
+  std::set<std::string> seen;
+  for (const auto& pl : plugins.plugins) {
+    if (!pl.lua) continue;
+    for (auto& cmd : lua_plugin_list_commands(pl.lua)) {
+      if (!seen.contains(cmd.name)) {
+        seen.insert(cmd.name);
+        out.push_back(std::move(cmd));
+      }
+    }
+  }
+  return out;
+}
+
+std::optional<PluginCommandResult> plugins_run_command(const PluginState& plugins, const std::string& command_name,
+                                                       const std::string& args, const nlohmann::json& ctx_json) {
+  for (const auto& pl : plugins.plugins) {
+    if (!pl.lua) continue;
+    if (auto res = lua_plugin_run_command(pl.lua, command_name, args, ctx_json)) {
+      return res;
+    }
+  }
+  return std::nullopt;
+}
+
 HookResult plugins_run_hooks(const PluginState& plugins, const std::string& event, const nlohmann::json& payload,
                              const std::string& cwd) {
   HookResult out;
   const std::string payload_str = payload.dump();
 
+  auto append_context = [&](const std::string& ctx) {
+    if (ctx.empty()) return;
+    if (!out.additional_context.empty()) out.additional_context += '\n';
+    out.additional_context += ctx;
+  };
+
   for (const auto& pl : plugins.plugins) {
+    if (pl.lua && lua_plugin_has_hook_for(pl.lua, event)) {
+      const HookResult lua_res = lua_plugin_run_hooks(pl.lua, event, payload);
+      if (lua_res.blocked) return lua_res;
+      append_context(lua_res.additional_context);
+    }
+
     for (const auto& hk : pl.hooks) {
       if (hk.event != event) continue;
       if (!matcher_matches(hk.matcher, payload)) continue;
@@ -493,11 +618,7 @@ HookResult plugins_run_hooks(const PluginState& plugins, const std::string& even
             return out;
           }
           if (j.contains("additionalContext") && j["additionalContext"].is_string()) {
-            const std::string ctx = trim_str(j["additionalContext"].get<std::string>());
-            if (!ctx.empty()) {
-              if (!out.additional_context.empty()) out.additional_context += '\n';
-              out.additional_context += ctx;
-            }
+            append_context(trim_str(j["additionalContext"].get<std::string>()));
           }
         } catch (const nlohmann::json::exception&) {}
       }
@@ -511,10 +632,33 @@ HookResult plugins_run_hooks(const PluginState& plugins, const std::string& even
       }
 
       if (!parsed_json && !stdout_trimmed.empty()) {
-        if (!out.additional_context.empty()) out.additional_context += '\n';
-        out.additional_context += stdout_trimmed;
+        append_context(stdout_trimmed);
       }
     }
   }
   return out;
+}
+
+std::string plugins_format_summary(const PluginState& plugins) {
+  if (plugins.plugins.empty()) {
+    return "No plugins loaded. Add .lua files or plugin directories under ~/.epsilon/agent/plugins or .epsilon/plugins.";
+  }
+  std::ostringstream oss;
+  for (std::size_t i = 0; i < plugins.plugins.size(); ++i) {
+    const auto& pl = plugins.plugins[i];
+    if (i > 0) oss << '\n';
+    oss << pl.name;
+    if (!pl.version.empty()) oss << " v" << pl.version;
+    oss << " [" << pl.source;
+    if (pl.lua) oss << ", lua";
+    oss << "]";
+    const std::size_t tool_count = lua_plugin_tool_count(pl.lua);
+    const std::size_t hook_count = pl.hooks.size() + lua_plugin_hook_count(pl.lua);
+    const std::size_t cmd_count = lua_plugin_command_count(pl.lua);
+    oss << " (tools=" << tool_count << ", hooks=" << hook_count << ", cmds=" << cmd_count
+        << ", skills=" << pl.skills.size() << ", mcp=" << pl.mcp_servers.size() << ")";
+    if (!pl.description.empty()) oss << " — " << pl.description;
+    if (!pl.load_error.empty()) oss << "\n  error: " << pl.load_error;
+  }
+  return oss.str();
 }

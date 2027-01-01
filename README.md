@@ -14,6 +14,7 @@ Dependencies fetched automatically by CMake `FetchContent`:
 - `FTXUI` (`v5.0.0`)
 - `doctest` (`v2.4.11`)
 - `cpp-mcp` (`hkr04/cpp-mcp`)
+- `Lua` (`5.4.7`)
 
 ## Build & Test
 
@@ -98,7 +99,7 @@ Release builds enable LTO by default (`-DEPSILON_LTO=ON`, `-DEPSILON_LTO_MODE=FA
 - **Sessions**: `/new`, `/resume`, `/name [name]`, `/fork`, `/clone`, `/import <path>`, `/export [path]`, `/share`, `/tree`, `/compact [instructions]`, `/context`, `/session`
 - **Models & Auth**: `/login <provider> <api_key>`, `/logout <provider>`, `/model [pattern]` (`/models`), `/scoped-models [patterns...]`, `/effort [level]`, `/thinking [level]`
 - **Settings, Trust & UI**: `/settings`, `/theme`, `/trust`, `/copy`, `/hotkeys`, `/reload`, `/changelog`, `/bug`, `/help`, `/quit`
-- **Extensibility & MCP**: `/mcp [reconnect|enable|disable <name>]`, `/skills`, `/skill:name [args]`
+- **Extensibility & MCP**: `/mcp [reconnect|enable|disable <name>]`, `/plugins`, `/skills`, `/skill:name [args]`
 
 ### Providers, Settings, Trust, Plugins, MCP & ACP
 
@@ -106,7 +107,90 @@ Release builds enable LTO by default (`-DEPSILON_LTO=ON`, `-DEPSILON_LTO_MODE=FA
 - **Transport, Caching & Real-time Usage**: SSE plus WebSocket (`websocket` / `websocket-cached`) transport for OpenAI/Azure Responses, background cache-warming timer (`cacheWarming`), and live streaming `usage_update` tracking for footer metrics and compaction
 - **Settings** (`src/core/settings.{hpp,cpp}`): Global and project `settings.json` supporting `defaultProvider`, `defaultModel`, `defaultThinkingLevel`, `modelThinkingLevels`, `thinkingBudgets`, `defaultTools`, `enabledModels`, `theme`, `steeringMode`, `followUpMode`, `transport`, `httpProxy`, `shellPath`, `shellCommandPrefix`, `retry`, `compaction`, `cacheWarming`, `tuiMode`, `hideThinkingBlock`, `treeFilterMode`, `sessionShareDestination` (`gist` or `radius` via `PI_RADIUS_TOKEN` / `RADIUS_TOKEN`), `defaultProjectTrust`, `imagesAutoResize`, and `imagesBlock`
 - **Project Trust** (`src/core/trust.{hpp,cpp}`): Gates project-local resources (skills, prompts, themes, MCP servers, plugins, settings) with persistent decisions (`ask` / `always` / `never`, `-a/--approve`, `-na/--no-approve`, `/trust`)
-- **Agent Plugins** (`src/core/plugins.{hpp,cpp}`): Discovers plugin directories, merges plugin skills and MCP servers, and executes lifecycle `PluginHook` commands
+- **Agent Plugins** (`src/core/plugins.{hpp,cpp}`, `src/core/lua_plugin.{hpp,cpp}`): Discovers plugin directories (with `plugin.json` and/or `init.lua`) and standalone `*.lua` plugins, merges plugin skills and MCP servers, and runs embedded Lua 5.4 plugins (`epsilon.register_tool`, `epsilon.on`, `epsilon.register_command`, `epsilon.json`, `epsilon.log`) alongside shell `PluginHook` commands
 - **MCP**: Stdio and Streamable HTTP servers (via `cpp-mcp` and `libcurl`) configured in `mcp.json`, with OAuth token refresh, exposure modes (`deferred`, `hidden`, `codemode`), `tool_search`, and resource tools (`list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`)
 - **ACP**: Spawns `agy acp --stdio` via `--agy-acp`, `@agentclientprotocol/claude-agent-acp` via `--claude-acp`, or `@agentclientprotocol/codex-acp` via `--codex-acp` with session model discovery/switching, `usage_update` reporting, and native Epsilon tool bridging over local HTTP MCP
 - **Extensibility**: `SKILL.md` skills, `.md` prompt templates (`$1`, `$@`, `${1:-default}`, `${@:N:L}`), JSON themes (`dark`, `light`, `system`, and custom themes), and `keybindings.json`
+
+## Lua Plugins
+
+Epsilon embeds Lua 5.4 so plugins can be written directly in Lua alongside `plugin.json`, `skills/`, `mcp.json`, and `hooks.json`.
+
+### Discovery & Loading
+
+- **Single-file plugins**: `~/.epsilon/agent/plugins/*.lua`, `~/.agents/plugins/*.lua`, `.epsilon/plugins/*.lua`, `.agents/plugins/*.lua`, or `--plugin <path/to/plugin.lua>`
+- **Directory plugins**: `<plugins_dir>/<name>/init.lua` (with or without `plugin.json`; a manifest's `"main"` field can point to a custom entry file). Directory plugins can also bundle `skills/`, `mcp.json`, and `hooks.json`.
+- **Project trust**: Project-local plugins under `.epsilon/plugins` and `.agents/plugins` are gated by project trust (`trust_project`).
+- **Isolation & modules**: Each plugin runs in its own isolated `lua_State` guarded by a per-plugin mutex, with `<plugin_root>/?.lua;<plugin_root>/?/init.lua;` prepended to `package.path` so `require("helper")` works without global collisions.
+- **Full Lua 5.4 stdlib**: Plugins have access to standard libraries (`io`, `os`, `string`, `table`, `math`, `utf8`, `package`, etc.), matching the trust semantics of `hooks.json`.
+- **Inspect & reload**: Use `/plugins` to list loaded plugins (counts and any `load_error`) and `/reload` to reload plugins live.
+
+### Plugin API (`epsilon`)
+
+- **Metadata & setup**: Return a table `{ name, display_name, version, description, setup = function(ep) ... end }` from the entry file (`displayName` is also accepted).
+- **Constants & helpers**:
+  - `epsilon.plugin_name`, `epsilon.plugin_root`
+  - `epsilon.json.encode(val)` / `epsilon.json.decode(str)` (returns `nil, err` on decode error)
+  - `epsilon.log(...)` (recorded internally per plugin)
+- **Tools** (`epsilon.register_tool(spec)` / `epsilon.tool(spec)`):
+  - Fields: `name` (required), `description`, `parameters` (JSON Schema table, defaults to `{ type = "object", properties = {} }`), `execute(args, ctx)` (required).
+  - `ctx` includes `cwd`, `session_id`, `session_file`, `provider`, `model_id`, `thinking_level`, `plugin_name`, and `plugin_root`.
+  - Return a string or `{ text = ..., content = ..., details = ..., is_error = ... }` (`isError` is also accepted). Runtime errors are returned to the model as tool errors.
+  - Subject to `-xt/--exclude-tools` and read-only `/plan` mode filtering, and does not shadow existing built-in or MCP tool names.
+- **Lifecycle Hooks** (`epsilon.on(event, handler, opts?)` / `epsilon.register_hook(event, handler, opts?)`):
+  - Events: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`.
+  - Optional `opts.matcher` regex/substring filter matched against `toolName`.
+  - Return `nil` to continue, a string to append context, `{ block = true, reason = "..." }` (or `decision = "block"` / `["continue"] = false`) to block, or `{ additional_context = "..." }` (`additionalContext` also accepted).
+- **Slash Commands** (`epsilon.register_command(name, spec)` / `epsilon.command(name, spec)`):
+  - `spec` can be a function or `{ description = "...", execute = function(args, ctx) ... end }`. Leading `/` is optional and normalized.
+  - Commands appear in `/` autocomplete in the TUI.
+  - `ctx` includes `cwd`, `session_id`, `provider`, `model_id`, and `thinking_level`.
+  - Return a string to display a system message, or `{ ok = bool, message = "...", prompt = "..." }` — setting `prompt` submits that text to the agent as a prompt.
+
+### Example
+
+```lua
+-- ~/.epsilon/agent/plugins/greeter.lua
+epsilon.register_tool({
+  name = "greet",
+  description = "Greet a user",
+  parameters = {
+    type = "object",
+    properties = {
+      name = { type = "string" },
+    },
+    required = { "name" },
+  },
+  execute = function(args, ctx)
+    return "Hello, " .. args.name .. " from " .. ctx.cwd
+  end,
+})
+
+epsilon.on("PreToolUse", function(payload)
+  if payload.toolInput and payload.toolInput.command == "rm -rf /" then
+    return { block = true, reason = "dangerous command blocked" }
+  end
+end, { matcher = "bash" })
+
+epsilon.register_command("hello", {
+  description = "Say hello",
+  execute = function(args)
+    return "hi " .. args
+  end,
+})
+
+return {
+  name = "greeter",
+  version = "0.1.0",
+  description = "Example Lua plugin",
+}
+```
+
+### Current Limitations
+
+- Lua plugins cannot directly mutate session history, settings, active model/thinking level, or theme.
+- No custom TUI rendering, modals, statusline widgets, or keybinding registration from Lua.
+- No sandbox mode (plugins run with the full Lua 5.4 stdlib).
+- `epsilon.log(...)` messages are recorded internally rather than shown in the TUI.
+- Plugin slash commands are currently dispatched in the TUI only (not in `print`/`json`/`rpc` modes).
+- No streaming partial output (`on_stream_output`) or execution timeout guard for Lua tool/hook calls.

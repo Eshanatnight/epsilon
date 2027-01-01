@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(epsilon VERSION 0.1.0 LANGUAGES CXX)
+project(epsilon VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -47,6 +47,12 @@ FetchContent_Declare(
   GIT_SHALLOW TRUE
 )
 
+FetchContent_Declare(
+  lua
+  URL https://www.lua.org/ftp/lua-5.4.7.tar.gz
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+
 set(FTXUI_BUILD_DOCS OFF CACHE BOOL "" FORCE)
 set(FTXUI_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(FTXUI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -63,7 +69,21 @@ set(CURL_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 # Header-only httplib changes class layout under CPPHTTPLIB_OPENSSL_SUPPORT, so cpp_mcp and epsilon must agree.
 set(MCP_SSL ON CACHE BOOL "" FORCE)
-FetchContent_MakeAvailable(nlohmann_json doctest ftxui cpp_mcp curl)
+FetchContent_MakeAvailable(nlohmann_json doctest ftxui cpp_mcp curl lua)
+
+file(GLOB LUA_LIB_SOURCES CONFIGURE_DEPENDS "${lua_SOURCE_DIR}/src/*.c")
+list(FILTER LUA_LIB_SOURCES EXCLUDE REGEX "/(lua|luac|onelua)\\.c$")
+add_library(lua_lib STATIC ${LUA_LIB_SOURCES})
+target_include_directories(lua_lib SYSTEM PUBLIC "${lua_SOURCE_DIR}/src")
+if(UNIX)
+  target_compile_definitions(lua_lib PRIVATE LUA_USE_POSIX LUA_USE_DLOPEN)
+  target_link_libraries(lua_lib PUBLIC ${CMAKE_DL_LIBS} m)
+endif()
+if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+  target_compile_options(lua_lib PRIVATE -w)
+elseif(MSVC)
+  target_compile_options(lua_lib PRIVATE /w)
+endif()
 
 option(EPSILON_LTO "Enable LTO on Release builds" ON)
 set(EPSILON_LTO_MODE "FAT" CACHE STRING "LTO mode on Release builds (FAT or THIN)")
@@ -107,6 +127,7 @@ add_library(epsilon_core STATIC
   src/core/acp.cpp
   src/core/clipboard.cpp
   src/core/extensibility.cpp
+  src/core/lua_plugin.cpp
   src/core/plugins.cpp
   src/core/toml.cpp
   src/core/settings.cpp
@@ -138,6 +159,7 @@ target_link_libraries(epsilon_core
     Threads::Threads
     mcp
 )
+target_link_libraries(epsilon_core PRIVATE lua_lib)
 
 target_compile_definitions(epsilon_core PUBLIC CPPHTTPLIB_OPENSSL_SUPPORT)
 

@@ -36,6 +36,8 @@ struct AgentConfig {
   std::optional<int> max_turns;
   std::optional<double> max_cost;
   bool project_trusted = true;
+  bool load_plugins = true;
+  std::vector<std::string> extra_plugins;
   EpsilonSettings settings;
   bool use_acp = false;
   std::string acp_command = "agy";
